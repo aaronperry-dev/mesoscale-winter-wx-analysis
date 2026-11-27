@@ -36,7 +36,7 @@ jobs:
 
       - name: Assemble site
         run: |
-          cp index.html style.css app.js leaflet.js leaflet.css LEAFLET-LICENSE bounds.json site/
+          cp index.html style.css app.js leaflet.js leaflet.css LEAFLET-LICENSE basemap.json basemap.js site/
           stamp="$(date -u +%Y%m%d%H%M)"
           sed -i "s/__BUILD__/${stamp}/g" site/index.html
           touch site/.nojekyll
