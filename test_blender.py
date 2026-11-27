@@ -520,27 +520,84 @@ console.log(JSON.stringify([
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-def test_thundersnow_index_behaves():
+def test_lightning_index_behaves():
     js = _js()
-    fn = re.search(r"const TSNOW_KEYS = .*?\nfunction tsLike\(.*?\n}\n", js, re.S).group(0)
+    fn = re.search(r"const LTG_KEYS = .*?\nfunction tsLike\(.*?\n}\n", js, re.S).group(0)
     prog = "const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));const ramp01=(x,lo,hi)=>clamp((x-lo)/(hi-lo),0,1);" + fn + """
-const r=(...a)=>{const v=tsLike(...a);return v!==v?null:Math.round(v*10)/10};
-// args: P(snow)%, CAPE J/kg, d theta-e K, updraft m/s, dBZ at -10C, cloud top degF, lightning
+const r=(f,...a)=>{const v=f(...a);return v!==v?null:Math.round(v*10)/10};
+const N=NaN;
+// ltgIdx args: lpi J/kg, scw g/m3, gfx g/m2/s, depth ft, dBZ max at -10C, CAPE, dtheta-e, updraft m/s, cloud top degF, model lightning
+const plain=[0.02,0.03,0,1500,19,0,28,1,12,0.04];       // ordinary stable snowstorm
+const conv=[2,0.2,0.5,6000,35,100,-10,3,-22,0];         // every ingredient strong
 console.log(JSON.stringify({
-  plain: r(100, 0, 28, 1, 19, 12, 0.04),          // an ordinary stable snowstorm: this month's case
-  conv: r(100, 60, -4, 2.5, 30, -10, 0),          // elevated CAPE, falling theta-e, strong updraft, cold top
-  rain: r(0, 60, -4, 2.5, 30, -10, 0),            // same column but rain at the surface: gate closed
-  half: r(50, 60, -4, 2.5, 30, -10, 0),           // half-open gate
-  ltng: r(100, 0, 28, 1, 19, 12, 1.0),            // the model produces lightning: at least 90
-  nodata: r(100, NaN, NaN, NaN, NaN, NaN, NaN),   // no ingredients at all
-  norb: r(NaN, 60, -4, 2.5, 30, -10, 0),
-  partial: r(100, 100, NaN, NaN, NaN, NaN, NaN)   // only CAPE available: score from what exists
+  plain: r(ltgIdx,...plain), conv: r(ltgIdx,...conv),
+  noecho: r(ltgIdx,2,0.2,0.5,6000,5,100,-10,3,-22,0),    // everything but an echo at -10 C: gate closed
+  shallow: r(ltgIdx,2,0.2,0.5,200,35,100,-10,3,-22,0),   // no cloud holding ice and liquid together: scores lower but is not gated out
+  ltng: r(ltgIdx,...plain.slice(0,9),1.0),               // the model makes lightning: at least 90
+  nodata: r(ltgIdx,N,N,N,N,N,N,N,N,N,N),
+  partial: r(ltgIdx,N,N,N,N,N,100,N,N,N,N),               // only CAPE: score from what exists
+  tsnow: r(tsLike,100,...conv), tsrain: r(tsLike,0,...conv), tshalf: r(tsLike,50,...conv), tsnorb: r(tsLike,N,...conv)
 }));"""
     out = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
-    assert out["plain"] < 10                                       # not drawn: the first break is 10
-    assert out["conv"] > 60 and out["rain"] == 0.0
-    assert 0 < out["half"] < out["conv"]
-    assert out["ltng"] >= 90 and out["nodata"] is None and out["norb"] is None and out["partial"] == 100.0
+    assert out["plain"] < 10                                         # not drawn: the first break is 10
+    assert out["conv"] > 80 and out["noecho"] == 0.0 and 0 < out["shallow"] < out["conv"]
+    assert out["ltng"] >= 90 and out["nodata"] is None and out["partial"] == 100.0
+    assert out["tsnow"] == out["conv"] and out["tsrain"] == 0.0 and 0 < out["tshalf"] < out["conv"] and out["tsnorb"] is None
+
+
+def test_lightning_ingredients_follow_physics():
+    """A column with updraft, cloud water and snow/graupel in the -10..-20 C layer lights up each ingredient; without liquid or updraft it does not."""
+    ny, nx = 2, 3
+    shape = (ny, nx)
+    nl = len(dv.LEVELS)
+    # a standard-ish winter profile: 0 C near 850 hPa, then about 0.1 C/hPa colder with height
+    Tc = np.stack([np.full(shape, 0.0 + (850 - p) * -0.1 if p <= 850 else (850 - p) * -0.05, np.float32) for p in dv.LEVELS])
+    ps = np.full(shape, 1000.0, np.float32)
+    w_up = 2.0                                                       # m/s
+    om = np.stack([th.omega_from_w(np.full(shape, w_up, np.float32), Tc[k], float(p)) for k, p in enumerate(dv.LEVELS)])
+    def hyd(cw, sn, gr, ci):
+        return {n: {p: np.full(shape, v, np.float32) for p in dv.HYD_LEVELS} for n, v in (("cw", cw), ("sn", sn), ("gr", gr), ("ci", ci))}
+    on = dv.lightning_ingredients(hyd(2e-4, 3e-4, 1e-4, 1e-4), Tc, om, ps, shape)
+    assert set(on) == {"lt_lpi", "lt_scw", "lt_gfx", "lt_vii", "lt_depth"}
+    assert (on["lt_scw"] > 0.1).all() and (on["lt_scw"] < 0.6).all()          # 0.2 g/kg of ~0.7 kg/m3 air
+    assert (on["lt_gfx"] > 0.05).all()                                         # w * rho * qg, hand value ~ 2 * 0.7 * 0.1 = 0.14
+    assert (on["lt_lpi"] > 0.5).all() and (on["lt_lpi"] <= w_up ** 2 + 1e-3).all()   # eps <= 1
+    assert (on["lt_depth"] > 3000).all() and (on["lt_vii"] > 0.5).all()
+    # eps is 1 when liquid and ice are equal: LPI = w^2 exactly
+    eq = dv.lightning_ingredients(hyd(2e-4, 1e-4, 5e-5, 5e-5), Tc, om, ps, shape)
+    assert np.allclose(eq["lt_lpi"], w_up ** 2, rtol=0.02)
+    # no liquid: eps = 0, no depth of coexistence, no water
+    dry = dv.lightning_ingredients(hyd(0.0, 3e-4, 1e-4, 1e-4), Tc, om, ps, shape)
+    assert (dry["lt_lpi"] == 0).all() and (dry["lt_depth"] == 0).all() and (dry["lt_scw"] == 0).all()
+    # downdraft: no upward flux and no LPI
+    down = dv.lightning_ingredients(hyd(2e-4, 3e-4, 1e-4, 1e-4), Tc, -om, ps, shape)
+    assert (down["lt_gfx"] == 0).all() and (down["lt_lpi"] == 0).all()
+    # levels under the ground do not count
+    deep = dv.lightning_ingredients(hyd(2e-4, 3e-4, 1e-4, 1e-4), Tc, om, np.full(shape, 600.0, np.float32), shape)
+    assert (deep["lt_vii"] < on["lt_vii"]).all()
+    # no hydrometeor fields: unavailable, never zero
+    none = dv.lightning_ingredients(None, Tc, om, ps, shape)
+    assert all(np.isnan(v).all() for v in none.values())
+
+
+def test_pick_accepts_either_model_name_for_the_hourly_max_reflectivity():
+    hrrr = [dict(var="REFD", level="263 K level", ftype="3 hour fcst", start=0, end=9), dict(var="REFD", level="263 K level", ftype="2-3 hour max fcst", start=10, end=19)]
+    rrfs = [dict(var="REFD", level="263 K level", ftype="3 hour fcst", start=0, end=9), dict(var="MAXREF", level="263 K level", ftype="2-3 hour max fcst", start=10, end=19)]
+    assert build.pick(hrrr, "REFD|MAXREF", "263 K level", "max1", 3)["start"] == 10
+    assert build.pick(rrfs, "REFD|MAXREF", "263 K level", "max1", 3)["start"] == 10
+    assert build.pick(hrrr, "REFD", "263 K level", "inst", 3)["start"] == 0
+
+
+def test_wind_products_use_the_nws_gust_legend():
+    br = products.WIND_BREAKS
+    assert len(br) == 17 and br[0] == 0 and br[-1] == 141 and br == sorted(br)
+    for k in ("wind10", "gust", "ws850"):
+        p = products.BY_KEY[k]
+        assert p.ramp == "Wind" and list(p.breaks) == br
+    js = _js()
+    cols = re.search(r"  Wind: \[(.*?)\],", js).group(1)
+    assert len(re.findall(r"'#[0-9a-f]{6}'", cols)) == len(br)                  # one color per class, as makeLut requires
+    assert "'#103f78'" in cols and "'#ff73df'" in cols
 
 
 def test_pick_finds_instantaneous_and_hourly_max_messages():
@@ -559,6 +616,11 @@ def test_pick_finds_instantaneous_and_hourly_max_messages():
 
 def test_thundersnow_products_registered():
     keys = {p.key for p in products.PRODUCTS}
-    assert {"mucape", "ltng", "maxuvv", "refd263"} <= keys and "thunder" in [g[0] for g in products.GROUPS]
-    assert {"mucape", "ltng", "maxuvv", "refd263"} <= {f[0] for f in build.SFC_FIELDS}
-    assert "key: 'v_tsnow'" in _js()
+    ing = {"mucape", "ltng", "maxuvv", "refd263", "refmx263", "lt_lpi", "lt_scw", "lt_gfx", "lt_vii", "lt_depth"}
+    assert ing <= keys and "thunder" in [g[0] for g in products.GROUPS]
+    assert {"mucape", "ltng", "maxuvv", "refd263", "refmx263"} <= {f[0] for f in build.SFC_FIELDS}
+    js = _js()
+    assert "key: 'v_lpidx'" in js and "key: 'v_tsnow'" in js
+    # every key the browser index reads is a stored product
+    keys_js = re.search(r"const LTG_KEYS = \[(.*?)\]", js).group(1)
+    assert set(re.findall(r"'(\w+)'", keys_js)) <= keys

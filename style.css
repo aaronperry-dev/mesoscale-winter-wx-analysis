@@ -76,6 +76,7 @@ input[type=range] { accent-color: var(--accent); vertical-align: middle; }
 #legend .bk div { flex: 1; text-align: center; font-size: 10px; min-width: 24px; }
 #legend .bk i { display: block; height: 10px; border: 1px solid var(--border); border-left-width: 0; }
 #legend .bk.dense div { min-width: 0; font-size: 9.5px; white-space: nowrap; overflow: visible; }
+#legend .bk.dense div:last-child { transform: translateX(-30%); }          /* the last label would run past the legend box */
 #legend .rl .rr { display: flex; align-items: center; gap: 6px; font-size: 11px; line-height: 1.35; }
 #legend .rl .rr b { width: 54px; white-space: nowrap; font-weight: 600; flex: none; }
 #legend .rl .rbar { display: flex; flex: 1; min-width: 150px; }

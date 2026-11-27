@@ -2,9 +2,10 @@
 
 Input arrays are 2-D (ny, nx) float32 on the model grid, with these keys (units as delivered by the GRIB files):
 
-  surface:  mucape J/kg, ltng flashes/km2/5min, maxuvv m/s, refd263 dBZ (all optional), t2 K, d2 K (or rh2 %), ps Pa, zs m, u10 v10 gust m/s, mslp Pa, vis m, refc dBZ, pwat mm, snod m, fz m (0 degC isotherm),
+  surface:  mucape J/kg, ltng flashes/km2/5min, maxuvv m/s, refd263 dBZ and refmx263 dBZ (hourly maximum) (all optional), t2 K, d2 K (or rh2 %), ps Pa, zs m, u10 v10 gust m/s, mslp Pa, vis m, refc dBZ, pwat mm, snod m, fz m (0 degC isotherm),
             crain csnow cicep cfrzr (0/1 flags), apcp1 mm (last hour), asnow m (accumulated since the start of the run)
   levels:   T[p] K, RH[p] %, OM[p] microbar/s  for p in LEVELS;  Z[p] m for p in Z_LEVELS;  U[p], V[p] m/s (grid-relative) for p in UV_LEVELS
+  HYD:      {"cw","sn","gr","ci"} -> {p: kg/kg} for p in HYD_LEVELS: cloud water, snow, graupel, cloud ice mixing ratios (optional; the lightning ingredients are NaN without all four)
   lat:      latitude (deg) of every cell, needed for moist PV (optional: without it the MPV products are NaN)
 
 Anything missing is treated as unavailable (NaN) rather than an error, except the temperature/humidity profile, which every diagnostic needs.
@@ -18,6 +19,8 @@ import thermo as th
 LEVELS = list(range(1000, 499, -25))        # hPa, 1000 ... 500
 Z_LEVELS = (1000, 850, 700, 500)
 UV_LEVELS = (925, 850, 700, 500)
+HYD_LEVELS = list(range(900, 499, -25))     # hPa, 900 ... 500: where cloud water, snow, graupel and ice mixing ratios are read for the lightning ingredients
+ZONE_C = (-20.0, -10.0)                    # the charging zone for the flux-type ingredients: rebounding ice-graupel collisions in supercooled water (Rauber et al. 2014; McCaul et al. 2009 use -15 C)
 M_TO_FT = 3.28084
 M_TO_IN = 39.3701
 MM_TO_IN = 1.0 / 25.4
@@ -31,6 +34,47 @@ def _nan(like):
 def _get(d, key, like):
     v = d.get(key)
     return _nan(like) if v is None else np.asarray(v, np.float32)
+
+
+def lightning_ingredients(HYD, T, OM, ps, shape) -> dict:
+    """Mixed-phase charging ingredients per column from the model's own hydrometeor fields (kg/kg), temperature (C, shape (nlev, ny, nx) over LEVELS) and omega (microbar/s).
+
+    lt_lpi    mean over the -10..-20 C layer of eps * w^2 (J/kg): the Lightning Potential Index idea of Yair et al. (2010), with eps = 2 sqrt(Qi Ql) / (Qi + Ql), liquid = cloud water,
+              ice = snow + graupel + cloud ice (a simplification: the published Qi leans on graupel, which Thompson microphysics rarely makes in winter bands)
+    lt_scw    largest cloud-water content in that layer (g/m3): supercooled liquid available for riming and charging
+    lt_gfx    largest upward graupel flux w * rho * q_graupel in that layer (g/m2/s): the McCaul et al. (2009) lightning-forecast proxy, done at -10..-20 C and not only at -15 C
+    lt_vii    ice (snow + graupel + cloud ice) integrated from 900 to 500 hPa (kg/m2): the McCaul et al. second proxy
+    lt_depth  thickness (ft) of the -5..-25 C layer where cloud water (>= 0.01 g/m3) and ice (>= 0.02 g/m3) coexist: charging needs both, and deep layers (1 km and more) go with lightning in lake-effect snow
+    """
+    nan = np.full(shape, np.nan, np.float32)
+    if not HYD:
+        return {k: nan for k in ("lt_lpi", "lt_scw", "lt_gfx", "lt_vii", "lt_depth")}
+    li = {p: i for i, p in enumerate(LEVELS)}
+    z = lambda: np.zeros(shape, np.float32)
+    lpi_sum, nz, scw, gfx, vii, depth = z(), z(), z(), z(), z(), z()
+    for p in HYD_LEVELS:
+        k = li[p]
+        tc = T[k]
+        ok = ps > (p + 1.0)
+        tk = tc + th.T0
+        rho = (p * 100.0 / (th.RD * tk)).astype(np.float32)                   # kg/m3
+        w = np.maximum(-OM[k] * 0.1 / (rho * th.G), 0.0)                      # m/s, up only
+        cw, sn, gr, ci = (np.nan_to_num(np.asarray(HYD[n][p], np.float32)) for n in ("cw", "sn", "gr", "ci"))
+        cwg, grg = cw * rho * 1000.0, gr * rho * 1000.0                        # g/m3
+        icg = (sn + gr + ci) * rho * 1000.0
+        dz = 2500.0 / (rho * th.G)                                             # m of air in one 25 hPa layer
+        zone = ok & (tc >= ZONE_C[0]) & (tc <= ZONE_C[1])
+        with np.errstate(invalid="ignore", divide="ignore"):
+            eps = np.where(cwg + icg > 0, 2.0 * np.sqrt(cwg * icg) / (cwg + icg), 0.0)
+        lpi_sum += np.where(zone, eps * w * w, 0.0)
+        nz += zone
+        scw = np.maximum(scw, np.where(zone, cwg, 0.0))
+        gfx = np.maximum(gfx, np.where(zone, w * grg, 0.0))
+        both = ok & (tc >= -25.0) & (tc <= -5.0) & (cwg >= 0.01) & (icg >= 0.02)
+        depth += np.where(both, dz, 0.0)
+        vii += np.where(ok, (sn + gr + ci) * 2500.0 / th.G, 0.0)             # 25 hPa = 2500 Pa; kg/kg * Pa / g = kg/m2
+    out = {"lt_lpi": np.where(nz > 0, lpi_sum / np.maximum(nz, 1), 0.0), "lt_scw": scw, "lt_gfx": gfx, "lt_vii": vii, "lt_depth": depth * M_TO_FT}
+    return {k: np.asarray(v, np.float32) for k, v in out.items()}
 
 
 def derive(inp: dict, dx: float = 3000.0) -> dict:
@@ -176,6 +220,8 @@ def derive(inp: dict, dx: float = 3000.0) -> dict:
     out["ltng"] = _get(inp, "ltng", t2)
     out["maxuvv"] = _get(inp, "maxuvv", t2)
     out["refd263"] = np.maximum(_get(inp, "refd263", t2), -20.0)
+    out["refmx263"] = np.maximum(_get(inp, "refmx263", t2), -20.0)
+    out.update(lightning_ingredients(inp.get("HYD") if inp.get("OM") else None, T, OM, ps, t2.shape))
     out["zr_ice"] = th.ice_flat(t2c, d2c, out["wind10"] / MS_TO_MPH, ps, out["zr_le"])
     out["slr"] = th.kuchera_slr(prof["t"])
     out["slr_cobb"] = th.cobb_slr(prof["t"], prof["rh"], prof["om"], prof["dz"])

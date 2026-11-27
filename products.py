@@ -55,7 +55,7 @@ GROUPS = [
     ("layers", "Melting layer and freezing level"),
     ("growth", "Snow growth (DGZ)"),
     ("dyn", "Lift and banding"),
-    ("thunder", "Thundersnow"),
+    ("thunder", "Lightning and thundersnow"),
     ("stab", "Lapse rates and stability"),
     ("wind", "Wind and visibility"),
     ("misc", "Other"),
@@ -156,6 +156,18 @@ PRODUCTS: list[Product] = [
       why="Strongest upward vertical velocity in the column during the last hour. Thundersnow needs strong lift to charge the mixed-phase layer at -10 to -20 C; ordinary heavy snow shows about 1 m/s or less, convective cells several."),
     P("refd263", "Reflectivity at the -10°C level", "thunder", "dBZ", "u8", 1, -20, "YlGnBu", 0, 50, decimals=0, clear_below=10,
       why="Simulated reflectivity where the model air is at -10 C, the lower edge of the charging zone. The model's lightning scheme leans on this level, since ice and graupel sharing the updraft there make lightning."),
+    P("refmx263", "Hourly maximum reflectivity at the -10°C level", "thunder", "dBZ", "u8", 1, -20, "YlGnBu", 0, 50, decimals=0, clear_below=10,
+      why="Largest simulated reflectivity at the -10°C level during the last hour. Radar studies find the first lightning follows 30 to 40 dBZ reaching -10°C (the Larsen area), because that is where graupel and ice crystals collide in supercooled water. Snow echoes are weaker than summer cells, so values of 20 to 30 already count here. Missing for the first forecast hour."),
+    P("lt_lpi", "Lightning potential (charging-layer ice, water and updraft)", "thunder", "J/kg", "u8", 0.05, 0, "YlOrRd", 0, 3, decimals=2, clear_below=0.05,
+      why="Layer-mean of eps times updraft squared between -10 and -20°C, after the Lightning Potential Index of Yair and Lynn. eps runs from 0 to 1 and is highest when supercooled cloud water and ice are about equal; updraft squared rewards strong lift. Here the ice is snow plus graupel plus cloud ice, because graupel alone is too rare in winter bands. Read it as a ranking, not a flash rate. Warm-season storms whose -10°C level is above 500 hPa read zero."),
+    P("lt_scw", "Supercooled cloud water in the charging layer", "thunder", "g/m³", "u8", 0.01, 0, "YlGnBu", 0, 0.4, decimals=2, clear_below=0.02,
+      why="Largest cloud-water content between -10 and -20°C. Ice and graupel need supercooled liquid to rime and to charge when they collide. Lake-effect thunderstorms had more than 0.1 g/m³ here in published field work."),
+    P("lt_gfx", "Upward graupel flux in the charging layer", "thunder", "g/m²/s", "u8", 0.01, 0, "YlOrRd", 0, 1, decimals=2, clear_below=0.01,
+      why="Updraft times air density times graupel content, largest value between -10 and -20°C. This is the proxy at the heart of the NASA SPoRT/McCaul Lightning Forecast Algorithm, which uses the -15°C level. Often near zero in winter storms because the microphysics makes little graupel."),
+    P("lt_vii", "Vertically integrated ice (900-500 hPa)", "thunder", "kg/m²", "u8", 0.05, 0, "YlGnBu", 0, 6, decimals=2, clear_below=0.1,
+      why="Snow plus graupel plus cloud ice summed between 900 and 500 hPa: the second McCaul proxy, which tracks how widespread the lightning threat is. Ice above 500 hPa is not counted."),
+    P("lt_depth", "Depth of ice and liquid together (-5 to -25°C)", "thunder", "ft", "u8", 100, 0, "YlGnBu", 0, 8000, decimals=0, clear_below=500,
+      why="Thickness of the part of the -5 to -25°C layer that holds both cloud water (at least 0.01 g/m³) and ice (at least 0.02 g/m³). Charging needs both at once. Lake-effect snow field work tied lightning to more than 1 km (about 3300 ft) of such cloud."),
     P("mpv75", "Moist PV 700-500 hPa", "dyn", "PVU", "u8", 0.05, -3, "MPV", -2, 3, contours=[[0, "0"]], decimals=2, diverging=True,
       why="Moist potential vorticity of the 700-500 hPa layer. At or below zero the layer is unstable to slantwise motion (CSI), which lets bands strengthen and narrow."),
     P("mpv87", "Moist PV 850-700 hPa", "dyn", "PVU", "u8", 0.05, -3, "MPV", -2, 3, contours=[[0, "0"]], decimals=2, diverging=True,
@@ -198,12 +210,15 @@ BY_KEY = {p.key: p for p in PRODUCTS}
 # Display refinements, kept apart from the definitions above so those stay readable.
 # class edges of the NWS Boston/Taunton snowfall and precipitation legends (lower edge of each class; the first is also the show-nothing-below level)
 SNOW_BREAKS = [0.1, 1, 2, 3, 4, 6, 8, 12, 18, 24, 30, 36]
+# lower edge (mph) of each class of the NWS Portland/Gray maximum wind gust legend: 0-5, 6-10, 11-15, 16-20, 21-25, 26-30, 31-35, 36-40, 41-45, 46-50, 51-60, 61-70, 71-80, 81-100, 101-120, 121-140, 141-150
+WIND_BREAKS = [0, 6, 11, 16, 21, 26, 31, 36, 41, 46, 51, 61, 71, 81, 101, 121, 141]
 QPF_BREAKS = [0.01, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 10, 15, 20, 30]
 _TWEAKS = {
     "snod": dict(ramp="Snow", breaks=SNOW_BREAKS),
     "slr": dict(mask_precip=True, hidden=True, group="slr", label="Kuchera snow-to-liquid ratio"),
     "asnow": dict(hidden=True, ramp="Snow", breaks=SNOW_BREAKS),
     "qpf": dict(label="Total liquid precipitation (QPF)", ramp="QPF", breaks=QPF_BREAKS),
+    "wind10": dict(ramp="Wind", breaks=WIND_BREAKS), "gust": dict(ramp="Wind", breaks=WIND_BREAKS), "ws850": dict(ramp="Wind", breaks=WIND_BREAKS),
     "band_n": dict(ramp="YlOrRd", breaks=[1, 2, 3, 4]),
     "mpv75": dict(center=0), "mpv87": dict(center=0),
     "refc": dict(clear_below=9),

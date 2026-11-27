@@ -113,8 +113,8 @@ def _rrfs_prs(c, fh):
 
 
 MODELS = {
-    "hrrr": dict(label="HRRR", sfc=_hrrr_sfc, prs=_hrrr_prs, mslp="MSLMA", w="VVEL"),
-    "rrfs": dict(label="RRFS", sfc=_rrfs_sfc, prs=_rrfs_prs, mslp="MSLET", w="DZDT"),
+    "hrrr": dict(label="HRRR", sfc=_hrrr_sfc, prs=_hrrr_prs, mslp="MSLMA", w="VVEL", ice="CIMIXR"),
+    "rrfs": dict(label="RRFS", sfc=_rrfs_sfc, prs=_rrfs_prs, mslp="MSLET", w="DZDT", ice="ICMR"),
 }
 
 # (key, variable, level text, kind): kind 'inst' = instantaneous at the forecast hour, 'acc1' = the last hour's accumulation, 'accN' = accumulation since the start
@@ -130,7 +130,11 @@ SFC_FIELDS = [
     # the hour's strongest updraft, and reflectivity at the -10 degC level (the mixed-phase charging region)
     ("mucape", "CAPE", "255-0 mb above ground", "inst"), ("ltng", "LTNG", "entire atmosphere", "instmax"),
     ("maxuvv", "MAXUVV", "100-1000 mb*", "max1"), ("refd263", "REFD", "263 K level", "inst"),
+    # the hour's largest reflectivity at the -10 degC level (HRRR calls it REFD, RRFS MAXREF; "A|B" accepts either name)
+    ("refmx263", "REFD|MAXREF", "263 K level", "max1"),
 ]
+# mixing ratios (kg/kg) read on these pressure levels for the lightning ingredients: tag -> GRIB variable (the cloud-ice name differs by model, see MODELS)
+HYD_TAGS = {"cw": "CLMR", "sn": "SNMR", "gr": "GRLE"}
 # fields without which a frame is useless; everything else may be missing and then shows as no data
 ESSENTIAL = {"t2", "ps", "zs"}
 
@@ -190,7 +194,7 @@ def level_ok(want, have):
 
 def pick(rows, var, level, kind, fh):
     for r in rows:
-        if r["var"] != var or not level_ok(level, r["level"]):
+        if r["var"] not in var.split("|") or not level_ok(level, r["level"]):
             continue
         ft = r["ftype"]
         if kind == "inst" and (ft == f"{fh} hour fcst" or ft == "anl"):
@@ -218,7 +222,8 @@ def decode(raw, win):
     import pygrib
     a = pygrib.fromstring(raw).values
     j0, j1, i0, i1 = win
-    return np.ma.filled(a.astype(np.float32), np.nan)[j0:j1, i0:i1]
+    # copy the crop: a slice of the full CONUS array would keep all 7.6 MB of it alive, which for ~170 fields per hour and several workers is gigabytes
+    return np.ma.filled(a[j0:j1, i0:i1].astype(np.float32), np.nan)
 
 
 # ------------------------------------------------------------------------------------------------------ one forecast hour
@@ -249,6 +254,11 @@ def fetch_raw(model: str, cycle: datetime, fh: int, win):
             row = pick(prs_rows, var, f"{p} mb", "inst", fh)
             if row is not None:
                 jobs.append(((tag, p), prs_url, row))
+    for p in dv.HYD_LEVELS:
+        for tag, var in list(HYD_TAGS.items()) + [("ci", spec["ice"])]:
+            row = pick(prs_rows, var, f"{p} mb", "inst", fh)
+            if row is not None:
+                jobs.append((("H" + tag, p), prs_url, row))
     with ThreadPoolExecutor(12) as ex:
         blobs = list(ex.map(lambda j: fetch_msg(j[1], j[2]), jobs))
     return {name: decode(b, win) for (name, _, _), b in zip(jobs, blobs)}
@@ -277,6 +287,9 @@ def derive_from_raw(model: str, raw: dict, win=None):
             inp["OM"] = {p: th.omega_from_w(raw[("W", p)], raw[("T", p)] - th.T0, float(p)) for p in dv.LEVELS}
     else:
         inp["OM"] = None
+    hyd = {tag: {p: raw[("H" + tag, p)] for p in dv.HYD_LEVELS if ("H" + tag, p) in raw} for tag in ("cw", "sn", "gr", "ci")}
+    if all(len(v) == len(dv.HYD_LEVELS) for v in hyd.values()):          # all four species on every level, or no lightning ingredients (never a partly zero column)
+        inp["HYD"] = hyd
     if win is not None:
         lam = Lambert()
         inp["lat"] = lam.lat_grid(win)
