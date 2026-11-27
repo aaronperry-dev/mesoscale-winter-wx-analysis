@@ -23,7 +23,7 @@ import requests
 
 from build import _simplify, _clip_line
 
-BOX = (-80.0, -61.0, 37.0, 51.0)         # lon0, lon1, lat0, lat1: a margin beyond the viewer's pan limits
+BOX = (-85.0, -58.0, 34.5, 52.0)         # lon0, lon1, lat0, lat1: must stay wider than the viewer's pan limits (app.js setMaxBounds: 36 to 50.5 N, 83 to 60 W), or clipped polygon edges show up as false shoreline
 NE = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/"
 OUT = "basemap.json"
 

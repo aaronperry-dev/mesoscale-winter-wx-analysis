@@ -20,6 +20,8 @@ git remote add origin git@github.com:<user>/winterwx-blender.git
 git push -u origin main
 ```
 
+**Only one build runs at a time.** The build job sits in its own concurrency group with cancel-in-progress on, so a push, the hourly schedule or a manual run cancels any build still running, and a stale run can never finish after (or deploy over) a newer one. The deploy job has a separate group and is never cancelled part way through. The cancelled run shows as "Cancelled" in the Actions tab; that is the intended behavior.
+
 If the first deploy fails with a Pages permission error, the Pages source setting in step 2 was not saved. Scheduled workflows are paused by GitHub after 60 days without repo activity; re-enable from the Actions tab if that happens.
 
 ## Files
@@ -33,7 +35,7 @@ If the first deploy fails with a Pages permission error, the Pages source settin
 | `index.html`, `style.css`, `app.js` | The viewer |
 | `basemap.js` | Draws the base map (land, water, rivers, borders, labels, relief) on canvas from `basemap.json`; no tiles |
 | `basemap.py` | Builds `basemap.json` from Natural Earth (run through `python build.py --bounds`, needs internet) |
-| `basemap.json` | Land, lakes, rivers, coast, international, state and county lines, places and water names (Natural Earth 1:10m, public domain; county lines are Census Bureau data), about 860 kB |
+| `basemap.json` | Land, lakes, rivers, coast, international, state and county lines, places and water names (Natural Earth 1:10m, public domain; county lines are Census Bureau data), about 1.4 MB. Its clip box (`BOX` in `basemap.py`) must stay wider than the map's pan limits in `app.js`, which `test_blender.py` checks |
 | `leaflet.js`, `leaflet.css` | Leaflet 1.9.4, vendored |
 | `test_blender.py` | Offline tests (`python -m pytest -q`) |
 | `.github/workflows/update.yml` | Hourly build and Pages deploy |
@@ -63,6 +65,8 @@ HRRR and RRFS CONUS use the same 3 km Lambert grid, so blending is cell for cell
 - **Banding**: moist potential vorticity of the 850-700 and 700-500 hPa layers (PVU; at or below zero means the layer is unstable to slantwise motion) and a four-ingredient checklist (frontogenesis, saturated DGZ depth, DGZ omega, 700-500 hPa MPV). The checklist thresholds are rules of thumb and are not calibrated; treat a 3 or 4 as "a heavy band is plausible", not as a probability. With levels 150 to 200 hPa apart, the MPV layers smooth out thin unstable sheets.
 - **Saturated-layer top temperature** and **freezing drizzle potential**: temperature at the highest level (up to 500 hPa) with RH of 90 percent or more, and a rule that flags a cold saturated surface, no warm layer aloft and a cloud top warmer than -6 C (2) or -10 C (1). It is a flag for supercooled drizzle, not an accumulation forecast.
 - **Wind chill** from the NWS formula, defined at 50 F and below with wind of 3 mph or more.
+- **Snow likelihood index (0-100)** folds several snow signals into one map of where snow is likely falling at the valid time. Phase score: 70 percent Revised Bourgouin P(snow) plus 30 percent a 2 m wet-bulb score (30 F or colder counts fully, 36 F or warmer not at all). That is scaled from 60 to 100 percent by snow growth support, the mean of cloud top colder than -10 C (full marks) to warmer than -6 C (none), saturated DGZ depth (3000 ft is full), DGZ omega (-10 ub/s is full) and 850-700 hPa frontogenesis (5 is full); missing fields drop out of the mean. It is drawn only where the model has precipitation at or above the cutoff under Options. Under 25: rain or mix favored; 25-60: marginal; 60-75: snow likely; 75 and up: snow likely with good growth support. A sure snow type with no growth support scores 60. The weights and cutoffs are my judgment calls and are not fitted to observations, so read it as where the signals agree, not as a probability. *Snow growth support* shows the growth half alone.
+- **QPF and snowfall by period**: 1, 3, 6, 12, 24 and 48 hour totals ending at the valid time, built from the hourly grids. They ignore the Time window setting; snowfall uses the snow-to-liquid ratio chosen in Options. HRRR reaches 18 hours in most cycles and RRFS about 36, so the 24 and 48 hour totals cover only the hours that exist and the legend says so.
 - **Reflectivity by precipitation type** colors simulated composite reflectivity by the blended Revised Bourgouin type: usual radar colors for rain, blues for snow, pinks for sleet, purples for freezing rain.
 - **850-700 hPa frontogenesis** (Petterssen, smoothed, K per 100 km per 3 h), 700 hPa omega and RH, 850 hPa wind.
 - **Lapse rates** (surface-700, 850-700, 700-500 hPa), **850-500 hPa theta-e difference**, and the 1000-500, 1000-850 and 850-700 hPa **thickness** lines.
@@ -73,7 +77,7 @@ HRRR and RRFS CONUS use the same 3 km Lambert grid, so blending is cell for cell
 
 The old CARTO tile layer now requires an API key, so the base map is drawn by `basemap.js` from `basemap.json` and nothing can expire. Cartographic choices:
 
-- Layer order: ocean, land, shaded relief (optional), lakes, rivers, coast, then above the weather layer the graticule (optional), counties, states and provinces, the international border and labels. Boundaries and labels sit above the data so they stay readable.
+- Layer order: ocean, land, shaded relief (optional), lakes, rivers, then above the weather layer the graticule (optional), counties, coastline and lake shores (own toggle, on by default), states and provinces, the international border and labels. Boundaries and labels sit above the data so they stay readable.
 - Line hierarchy by weight, value and casing: the international border is darkest and heaviest with a pale casing, states and provinces are mid-grey, counties are thin and faint and only draw from zoom 6.
 - Places are tiered by population and appear as the zoom allows. Labels have halos and are placed greedily in priority order (country, state or province, water, capitals, then cities by size); a label that would overlap a more important one is dropped. Marker dots draw only when their name fits.
 - Water names are blue italics and state names spaced capitals, so type style alone says what a label is.
@@ -88,7 +92,8 @@ Where a standard exists the ramp follows it; the rest follow ramps from your ear
 - Snowfall: cool blue-to-purple steps at 0.1, 0.5, 1, 2, 3, 4, 6, 8, 10, 12, 18, 24 and 36 in, with contours at 1, 4, 8 and 12 in (the thresholds used in the WPC-HMT Winter Weather Experiment forecasting activity).
 - Frozen precipitation (liquid equivalent), sleet and freezing rain: cooler blue, pink and purple ramps, with freezing rain contours at 0.01, 0.10 and 0.25 in.
 - Snow-to-liquid ratio: yellow-green-blue, 5 to 25. Melting level: blue (low) to red (high). Moist PV: purple for unstable, blue for stable.
-- Reflectivity: the usual radar scale for rain; snow, sleet and freezing rain have their own 14-step ramps of 5 dBZ each.
+- Reflectivity: sampled from the colorbars of the WeatherBELL HRRR "Composite Reflectivity + Precip Type" image you supplied. Rain is 63 one-dBZ cells from 9 to 72 dBZ (gray, green, yellow, orange, red, magenta); snow, sleet and freezing rain are 30-cell ramps (pale cyan to navy, peach to red, pink to purple). The image does not label the frozen-type bars, so spreading them over the same 9-72 dBZ range is my assumption; the colors are read straight off the image. Light echoes are drawn from 9 dBZ, pale gray, as in that product, and the lightest snow cyan is faint on the light base map.
+- Snow likelihood and snow growth support: six steps at 10, 25, 40, 60, 75 and 90, pale lavender through blue to deep purple (growth support uses yellow-green-blue).
 
 ## From the 2025 WPC-HMT Winter Weather Experiment report
 
@@ -114,7 +119,8 @@ Not built, and worth considering next: a model sounding at the clicked point (th
 - The vector base map is bundled; only the optional Esri topographic and imagery choices fetch tiles.
 - The KAKQ coefficients (-0.1621 and 257.98) and the Cobb ratio table are copied from your earlier projects; I could not re-confirm them against a primary source in this session, so check them before relying on those two methods.
 - The banding checklist, freezing drizzle flag and melting level are diagnostics I defined from rules of thumb and the profile; none has been verified against observations.
-- Only light snow was available in the test data, so heavy-snow and ice maps were tested for plumbing, not for realism.
+- The test data had moderate snow at most (about 5 in in six hours at 12:1, peak) and no significant ice, so heavy-snow and ice maps were tested for plumbing and arithmetic, not for realism. The period totals were checked against a hand sum of the hourly grids at three points.
+- The snow likelihood index has not been verified against observed precipitation type (METAR, mPING). Treat it as a way to see where the signals agree.
 - Guidance only. Check observations, and your local NWS office, before making decisions.
 
 ## Data size and build time

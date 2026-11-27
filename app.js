@@ -12,15 +12,52 @@ const MLABEL = { hrrr: 'HRRR', rrfs: 'RRFS' };
 const $ = (s) => document.querySelector(s);
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const HOUR = 3600e3;
+// if basemap.js did not load (stale cache, or a deploy that missed it) the weather data must still work, just on a plain background
+if (!window.BM) {
+  console.warn('basemap.js did not load: drawing weather data without the vector basemap');
+  window.BM = { opt: {}, init() {}, set() {}, load: async () => false, setRelief() {}, redraw() {}, ready: () => false };
+}
 
 const S = {
   man: null, product: 't2m', mode: 'blend', method: 'mean', w: 0.5, ti: 0, times: [], idx: { hrrr: null, rrfs: null },
   opacity: 0.85, smooth: true, accum: '6', ratio: 'kuchera', thr: 0.003,
-  base: 'light', theme: 'light', states: true, counties: false, labels: true, relief: false, grat: false, scale: true, self: true, lines: {},
+  base: 'light', theme: 'light', states: true, counties: false, labels: true, relief: false, grat: false, scale: true, shore: true, self: true, lines: {},
   playing: false, cur: null, view: null, point: null,
 };
 
 // ================================================================================== color ramps (ColorBrewer)
+// ---- reflectivity colors, sampled from the WeatherBELL HRRR "Composite Reflectivity + Precip Type" colorbars (the 2 Mar 2025 image you supplied)
+// Rain: 63 cells of 1 dBZ, 9 to 72 dBZ (nothing is drawn under 9). Snow, sleet and freezing rain: 30 cells each across the same range.
+// The picture does not label the frozen-type bars, so spreading them over 9-72 dBZ is an assumption; the colors themselves are read off the image.
+const REFL_MIN = 9, REFL_MAX = 72, REFL_N = REFL_MAX - REFL_MIN;
+const REFL_RAIN = [
+  '#c9c9c9', '#c5c5c6', '#b1b1b1', '#a3a3a4', '#959595', '#767676', '#686869', '#5a5a5a', '#4c784c',
+  '#448944', '#3c993c', '#28bf28', '#1cd31c', '#0ee70e', '#02fd02', '#0af50a', '#11ec11', '#24db24',
+  '#2cd32c', '#30c930', '#2ab32a', '#28a728', '#269d26', '#2e911e', '#52a318', '#74b314', '#bbd506',
+  '#dde502', '#efed0a', '#efe736', '#efe54c', '#efe162', '#efd378', '#eec168', '#efb158', '#ee8d37',
+  '#ee7c26', '#ee6e22', '#f75626', '#fb442b', '#fb442b', '#f13435', '#f13435', '#d33048', '#b42f5a',
+  '#b13060', '#b13060', '#b13060', '#b13060', '#b13060', '#b13060', '#b43a84', '#b43a84', '#b64cbe',
+  '#c14dd7', '#c14dd7', '#dd24e8', '#ee16f5', '#ee16f5', '#fe3ffe', '#fe3ffe', '#fd7dfd', '#ffd5ff',
+];
+const REFL_FROZEN30 = {
+  snow: [
+  '#c9ffff', '#bbf5ff', '#adebff', '#a1e1ff', '#93d7ff', '#85cdff', '#78c1ff', '#6ab7ff', '#5cadff', '#50a3ff',
+  '#4299ff', '#348fff', '#2885ff', '#1a7aff', '#1a7aff', '#005ef5', '#005ef5', '#0058eb', '#0050e1', '#024bd5',
+  '#0042cb', '#003cc0', '#0036b7', '#002eab', '#0028a1', '#002297', '#001a8d', '#001481', '#000d76', '#00076c',
+],
+  sleet: [
+  '#f9ddcc', '#f9ddcc', '#f9ddcc', '#f9d0c1', '#f9d0c1', '#f9d0c1', '#f9c5b7', '#f9c5b7', '#f9bbae', '#f9bbae',
+  '#f8b5a4', '#f9aca0', '#f9aca0', '#f99f94', '#f99f94', '#f99f94', '#f9958b', '#f9958b', '#f88d85', '#f88d85',
+  '#f98078', '#f98078', '#f98078', '#f8766f', '#f7706e', '#f7706e', '#f96963', '#f96963', '#f95957', '#f95957',
+],
+  zr: [
+  '#fc92ef', '#fc92ef', '#f386e9', '#f386e9', '#eb78df', '#eb78df', '#eb78df', '#eb78df', '#e36cd7', '#e36cd7',
+  '#dc5fcf', '#dc5fcf', '#d14dc3', '#d14dc3', '#d14dc3', '#d14dc3', '#c740ba', '#c740ba', '#c740ba', '#bd2faf',
+  '#bd2faf', '#bd2faf', '#b524a7', '#b31ea3', '#af189f', '#af189f', '#a9119b', '#a9119b', '#8f0c91', '#5e0881',
+],
+};
+const reflSpread = (a) => Array.from({ length: REFL_N }, (_, i) => a[Math.min(a.length - 1, Math.floor(i * a.length / REFL_N))]);
+const REFL_BY_TYPE = { rain: REFL_RAIN, snow: reflSpread(REFL_FROZEN30.snow), sleet: reflSpread(REFL_FROZEN30.sleet), zr: reflSpread(REFL_FROZEN30.zr) };
 const RAMPS = {
   Blues: ['#f7fbff', '#deebf7', '#c6dbef', '#9ecae1', '#6baed6', '#4292c6', '#2171b5', '#08519c', '#08306b'],
   GnBu: ['#f7fcf0', '#e0f3db', '#ccebc5', '#a8ddb5', '#7bccc4', '#4eb3d3', '#2b8cbe', '#0868ac', '#084081'],
@@ -44,17 +81,12 @@ const RAMPS = {
   // frozen liquid equivalent: cool, light blue to deep purple, so it reads apart from the rain ramp
   Frozen: ['#deebf7', '#9ecae1', '#4292c6', '#2171b5', '#08519c', '#6a51a3', '#54278f', '#3f007d', '#49006a'],
   Drizzle: ['#f4a6c8', '#a4126e'],
+  // snow likelihood index 10 / 25 / 40 / 60 / 75 / 90: pale lavender (marginal) through blue to deep purple (snow, good growth support)
+  SnowLik: ['#e4e0f0', '#bcc9e8', '#7fa9dc', '#3b78c4', '#1b4b9b', '#3f0f7a'],
   Spread: ['#ffffcc', '#ffeda0', '#fed976', '#feb24c', '#fd8d3c', '#fc4e2a', '#e31a1c', '#bd0026', '#800026'],
-  Reflectivity: ['#04e9e7', '#019ff4', '#0300f4', '#02fd02', '#01c501', '#008e00', '#fdf802', '#e5bc00', '#fd9500', '#fd0000', '#d40000', '#bc0000', '#f800fd', '#9854c6'],
+  Reflectivity: REFL_RAIN,
 };
 const STEPPED = new Set(['Reflectivity']);
-// reflectivity colored by precipitation type: one ramp of 14 five-dBZ steps (5-10 ... 70+) per type. Rain is the usual radar scale; frozen types are cooler or pinker
-const REFL_BY_TYPE = {
-  rain: RAMPS.Reflectivity,
-  snow: ['#b9d6ee', '#9cc5e8', '#7fb2e0', '#639dd6', '#4a8ecb', '#2f76bb', '#1f5fa6', '#154a90', '#1a3a7a', '#2a2f78', '#3d2a7d', '#52247f', '#6d1f80', '#8a1a80'],
-  sleet: ['#fbc4dc', '#f9a6cb', '#f77fb6', '#f05aa0', '#e7449a', '#d12a8a', '#b01577', '#8f0a63', '#7a0177', '#68006b', '#560060', '#450055', '#35004a', '#27003e'],
-  zr: ['#cfc8e6', '#b8afdb', '#a196cf', '#8c7ec3', '#7a6bb8', '#6a58ad', '#5b46a0', '#4d3693', '#3f2685', '#33196f', '#2a0f5c', '#22084c', '#1a043c', '#12022d'],
-};
 // diverging ramps: [from the low end up to the neutral value, from the neutral value up to the high end]
 const DIVERGING = {
   Temp: [['#313695', '#4575b4', '#74add1', '#abd9e9', '#e0f3f8'], ['#ffffbf', '#fee090', '#fdae61', '#f46d43', '#d73027', '#a50026']],
@@ -127,7 +159,7 @@ const VIRTUAL = [
     why: 'Revised Bourgouin (Birk et al. 2021): melting and refreezing energy of the wet-bulb profile plus an ice-nuclei check, run on each model and blended.' },
   { key: 'v_ptrefl', label: 'Reflectivity by precipitation type', group: 'ptype', after: 'v_rb', kind: 'ptrefl', unit: 'dBZ',
     why: 'Simulated composite reflectivity, colored by the most likely type (Revised Bourgouin): the usual radar colors for rain, blues for snow, pinks for sleet, purples for freezing rain. Shade deepens with dBZ. Mimics what a radar mosaic with a type overlay would show; it is model output, not radar.' },
-  { key: 'v_snow', label: 'Snowfall (ratio chosen below)', group: 'precip', first: true, kind: 'precip', unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES,
+  { key: 'v_snow', label: 'Snowfall (ratio chosen below)', group: 'precip', first: true, chosen: true, kind: 'precip', unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES,
     why: 'Liquid that fell as snow times the snow-to-liquid ratio chosen under Precipitation totals, summed over the window. The same snowfall for each method has its own entry under Snowfall by method. Ratios amplify QPF errors, so check QPF too.' + NOTE_SETTLE },
   { key: 'v_frozen', label: 'Frozen precipitation (liquid equivalent)', group: 'precip', after: 'v_snow', kind: 'precip', unit: 'in', ramp: 'Frozen', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2], decimals: 2,
     parts: [{ key: 'snow_le', mult: 1 }, { key: 'sleet_le', mult: 1 }, { key: 'zr_le', mult: 1 }],
@@ -154,9 +186,25 @@ const VIRTUAL = [
   mRatio('v_rcobb', 'Cobb ratio (window, snow-weighted)', snowBy('slr_cobb'), 'Same for the Cobb-style ratio. Higher where lift and saturation sit in the dendritic growth zone.', 'v_rkuch'),
   mRatio('v_rkakq', 'KAKQ ratio (window, snow-weighted)', snowBy('slr_kakq'), 'Same for the 850-700 hPa thickness relation. Warm thickness gives low ratios, and it bottoms out at 3.', 'v_rcobb'),
   mRatio('v_rmodel', 'Model-implied ratio (ASNOW / snow LE)', [{ key: 'asnow', mult: 1 }], 'The model\'s own ASNOW snowfall divided by the liquid it reports as snow: the lowest-level-temperature ratio in effect. Noisy for light snow because the model rounds its accumulations.', 'v_rkakq'),
+  { key: 'v_snowlik', label: 'Snow likelihood index (0-100)', group: 'ptype', first: true, kind: 'snowlik', part: 'score', unit: '', ramp: 'SnowLik', breaks: [10, 25, 40, 60, 75, 90], decimals: 0, mask_precip: true,
+    legendNote: 'Under 25 rain or mix favored · 25-60 marginal · 60-75 snow likely · 75+ snow likely with good growth support',
+    why: 'Where snow is likely falling at the valid time, from several signals at once. Phase: 70% Revised Bourgouin P(snow) plus 30% a 2 m wet-bulb score (30°F or colder counts fully, 36°F or warmer not at all). That phase score is then scaled from 60% to 100% by snow growth support: cloud top colder than -10°C (ice present), saturated dendritic-growth-zone depth up to 3000 ft, DGZ omega down to -10 µb/s, and 850-700 hPa frontogenesis up to 5. Drawn only where the model has precipitation. The weights and cutoffs are judgment calls, not fitted to observations, so read it as where the signals agree and not as a probability.' },
+  { key: 'v_snowsup', label: 'Snow growth support index (0-100)', group: 'growth', after: 'dgz_oprh', kind: 'snowlik', part: 'support', unit: '', ramp: 'YlGnBu', breaks: [10, 25, 40, 60, 75, 90], decimals: 0, mask_precip: true,
+    legendNote: 'Higher means better odds of efficient, fluffy snow growth',
+    why: 'The growth half of the snow likelihood index on its own: how well the column supports efficient snow growth. It averages cloud top colder than -10°C, saturated DGZ depth (3000 ft is full marks), DGZ upward motion (-10 µb/s is full marks) and 850-700 hPa frontogenesis (5 is full marks). Shown where precipitation is falling and the phase score is 25 or more. Same caveat: judgment calls, not fitted.' },
   { key: 'v_blizz', label: 'Blizzard criteria met (model)', group: 'wind', after: 'vis', kind: 'vfield', unit: '%', ramp: 'Purples', vmin: 0, vmax: 100, decimals: 0, clear_below: 1,
     why: 'Visibility at or below a quarter mile with gusts of 35 mph or more in the model. A real blizzard warning needs this to last three hours; this shows one instant.' },
 ];
+// totals over fixed periods ending at the valid time; the Precipitation totals window setting does not apply to these
+const PERIODS = [1, 3, 6, 12, 24, 48];
+const QPF_BREAKS = [0.01, 0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 7, 10];
+PERIODS.forEach((h, n) => {
+  const pq = n ? 'v_q' + PERIODS[n - 1] : null, ps = n ? 'v_sn' + PERIODS[n - 1] : null;
+  VIRTUAL.push({ key: 'v_q' + h, label: `${h}-hour total QPF`, group: 'qpfw', first: !pq, after: pq, kind: 'precip', hrs: h, unit: 'in', ramp: 'QPF', breaks: QPF_BREAKS, decimals: 2, parts: [{ key: 'qpf', mult: 1 }],
+    why: `Total liquid precipitation (rain plus the water in snow and ice) over the ${h} hour${h > 1 ? 's' : ''} ending at the valid time, the same color steps as the WPC QPF.` + (h >= 24 ? ' Later hours depend on the run: HRRR reaches 18 h in most cycles and RRFS about 36 h.' : '') });
+  VIRTUAL.push({ key: 'v_sn' + h, label: `${h}-hour total snowfall`, group: 'snoww', first: !ps, after: ps, chosen: true, kind: 'precip', hrs: h, unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES,
+    why: `Snowfall over the ${h} hour${h > 1 ? 's' : ''} ending at the valid time, using the snow-to-liquid ratio chosen under Precipitation totals in Options (the Kuchera ratio by default; 12:1 and 13:1 are there for the Northeast).` + NOTE_SETTLE + (h >= 24 ? ' Later hours depend on the run: HRRR reaches 18 h in most cycles and RRFS about 36 h.' : '') });
+});
 const CAT_KINDS = new Set(['type', 'cat', 'ptrefl']);          // maps that are not a single number per cell
 
 // ================================================================================== grid and projection
@@ -261,17 +309,17 @@ function combine(H, R, mode, method, w) {
   else { const wh = 1 - w; for (let i = 0; i < G.N; i++) { const a = H[i], b = R[i]; o[i] = a !== a ? b : b !== b ? a : a * wh + b * w; } }
   return o;
 }
-function windowFrames(model, ti) {
+function windowFrames(model, ti, hrs) {
   const fe = frameAt(model, ti);
   if (fe === undefined) return null;
-  const run = S.accum === 'run', n = run ? fe : +S.accum;
+  const run = hrs == null && S.accum === 'run', n = hrs != null ? hrs : run ? fe : +S.accum;
   const start = Math.max(1, fe - n + 1);
   const out = [];
   for (let f = start; f <= fe; f++) out.push(f);
   return { frames: out, truncated: !run && fe - n + 1 < 1 && fe >= 1 && n > fe, fe };
 }
-async function accumulate(model, parts, ti) {
-  const win = windowFrames(model, ti);
+async function accumulate(model, parts, ti, hrs) {
+  const win = windowFrames(model, ti, hrs);
   if (!win) return null;
   const out = new Float32Array(G.N);
   for (const f of win.frames) {
@@ -289,6 +337,24 @@ async function accumulate(model, parts, ti) {
   out.truncated = win.truncated;
   return out;
 }
+// ---- snow likelihood: several snow signals folded into one 0-100 index. The weights and thresholds are judgment calls, not fitted to observations.
+//   phase  = 0.7 * Revised Bourgouin P(snow) + 0.3 * wet-bulb score (2 m wet-bulb 30 F or colder = 1, 36 F or warmer = 0)
+//   support = mean of whichever of these exist: cloud top colder than -10 C (1) to warmer than -6 C (0); saturated DGZ depth 0-3000 ft; DGZ omega 0 to -10 ub/s; 850-700 hPa fgen 0-5
+//   index  = 100 * phase * (0.6 + 0.4 * support), only where the model has precipitation
+const SNOWLIK_KEYS = ['qpf', 'rb_sn', 'tw2m', 'ctt', 'dgz_sat', 'dgz_om', 'fgen'];
+const ramp01 = (x, lo, hi) => clamp((x - lo) / (hi - lo), 0, 1);
+function snowLike(rb, tw, ctt, ds, om, fg) {
+  if (rb !== rb) return [NaN, NaN, NaN];
+  const A = rb / 100, phase = tw === tw ? 0.7 * A + 0.3 * (1 - ramp01(tw, 30, 36)) : A;
+  let n = 0, s = 0;
+  if (ctt === ctt) { s += 1 - ramp01(ctt, 14, 21); n++; }                // ctt is stored in degF: 14 F = -10 C, 21 F = -6 C
+  if (ds === ds) { s += ramp01(ds, 0, 3000); n++; }
+  if (om === om) { s += ramp01(-om, 0, 10); n++; }
+  if (fg === fg) { s += ramp01(fg, 0, 5); n++; }
+  const sup = n ? s / n : 0;
+  return [100 * phase * (0.6 + 0.4 * sup), 100 * sup, 100 * phase];
+}
+const partsOf = (spec) => spec.parts || (spec.chosen ? snowParts() : [{ key: spec.key, mult: 1 }]);
 function snowParts() {
   if (S.ratio === 'model') return [{ key: 'asnow', mult: 1 }];
   if (S.ratio === 'kuchera') return snowBy('slr');
@@ -304,7 +370,7 @@ async function precipMask(model, fi) {
 async function modelField(spec, model, ti) {
   const fi = frameAt(model, ti);
   if (fi === undefined) return null;
-  if (spec.kind === 'precip') return accumulate(model, spec.parts || (spec.key === 'v_snow' ? snowParts() : [{ key: spec.key, mult: 1 }]), ti);
+  if (spec.kind === 'precip') return accumulate(model, partsOf(spec), ti, spec.hrs);
   if (spec.kind === 'ratio') {
     const [n, d] = [await accumulate(model, spec.num, ti), await accumulate(model, spec.den, ti)], o = new Float32Array(G.N);
     for (let i = 0; i < G.N; i++) o[i] = d[i] >= 0.01 ? n[i] / d[i] : NaN;
@@ -321,6 +387,15 @@ async function modelField(spec, model, ti) {
     }
     for (let i = 0; i < G.N; i++) o[i] = mx[i] < 0.1 ? NaN : spec.stat === 'max' ? mx[i] : spec.stat === 'min' ? mn[i] : mx[i] - mn[i];
     o.truncated = trunc;
+    return o;
+  }
+  if (spec.kind === 'snowlik') {
+    const F = await Promise.all(SNOWLIK_KEYS.map((k) => getFrame(model, k, fi))), o = new Float32Array(G.N), thr = S.thr - 1e-6;
+    for (let i = 0; i < G.N; i++) {
+      if (!(F[0][i] >= thr)) { o[i] = NaN; continue; }                       // no precipitation, nothing to classify
+      const r = snowLike(F[1][i], F[2][i], F[3][i], F[4][i], F[5][i], F[6][i]);
+      o[i] = spec.part === 'support' ? (r[2] >= 25 ? r[1] : NaN) : r[0];
+    }
     return o;
   }
   if (spec.kind === 'vfield') {
@@ -522,11 +597,11 @@ function createWxLayer() {
         let i = (fi + 0.5) | 0, j = (fj + 0.5) | 0;
         if (i > nx - 1) i = nx - 1; if (j > ny - 1) j = ny - 1;
         const k = j * nx + i, z = Z ? Z[k] : NaN;
-        if (z !== z || z < 5) continue;
+        if (z !== z || z < REFL_MIN) continue;
         let a = 0, pa = P[0][k];
         for (let c = 1; c < 4; c++) if (P[c][k] > pa) { a = c; pa = P[c][k]; }
         if (pa < 0.1) continue;
-        const idx = Math.min(13, Math.floor((z - 5) / 5)), c = cols[a][idx];
+        const c = cols[a][Math.min(REFL_N - 1, Math.floor(z) - REFL_MIN)];
         buf[o] = pack(c[0], c[1], c[2], 255);
       }
     }
@@ -684,7 +759,7 @@ function niceNum(x, key) {
   return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p;
 }
 function windowLabel() { return S.accum === 'run' ? 'run total' : S.accum + (S.accum === '1' ? ' h' : ' h total'); }
-function productTitle(spec) { return spec.label + (spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread' ? ` – ${windowLabel()}` : ''); }
+function productTitle(spec) { return spec.label + (spec.hrs ? '' : spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread' ? ` – ${windowLabel()}` : ''); }
 
 async function render() {
   if (!S.man || !S.times.length) return;
@@ -742,6 +817,7 @@ function tickFmt(spec, v) {
   const x = Math.abs(v) >= 100 || d === 0 ? Math.round(v) : +v.toFixed(Math.max(0, Math.min(d, 2)));
   return String(x);
 }
+const LEGEND_TICKS = { refc: [10, 20, 30, 40, 50, 60, 70] };      // products whose legend labels sit at round values rather than evenly spaced fractions
 function drawLegend(spec, sv, res) {
   const box = $('#legend');
   const title = `<div class="lt">${productTitle(spec)} <span class="lu">${spec.unit && spec.unit !== 'type' ? '(' + spec.unit + ')' : ''}</span></div>`;
@@ -750,9 +826,10 @@ function drawLegend(spec, sv, res) {
     const items = [['rain', 'Rain'], ['snow', 'Snow'], ['sleet', 'Sleet'], ['zr', 'Freezing rain'], ['rain+snow', 'Rain/snow'], ['snow+sleet', 'Snow/sleet'], ['sleet+zr', 'Sleet/frz rain']];
     body = '<div class="sw">' + items.map((it) => `<span><i style="background:${TYPE_COLORS[it[0]]}"></i>${it[1]}</span>`).join('') + '</div>';
   } else if (res.kind === 'ptrefl') {
-    const dbz = [5, 15, 25, 35, 45, 55, 65], ix = [0, 2, 4, 6, 8, 10, 12];
-    body = '<div class="rl">' + [['rain', 'Rain'], ['snow', 'Snow'], ['sleet', 'Sleet'], ['zr', 'Frz rain']].map((t) => `<div class="rr"><b>${t[1]}</b><span class="rbar">` + ix.map((k) => `<i style="background:${REFL_BY_TYPE[t[0]][k]}"></i>`).join('') + '</span></div>').join('') +
-      `<div class="rr"><b></b><span class="rtk">${dbz.map((v) => `<span>${v}</span>`).join('')}</span></div></div>`;
+    const dz = []; for (let v = 10; v <= 70; v += 2) dz.push(v);            // 31 cells, 10 to 70 dBZ
+    const tk = [10, 20, 30, 40, 50, 60, 70].map((v) => `<span style="left:${((v - 10) / 2 + 0.5) / dz.length * 100}%">${v}</span>`).join('');
+    body = '<div class="rl">' + [['rain', 'Rain'], ['snow', 'Snow'], ['sleet', 'Sleet'], ['zr', 'Frz rain']].map((t) => `<div class="rr"><b>${t[1]}</b><span class="rbar">` + dz.map((v) => `<i style="background:${REFL_BY_TYPE[t[0]][v - REFL_MIN]}"></i>`).join('') + '</span></div>').join('') +
+      `<div class="rr"><b></b><span class="rtk">${tk}</span></div></div>`;
   } else if (sv.info.discrete) {
     const br = spec.breaks, list = RAMPS[spec.ramp] || RAMPS.Blues;
     const sparse = br.length > 10;                 // long ramps (QPF, snowfall) label every other step so the bar fits a phone
@@ -762,15 +839,17 @@ function drawLegend(spec, sv, res) {
     const cx = cv.getContext('2d'), im = cx.createImageData(256, 1), b32 = new Uint32Array(im.data.buffer);
     for (let i = 0; i < 256; i++) b32[i] = sv.info.lut[Math.round(i / 255 * (LUT_N - 1))];
     cx.putImageData(im, 0, 0);
-    const n = 5, ticks = [];
-    for (let i = 0; i <= n; i++) ticks.push(`<span>${tickFmt(spec, sv.vmin + (sv.vmax - sv.vmin) * i / n)}</span>`);
-    body = `<canvas id="lgCanvas" width="256" height="1"></canvas><div class="ticks">${ticks.join('')}</div>`;
-    box.innerHTML = title + body + coverageNote(res, spec);
+    const n = 5, ticks = [], fixed = LEGEND_TICKS[spec.key];
+    if (fixed) for (const v of fixed) ticks.push(`<span style="left:${(v - sv.vmin) / (sv.vmax - sv.vmin) * 100}%">${v}</span>`);
+    else for (let i = 0; i <= n; i++) ticks.push(`<span>${tickFmt(spec, sv.vmin + (sv.vmax - sv.vmin) * i / n)}</span>`);
+    body = `<canvas id="lgCanvas" width="256" height="1"></canvas><div class="ticks${fixed ? ' abs' : ''}">${ticks.join('')}</div>`;
+    box.innerHTML = title + body + legendNote(spec) + coverageNote(res, spec);
     box.querySelector('#lgCanvas').getContext('2d').putImageData(im, 0, 0);
     return;
   }
-  box.innerHTML = title + body + coverageNote(res, spec);
+  box.innerHTML = title + body + legendNote(spec) + coverageNote(res, spec);
 }
+const legendNote = (spec) => spec.legendNote ? `<div class="lnote">${spec.legendNote}</div>` : '';
 function coverageNote(res, spec) {
   const notes = [];
   if (S.mode === 'diff') notes.push('Positive: RRFS higher than HRRR');
@@ -783,18 +862,19 @@ function coverageNote(res, spec) {
   if (res.kind === 'scalar' && (spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread')) {
     const tr = [];
     for (const m of MODELS) if (res[m === 'hrrr' ? 'H' : 'R'] && res[m === 'hrrr' ? 'H' : 'R'].truncated) tr.push(MLABEL[m]);
-    if (tr.length) notes.push(tr.join(' and ') + ' started later than the window: total covers the hours it has');
+    if (tr.length) notes.push(tr.join(' and ') + (tr.length > 1 ? ' have' : ' has') + (spec.hrs ? ` fewer than ${spec.hrs} h of forecast at this time` : ' fewer forecast hours than the window') + ': total covers the hours it has');
   }
   return notes.length ? `<div class="cov">${notes.join('<br>')}</div>` : '';
 }
 function updateAbout(spec) {
   const kindNote = {
-    precip: 'Totals are the sum of hourly model output over the window set under Precipitation totals.',
+    precip: spec.hrs ? `Sum of the hourly model output for the ${spec.hrs} hours ending at the valid time. The window set under Precipitation totals does not apply to this product.` : 'Totals are the sum of hourly model output over the window set under Precipitation totals.',
+    snowlik: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the precipitation cutoff under Options.',
     type: 'Each model votes with its own precipitation type; the blend weights the votes. Drawn only where a model has precipitation.',
     cat: 'Each model votes with its own precipitation flags; the blend weights the votes. Drawn only where a model has precipitation.',
     ratio: 'Computed over the window set under Precipitation totals, then blended. Blank where less than 0.01 in fell as snow.',
     spread: 'Computed over the window set under Precipitation totals, from each method separately, then blended.',
-    ptrefl: 'Reflectivity is blended like any scalar; the type is the blended Revised Bourgouin vote. Drawn at 5 dBZ and above.',
+    ptrefl: 'Reflectivity is blended like any scalar; the type is the blended Revised Bourgouin vote. Drawn at 9 dBZ and above, with the WeatherBELL-style color tables.',
   }[spec.kind] || '';
   $('#about').innerHTML = `<p class="why"><b>${spec.label}</b>${spec.unit && spec.unit !== 'type' ? ' (' + spec.unit + ')' : ''}</p>` +
     (spec.why ? `<p class="why">${spec.why}</p>` : '') + (kindNote ? `<p class="note">${kindNote}</p>` : '');
@@ -888,7 +968,7 @@ async function pointSeries(spec, idx) {
   }
   const val = async (m, fi) => {
     if (spec.kind === 'precip') {
-      const parts = spec.parts || (spec.key === 'v_snow' ? snowParts() : [{ key: spec.key, mult: 1 }]);
+      const parts = partsOf(spec);
       let s = 0;
       for (const p of parts) {
         const v = await cellValue(m, p.key, fi, idx);
@@ -898,17 +978,28 @@ async function pointSeries(spec, idx) {
       }
       return s;
     }
+    if (spec.kind === 'snowlik') {
+      const q = await cellValue(m, 'qpf', fi, idx);
+      if (!(q >= S.thr - 1e-6)) return 0;
+      const g = (k) => cellValue(m, k, fi, idx), r = snowLike(await g('rb_sn'), await g('tw2m'), await g('ctt'), await g('dgz_sat'), await g('dgz_om'), await g('fgen'));
+      const v = spec.part === 'support' ? (r[2] >= 25 ? r[1] : 0) : r[0];
+      return v !== v ? 0 : v;
+    }
     if (spec.kind === 'vfield') { const v = await cellValue(m, 'vis', fi, idx), g = await cellValue(m, 'gust', fi, idx); return v !== v || g !== g ? NaN : (v <= 0.25 && g >= 35 ? 100 : 0); }
     return cellValue(m, spec.key, fi, idx);
   };
   const series = { hrrr: [], rrfs: [], blend: [] };
   for (const m of MODELS) {
     let cum = 0;
+    const hourly = [];                                   // [forecast hour, liquid or snow in that hour], for rolling totals
     for (let ti = 0; ti < S.times.length; ti++) {
       const fi = out[m][ti];
       if (fi !== fi) { series[m].push(NaN); continue; }
       let v = await val(m, fi);
-      if (spec.kind === 'precip') { if (fi >= 1) cum += v; v = cum; }
+      if (spec.kind === 'precip') {
+        if (spec.hrs) { if (fi >= 1) hourly.push([fi, v]); v = hourly.reduce((s, h) => (h[0] > fi - spec.hrs && h[0] <= fi ? s + h[1] : s), 0); }
+        else { if (fi >= 1) cum += v; v = cum; }
+      }
       series[m].push(v);
     }
   }
@@ -940,6 +1031,7 @@ async function drawPoint() {
   let lo = Math.min(...all), hi = Math.max(...all);
   if (spec.center != null) { lo = Math.min(lo, spec.center); hi = Math.max(hi, spec.center); }
   if (spec.kind === 'precip') lo = 0;
+  if (spec.kind === 'snowlik') { lo = 0; hi = Math.max(hi, 100); }
   if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
   const padv = (hi - lo) * 0.08; hi += padv; if (spec.kind !== 'precip') lo -= padv;
   const L0 = 40, R0 = 8, T0 = 14, B0 = 28, w = W - L0 - R0, h = H - T0 - B0;
@@ -960,7 +1052,7 @@ async function drawPoint() {
   if (S.mode === 'blend') line(series.blend, fg, 2.6);
   ctx.strokeStyle = fg; ctx.lineWidth = 1; ctx.globalAlpha = 0.8; ctx.beginPath(); ctx.moveTo(X(S.times[S.ti]), T0); ctx.lineTo(X(S.times[S.ti]), T0 + h); ctx.stroke(); ctx.globalAlpha = 1;
   ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillStyle = fg;
-  ctx.fillText(spec.label + (spec.kind === 'precip' ? ' (cumulative)' : '') + (spec.unit ? ' ' + spec.unit : ''), L0 + 4, 1);
+  ctx.fillText(spec.label + (spec.kind === 'precip' ? (spec.hrs ? ` (rolling ${spec.hrs} h total)` : ' (cumulative)') : '') + (spec.unit ? ' ' + spec.unit : ''), L0 + 4, 1);
   const cur = (a) => { const v = a[S.ti]; return v === v ? fmtVal(spec, v) : '—'; };
   $('#pointInfo').innerHTML = `<span class="c-hrrr"><b>HRRR</b> ${cur(series.hrrr)}</span> &nbsp; <span class="c-rrfs"><b>RRFS</b> ${cur(series.rrfs)}</span>` + (S.mode === 'blend' ? ` &nbsp; <b>Blend</b> ${cur(series.blend)}` : '') + ' &nbsp; <small>hours are local time</small>';
 }
@@ -1041,7 +1133,7 @@ function saveHash() {
     const l = Object.keys(S.lines).filter((k) => S.lines[k]); if (l.length) p.set('l', l.join(','));
     if (S.times[S.ti] != null) p.set('t', new Date(S.times[S.ti]).toISOString().slice(0, 13));
     if (S.theme === 'dark') p.set('d', '1');
-    p.set('ov', (S.states ? 's' : '') + (S.counties ? 'c' : '') + (S.labels ? 'n' : '') + (S.relief ? 'r' : '') + (S.grat ? 'g' : '') + (S.scale ? 'k' : '') + '-');
+    p.set('ov', (S.states ? 's' : '') + (S.counties ? 'c' : '') + (S.labels ? 'n' : '') + (S.relief ? 'r' : '') + (S.grat ? 'g' : '') + (S.scale ? 'k' : '') + (S.shore ? '' : 'x') + '-');
     try { history.replaceState(null, '', '#' + p.toString()); } catch (e) { /* ignore */ }
   }, 500);
 }
@@ -1115,7 +1207,7 @@ async function boot() {
   S.theme = theme; $('#btnTheme').textContent = theme === 'dark' ? 'Light' : 'Dark';
   if (h.mode) S.mode = h.mode; if (h.w != null) S.w = h.w; if (h.accum) S.accum = h.accum; if (h.ratio) S.ratio = h.ratio; if (h.opacity) S.opacity = h.opacity;
   if (h.lines) h.lines.forEach((k) => { S.lines[k] = true; });
-  if (h.ov) { const o = h.ov; S.states = o.includes('s'); S.counties = o.includes('c'); S.labels = o.includes('n'); S.relief = o.includes('r'); S.grat = o.includes('g'); S.scale = o.includes('k'); }
+  if (h.ov) { const o = h.ov; S.states = o.includes('s'); S.counties = o.includes('c'); S.labels = o.includes('n'); S.relief = o.includes('r'); S.grat = o.includes('g'); S.scale = o.includes('k'); S.shore = !o.includes('x'); }
   if (h.product) S.product = h.product;
   // selects that do not depend on data
   const sb = $('#selBase');
@@ -1123,7 +1215,7 @@ async function boot() {
   initMap(h);
   S.base = BASES[h.base] ? h.base : (theme === 'dark' ? 'dark' : 'light');
   setBase(S.base);
-  BM.set({ states: S.states, counties: S.counties, labels: S.labels, relief: S.relief, grat: S.grat });
+  BM.set({ states: S.states, counties: S.counties, labels: S.labels, relief: S.relief, grat: S.grat, shore: S.shore });
   BM.load('basemap.json?v=' + window.BUILD);
 
   let man;
@@ -1149,7 +1241,7 @@ async function boot() {
   document.querySelectorAll('#segMode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === S.mode));
   $('#wBox').style.visibility = S.mode === 'blend' ? 'visible' : 'hidden';
   wx.raster.style.opacity = S.opacity;
-  for (const [id, v] of [['chkStates', S.states], ['chkCounties', S.counties], ['chkLabels', S.labels], ['chkRelief', S.relief], ['chkGrat', S.grat], ['chkScale', S.scale]]) $('#' + id).checked = v;
+  for (const [id, v] of [['chkStates', S.states], ['chkCounties', S.counties], ['chkLabels', S.labels], ['chkRelief', S.relief], ['chkGrat', S.grat], ['chkScale', S.scale], ['chkShore', S.shore]]) $('#' + id).checked = v;
   S.ti = pickStartTime();
   if (h.t) { const want = Date.parse(h.t + ':00:00Z'); const k = S.times.findIndex((t) => t === want); if (k >= 0) S.ti = k; }
   wire();
@@ -1178,6 +1270,7 @@ function wire() {
   $('#chkCounties').addEventListener('change', (e) => { S.counties = e.target.checked; BM.set({ counties: S.counties }); saveHash(); });
   $('#chkLabels').addEventListener('change', (e) => { S.labels = e.target.checked; BM.set({ labels: S.labels }); saveHash(); });
   $('#chkRelief').addEventListener('change', (e) => { setRelief(e.target.checked); saveHash(); });
+  $('#chkShore').addEventListener('change', (e) => { S.shore = e.target.checked; BM.set({ shore: S.shore }); saveHash(); });
   $('#chkGrat').addEventListener('change', (e) => { S.grat = e.target.checked; BM.set({ grat: S.grat }); saveHash(); });
   $('#chkScale').addEventListener('change', (e) => { setScale(e.target.checked); saveHash(); });
   $('#btnPrev').addEventListener('click', () => setTime(S.ti - 1, true));

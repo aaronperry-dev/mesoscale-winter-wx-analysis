@@ -259,3 +259,84 @@ def test_cloud_top_temperature_finds_the_highest_saturated_level():
     assert float(top[0, 0]) == pytest.approx(-3.0 - 200 * 0.06, abs=1e-3)
     dry = th.cloud_top_temp(pr["t"], np.full_like(pr["rh"], 20.0), pr["dz"])
     assert np.isnan(dry[0, 0])
+
+
+# ----------------------------------------------------------------------------------------------------------------------- viewer-side checks (read the JS, no browser)
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+HERE = Path(__file__).parent
+
+
+def _js():
+    return (HERE / "app.js").read_text()
+
+
+def test_workflow_runs_only_one_build_and_never_cancels_the_deploy():
+    import yaml
+    wf = yaml.safe_load((HERE / ".github/workflows/update.yml").read_text())
+    assert "concurrency" not in wf                                         # a workflow-level group would also cancel the deploy part way
+    assert wf["jobs"]["build"]["concurrency"]["cancel-in-progress"] is True
+    assert wf["jobs"]["deploy"]["concurrency"]["cancel-in-progress"] is False
+    assert wf["jobs"]["build"]["concurrency"]["group"] != wf["jobs"]["deploy"]["concurrency"]["group"]
+    cp = [s["run"] for s in wf["jobs"]["build"]["steps"] if "run" in s and "cp " in s["run"]][0]
+    for f in ("basemap.json", "basemap.js", "app.js", "index.html", "style.css"):
+        assert f in cp                                                      # the deploy ordering bug: a file missing here leaves the page on "Loading"
+
+
+def test_basemap_box_is_wider_than_the_pan_limits():
+    import basemap
+    m = re.search(r"setMaxBounds\(\[\[([\d.-]+), ([\d.-]+)\], \[([\d.-]+), ([\d.-]+)\]\]\)", _js())
+    lat0, lon0, lat1, lon1 = map(float, m.groups())
+    assert basemap.BOX[0] < lon0 and basemap.BOX[1] > lon1 and basemap.BOX[2] < lat0 and basemap.BOX[3] > lat1
+    d = json.loads((HERE / "basemap.json").read_text())
+    lons = [p[0] for ring in d["land"] for p in ring]
+    assert min(lons) < lon0 - 1                                             # data really reaches past the pan limit, so no clipped edge can show
+
+
+def test_reflectivity_tables_have_the_sampled_cell_counts():
+    js = _js()
+    def count(name):
+        body = re.search(r"const " + name + r" = \[(.*?)\];", js, re.S).group(1)
+        return len(re.findall(r"'#[0-9a-f]{6}'", body))
+    assert count("REFL_RAIN") == 63
+    for t in ("snow", "sleet", "zr"):
+        body = re.search(t + r": \[(.*?)\],\n", re.search(r"const REFL_FROZEN30 = \{(.*?)\n\};", js, re.S).group(1) + "\n", re.S).group(1)
+        assert len(re.findall(r"'#[0-9a-f]{6}'", body)) == 30
+    p = products.BY_KEY["refc"]
+    assert (p.vmin, p.vmax, p.clear_below) == (9, 72, 9)                    # 63 one-dBZ cells line up with the legend range
+
+
+def test_period_products_and_groups_exist():
+    js = _js()
+    assert "const PERIODS = [1, 3, 6, 12, 24, 48];" in js
+    keys = [g[0] for g in products.GROUPS]
+    assert "qpfw" in keys and "snoww" in keys
+    for k in ("v_snowlik", "v_snowsup"):
+        assert f"key: '{k}'" in js
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_snow_likelihood_formula():
+    js = _js()
+    fn = re.search(r"const ramp01 = .*?\nfunction snowLike\(.*?\n}\n", js, re.S).group(0)
+    prog = "const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));" + fn + """
+const r=(...a)=>snowLike(...a).map(v=>Math.round(v*10)/10);
+console.log(JSON.stringify({
+  deep: r(100, 28, 10, 3000, -10, 5),        // snow, cold, deep saturated DGZ, strong lift and fgen: 100
+  weak: r(100, 28, 25, 0, 5, 0),             // snow type but warm cloud top, no DGZ saturation or lift: 60
+  rain: r(0, 40, 25, 0, 5, 0),               // rain
+  mixed: r(50, 33, 14, 3000, -10, 5),        // marginal
+  norb: r(NaN, 30, 14, 3000, -10, 5),        // no Bourgouin value, no answer
+  nosup: r(100, NaN, NaN, NaN, NaN, NaN)     // no support fields at all: support 0, phase from RB alone
+}));
+"""
+    out = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
+    assert out["deep"][0] == 100.0 and out["deep"][1] == 100.0
+    assert out["weak"][0] == 60.0 and out["weak"][1] == 0.0
+    assert out["rain"][0] < 10                                                # below the first break, so nothing is drawn
+    assert 25 <= out["mixed"][0] <= 60
+    assert out["norb"][0] is None                                             # NaN comes back from JSON as null
+    assert out["nosup"][0] == 60.0

@@ -45,6 +45,8 @@ class Product:
 GROUPS = [
     ("ptype", "Precipitation type"),
     ("precip", "Precipitation and snowfall"),
+    ("qpfw", "QPF by period (1-48 h)"),
+    ("snoww", "Snowfall by period (1-48 h)"),
     ("snowm", "Snowfall by method"),
     ("slr", "Snow-to-liquid ratio"),
     ("sfc", "Surface temperature"),
@@ -86,7 +88,7 @@ PRODUCTS: list[Product] = [
       why="The model's own accumulated snowfall field, differenced to hourly."),
     P("snod", "Snow depth (model)", "precip", "in", "u16", 0.1, 0, "BuPu", 0, 36, decimals=1),
     P("pwat", "Precipitable water", "precip", "in", "u8", 0.01, 0, "YlGnBu", 0, 1.5, decimals=2),
-    P("refc", "Composite reflectivity", "precip", "dBZ", "u8", 1, -10, "Reflectivity", 5, 60, decimals=0,
+    P("refc", "Composite reflectivity", "precip", "dBZ", "u8", 1, -10, "Reflectivity", 9, 72, decimals=0,
       why="Simulated radar. Banding and the rain-snow transition show up here before they show up in totals."),
 
     # ------------------------------------------------------------------------------------------- surface temperature
@@ -183,7 +185,7 @@ _TWEAKS = {
     "qpf": dict(label="Total liquid precipitation (QPF)", ramp="QPF", breaks=[0.01, 0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 7, 10]),
     "band_n": dict(ramp="YlOrRd", breaks=[1, 2, 3, 4]),
     "mpv75": dict(center=0), "mpv87": dict(center=0),
-    "refc": dict(clear_below=5),
+    "refc": dict(clear_below=9),
     "t2m": dict(center=32), "td2m": dict(center=32), "tw2m": dict(center=32),
     "t925": dict(center=0), "t850": dict(center=0), "t700": dict(center=0),
     "thk1000500": dict(center=540), "thk1000850": dict(center=1300), "thk850700": dict(center=1540, contours=[[1500, "1500"], [1520, "1520"], [1540, "1540"], [1560, "1560"]]),

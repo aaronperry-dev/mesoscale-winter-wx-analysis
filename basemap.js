@@ -20,13 +20,13 @@
   const THEME = {
     light: {
       ocean: '#cfe0ec', land: '#f2f0ea', lake: '#cfe0ec', lakeEdge: '#9fbdd2', river: '#a7c3d8', coast: '#86a3b8',
-      county: 'rgba(92,88,78,0.36)', state: 'rgba(58,55,50,0.82)', stateCase: 'rgba(255,255,255,0.5)', intl: '#1f1f1f', intlCase: 'rgba(255,255,255,0.8)',
+      shore: '#3b6c93', shoreCase: 'rgba(255,255,255,0.55)', county: 'rgba(92,88,78,0.36)', state: 'rgba(58,55,50,0.82)', stateCase: 'rgba(255,255,255,0.5)', intl: '#1f1f1f', intlCase: 'rgba(255,255,255,0.8)',
       text: '#232d35', halo: 'rgba(255,255,255,0.88)', water: '#3a6f9a', region: '#5d584e', country: '#80796c', grat: 'rgba(60,85,110,0.30)', gratText: 'rgba(40,60,80,0.75)',
       shadow: [0, 0, 0], light: [255, 255, 255], shadowK: 0.8, lightK: 0.8,
     },
     dark: {
       ocean: '#0d1721', land: '#1d2125', lake: '#0d1721', lakeEdge: '#2c5877', river: '#24506f', coast: '#4b6c86',
-      county: 'rgba(200,205,212,0.26)', state: 'rgba(206,211,219,0.78)', stateCase: 'rgba(0,0,0,0.55)', intl: '#f5f5f5', intlCase: 'rgba(0,0,0,0.75)',
+      shore: '#8dbfe6', shoreCase: 'rgba(0,0,0,0.5)', county: 'rgba(200,205,212,0.26)', state: 'rgba(206,211,219,0.78)', stateCase: 'rgba(0,0,0,0.55)', intl: '#f5f5f5', intlCase: 'rgba(0,0,0,0.75)',
       text: '#e6eaee', halo: 'rgba(8,12,16,0.9)', water: '#6fa9d6', region: '#9aa1aa', country: '#7a8088', grat: 'rgba(190,205,222,0.24)', gratText: 'rgba(210,222,235,0.8)',
       shadow: [0, 0, 0], light: [255, 255, 255], shadowK: 0.9, lightK: 0.4,
     },
@@ -34,7 +34,7 @@
   const FONT = '"Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif';
 
   let map = null, data = null, baseCv = null, topCv = null, relief = null, pending = 0;
-  const opt = { theme: 'light', vector: true, states: true, counties: false, labels: true, relief: false, grat: false };
+  const opt = { theme: 'light', vector: true, states: true, counties: false, labels: true, relief: false, grat: false, shore: true };
   BM.opt = opt;
 
   // ------------------------------------------------------------------------------------------------ data prep
@@ -228,6 +228,15 @@
     if (opt.grat) drawGraticule(g, T);
     const k = Math.max(0, z - 5);
     if (opt.counties && z >= 6) strokeAll(ctx, data.counties, g, { strokeStyle: T.county, lineWidth: 0.55 + 0.07 * k, lineJoin: 'round' });
+    // shorelines (ocean coast, Great Lakes and the other lakes) sit above the weather layer so they stay visible on every base map, under the political lines
+    if (opt.shore) {
+      const lk = data.lakes.filter((l) => l.z <= z + 0.01), w = 0.95 + 0.12 * k;
+      for (const st of [{ strokeStyle: T.shoreCase, lineWidth: w + 1.8 }, { strokeStyle: T.shore, lineWidth: w }]) {
+        Object.assign(st, { lineJoin: 'round', lineCap: 'round' });
+        strokeAll(ctx, data.coast, g, st);
+        strokeAll(ctx, lk, g, st);
+      }
+    }
     if (opt.states) {
       strokeAll(ctx, data.states, g, { strokeStyle: T.stateCase, lineWidth: 2.6 + 0.3 * k, lineJoin: 'round', lineCap: 'round' });
       strokeAll(ctx, data.states, g, { strokeStyle: T.state, lineWidth: 0.9 + 0.18 * k, lineJoin: 'round', lineCap: 'round' });
