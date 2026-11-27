@@ -35,6 +35,7 @@ DOMAIN = dict(lon0=-75.5, lon1=-66.5, lat0=40.3, lat1=47.6)      # northeastern 
 MARGIN = 10                                                      # extra cells read around the domain so derivatives are right at its edge
 SHORT_FHR, LONG_FHR = 18, 36                                     # every cycle runs to 18 h; 00/06/12/18Z cycles go on to 36 h
 FORMAT_VERSION = 1
+SND_STEP = 4                                                     # model soundings are stored on every 4th grid point (12 km) to keep the files small
 
 
 # ------------------------------------------------------------------------------------------------------ grid
@@ -64,6 +65,12 @@ class Lambert:
     def ij(self, lat, lon):
         x, y = self.fwd(lat, lon)
         return (x - self.x0) / self.DX, (y - self.y0) / self.DX
+
+    def angle_grid(self, win):
+        """Grid convergence angle (radians) of every cell: rotate grid-relative winds by it to get east/north components."""
+        j0, j1, i0, i1 = win
+        X, Y = np.meshgrid(self.x0 + np.arange(i0, i1) * self.DX, self.y0 + np.arange(j0, j1) * self.DX)
+        return np.arctan2(X, self.rho0 - Y).astype(np.float32)
 
     def lat_grid(self, win):
         """Latitude (deg) of every cell of the index window (j0, j1, i0, i1)."""
@@ -263,7 +270,9 @@ def derive_from_raw(model: str, raw: dict, win=None):
     else:
         inp["OM"] = None
     if win is not None:
-        inp["lat"] = Lambert().lat_grid(win)
+        lam = Lambert()
+        inp["lat"] = lam.lat_grid(win)
+        inp["rot"] = lam.angle_grid(win)
     return dv.derive(inp, dx=Lambert.DX)
 
 
@@ -289,6 +298,8 @@ def _worker(args):
     m, f, out, msg = process_hour(model, cycle, fh, win)
     if out is not None:
         out = _trim(out, dom, win)
+        for k in [k for k in out if k.startswith("snd_")]:
+            out[k] = np.ascontiguousarray(out[k][::SND_STEP, ::SND_STEP])
     return m, f, out, msg
 
 
@@ -348,6 +359,26 @@ def encode_stack(stack: np.ndarray, prod) -> bytes:
     return zlib.compress(b.tobytes(), 9)
 
 
+def sounding_vars():
+    """(name, offset, scale) of every plane in a sounding file, in file order.  Temperatures degC, pressure hPa, winds m/s (east, north)."""
+    T = lambda name: (name, -100.0, 0.01)
+    v = [("snd_ps", 0.0, 0.02), T("snd_t2"), T("snd_d2")]
+    v += [T(f"snd_t{p}") for p in dv.LEVELS] + [T(f"snd_d{p}") for p in dv.LEVELS]
+    for tag in ["s"] + [str(p) for p in dv.UV_LEVELS]:
+        v += [(f"snd_u{tag}", -150.0, 0.01), (f"snd_v{tag}", -150.0, 0.01)]
+    return v
+
+
+def encode_sounding(frame: dict) -> bytes:
+    """One forecast hour of decimated profile fields -> deflated bytes (same delta/shuffle container as the map products, 16-bit codes)."""
+    import types
+    planes = []
+    for name, off, sc in sounding_vars():
+        a = frame[name].astype(np.float64)
+        planes.append(np.where(np.isfinite(a), np.clip(np.rint((a - off) / sc), 0, 65534), np.nan))
+    return encode_stack(np.stack(planes), types.SimpleNamespace(dtype="u16", scale=1.0, offset=0.0))
+
+
 def _fmt_time(dt):
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -368,6 +399,7 @@ def write_dataset(out_dir, results, cycles, dom, now):
     )
     sizes = {}
     for model, (cycle, hours) in cycles.items():
+        has_snd = all("snd_ps" in results[model][h] for h in results[model])
         frames = results[model]
         fhs = [fh for fh in hours if fh in frames]
         # hourly accumulated snowfall from the run-total field
@@ -392,6 +424,16 @@ def write_dataset(out_dir, results, cycles, dom, now):
             with open(os.path.join(out_dir, name), "wb") as fh_:
                 fh_.write(blob)
             sizes[name] = len(blob)
+        if fhs and has_snd:
+            for fh in fhs:
+                blob = encode_sounding(frames[fh])
+                name = f"{model}.snd.{fh:02d}.bin"
+                with open(os.path.join(out_dir, name), "wb") as fh_:
+                    fh_.write(blob)
+                sizes[name] = len(blob)
+            ny_d, nx_d = frames[fhs[0]]["snd_ps"].shape
+            manifest["sounding"] = dict(step=SND_STEP, nx=nx_d, ny=ny_d, levels=list(dv.LEVELS), wind_levels=list(dv.UV_LEVELS),
+                                        vars=[dict(n=n[4:], off=o, sc=s) for n, o, s in sounding_vars()])
     with open(os.path.join(out_dir, "manifest.json"), "w") as fh_:
         json.dump(manifest, fh_, separators=(",", ":"))
     return manifest, sizes

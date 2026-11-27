@@ -6,6 +6,7 @@ import zlib
 import numpy as np
 import pytest
 
+import derive as dv
 import thermo as th
 import build
 import products
@@ -340,3 +341,143 @@ console.log(JSON.stringify({
     assert 25 <= out["mixed"][0] <= 60
     assert out["norb"][0] is None                                             # NaN comes back from JSON as null
     assert out["nosup"][0] == 60.0
+
+
+def test_precip_ramps_match_class_counts():
+    """Each discrete precipitation ramp must have one color per class break, or the legend and map colors drift apart."""
+    import os
+    import re
+    from products import BY_KEY, QPF_BREAKS, SNOW_BREAKS
+    js = open(os.path.join(os.path.dirname(__file__), "app.js")).read()
+    ramp = lambda name: re.findall(r"#[0-9a-fA-F]{6}", re.search(r"\n  " + name + r": \[(.*?)\],\n", js, re.S).group(1))
+    assert len(ramp("QPF")) == len(QPF_BREAKS) == 15
+    assert len(ramp("Snow")) == len(SNOW_BREAKS) == 12
+    assert re.search(r"const QPF_BREAKS = \[0.01, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 10, 15, 20, 30\];", js)
+    assert re.search(r"const SNOW_BREAKS = \[0.1, 1, 2, 3, 4, 6, 8, 12, 18, 24, 30, 36\];", js)
+    assert BY_KEY["qpf"].breaks == QPF_BREAKS and BY_KEY["snod"].breaks == SNOW_BREAKS
+    wpc = re.findall(r"#[0-9a-fA-F]{6}", re.search(r"const WPC_TEMP = \[(.*?)\];", js, re.S).group(1))
+    assert len(wpc) == 30 and wpc[0] == "#ff71de" and wpc[-1] == "#e71818"
+
+
+# ---------------------------------------------------------------------------------------------------------- v4: ice, advection, soundings
+def test_ice_accretion_is_zero_when_warm_or_dry_and_falls_with_rate():
+    ice = lambda t, td, v, p, zr: float(th.ice_flat(t, td, v, p, zr))
+    assert ice(0.5, 0.0, 3.0, 1000.0, 0.05) == 0.0 and ice(-2.0, -3.0, 3.0, 1000.0, 0.0) == 0.0
+    # hand calculation: -2 C, dew point -3 C, 3 m/s, 1000 hPa, 1 mm/h: loss 66 W/m2 against 92.8 W/m2 needed -> 71 % frozen
+    zr = 1 / 25.4
+    assert ice(-2.0, -3.0, 3.0, 1000.0, zr) == pytest.approx(0.71 * zr / 0.917, rel=0.03)
+    # colder and windier freeze more of the same rain; heavier rain freezes a smaller share; never more ice than water / 0.917
+    assert ice(-5.0, -6.0, 3.0, 1000.0, zr) > ice(-2.0, -3.0, 3.0, 1000.0, zr) > ice(-0.5, -1.0, 3.0, 1000.0, zr) > 0
+    assert ice(-2.0, -3.0, 8.0, 1000.0, zr) > ice(-2.0, -3.0, 1.0, 1000.0, zr)
+    assert ice(-2.0, -3.0, 3.0, 1000.0, 5 * zr) / (5 * zr) < ice(-2.0, -3.0, 3.0, 1000.0, zr) / zr
+    assert ice(-20.0, -22.0, 10.0, 1000.0, zr) == pytest.approx(zr / 0.917, rel=1e-4)
+
+
+def test_temperature_advection_sign_and_size():
+    nx = 60
+    x = np.arange(nx) * 3000.0
+    t = np.tile(x * 1e-5, (nx, 1))                        # 1 K per 100 km, warmer toward +x (east)
+    u = np.full((nx, nx), 10.0)                           # wind from the west blows the colder air east: cold advection
+    a = th.temp_advection(t, u, np.zeros_like(u))[30, 30]
+    assert a == pytest.approx(-10.0 * 1e-5 * 1.8 * 10800.0, rel=0.02)          # about -19.4 degF / 3 h
+    assert th.temp_advection(t, -u, np.zeros_like(u))[30, 30] > 0              # wind from the east: warm advection
+    assert abs(th.temp_advection(t, np.zeros_like(u), u)[30, 30]) < 0.5        # wind along the isotherms: none
+
+
+def test_grid_winds_rotate_to_earth_winds_east_of_the_central_meridian():
+    import build
+    lam = build.Lambert()
+    j0, i0 = 300, 1200                                    # a window east of 97.5 W
+    ang = lam.angle_grid((j0, j0 + 3, i0, i0 + 3))
+    assert (ang > 0).all() and ang.max() < 0.5
+    u, v = th.grid_to_earth(np.zeros_like(ang), np.ones_like(ang), ang)       # grid-north wind
+    assert (u > 0).all() and (v > 0).all() and np.allclose(np.hypot(u, v), 1.0, atol=1e-5)
+    west = lam.angle_grid((j0, j0 + 3, 100, 103))
+    assert (west < 0).all()
+
+
+def test_dewpoint_from_rh_round_trip():
+    tc = np.array([-10.0, 0.0, 12.0])
+    assert th.dewpoint_from_rh(tc, np.full(3, 100.0)) == pytest.approx(tc, abs=0.01)
+    rh = np.array([50.0, 80.0, 30.0])
+    td = th.dewpoint_from_rh(tc, rh)
+    assert th.es_water(td) == pytest.approx(rh / 100.0 * th.es_water(tc), rel=1e-3)
+
+
+def _derive_inputs(ny=24, nx=24):
+    rng = np.random.default_rng(3)
+    ones = np.ones((ny, nx), np.float32)
+    gx = np.tile(np.linspace(0, 1, nx, dtype=np.float32), (ny, 1))
+    inp = dict(t2=ones * 270.0, d2=ones * 269.0, ps=ones * 99000.0, zs=ones * 100.0, u10=ones * 5, v10=ones * 2, crain=ones * 0, csnow=ones * 0, cicep=ones * 0,
+               cfrzr=ones, apcp1=ones * 2.0, lat=ones * 44.0, rot=ones * 0.1)
+    inp["T"] = {p: ones * (270.0 + (1000 - p) * -0.05 + 3 * gx) for p in dv.LEVELS}
+    inp["RH"] = {p: ones * 95.0 for p in dv.LEVELS}
+    inp["OM"] = {p: ones * -5.0 for p in dv.LEVELS}
+    inp["Z"] = {p: ones * (p * 0 + {1000: 100, 850: 1500, 700: 3100, 500: 5500}[p]) for p in dv.Z_LEVELS}
+    inp["U"] = {p: ones * 12.0 for p in dv.UV_LEVELS}
+    inp["V"] = {p: ones * 0.0 for p in dv.UV_LEVELS}
+    return inp
+
+
+def test_derive_makes_the_v4_products_and_sounding_fields():
+    out = dv.derive(_derive_inputs())
+    for k in ("tadv925", "tadv850", "tadv_925_850", "zr_ice", "snd_ps", "snd_t2", "snd_t925", "snd_d500", "snd_u850", "snd_vs"):
+        assert k in out, k
+    assert (out["tadv925"][12, 12] < 0) and np.isfinite(out["tadv_925_850"][12, 12])          # warmer to the east, wind from the west: cold advection
+    assert out["zr_ice"].max() > 0 and (out["zr_ice"] <= out["zr_le"] / 0.917 + 1e-6).all()
+    assert np.allclose(out["snd_t2"], 270.0 - th.T0, atol=1e-4)
+    assert np.all(out["snd_d500"] <= out["snd_t500"] + 1e-4)
+    # winds are rotated: a pure grid-west wind of 12 m/s with rot = 0.1 rad has a north component of -12 sin(0.1)
+    assert out["snd_v850"][12, 12] == pytest.approx(-12 * math.sin(0.1), abs=1e-4)
+    # below-ground levels are NaN: put the surface at 900 hPa
+    inp = _derive_inputs()
+    inp["ps"] = inp["ps"] * 0 + 90000.0
+    o2 = dv.derive(inp)
+    assert np.isnan(o2["snd_t1000"]).all() and np.isfinite(o2["snd_t850"]).all() and np.isnan(o2["snd_u925"]).all() and np.isnan(o2["tadv925"]).all()
+
+
+def test_sounding_file_round_trips_like_the_browser_reads_it():
+    import build
+    inp = _derive_inputs()
+    inp["ps"] = inp["ps"] * 0 + 90000.0
+    out = {k: v[::4, ::4] for k, v in dv.derive(inp).items() if k.startswith("snd_")}
+    blob = build.encode_sounding(out)
+    vars_ = build.sounding_vars()
+    ny, nx = out["snd_ps"].shape
+    n = nx * ny
+    b = np.frombuffer(zlib.decompress(blob), np.uint8)
+    hi = len(vars_) * n
+    raw = (b[:hi].astype(np.uint32) | (b[hi:2 * hi].astype(np.uint32) << 8)).reshape(len(vars_), ny, nx)
+    raw = np.cumsum(raw.astype(np.uint64), axis=2) & 65535                # the browser's undelta, row by row
+    for k, (name, off, sc) in enumerate(vars_):
+        got = np.where(raw[k] == 65535, np.nan, raw[k] * sc + off)
+        want = out[name]
+        assert np.array_equal(np.isnan(got), np.isnan(want)), name
+        ok = ~np.isnan(want)
+        assert np.allclose(got[ok], want[ok], atol=sc), name
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_browser_wetbulb_matches_the_python_wetbulb():
+    js = _js()
+    fn = re.search(r"const esw = .*?\nfunction wetbulbC\(.*?\n}\n", js, re.S).group(0)
+    cases = [(2.0, 0.0, 900.0), (-3.0, -5.0, 1000.0), (10.0, 4.0, 850.0), (-1.0, -1.0, 975.0)]
+    prog = fn + "console.log(JSON.stringify(" + json.dumps(cases) + ".map(c=>wetbulbC(c[0],c[1],c[2]))));"
+    got = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
+    for (t, td, p), g in zip(cases, got):
+        rh = 100.0 * float(th.es_water(td) / th.es_water(t))
+        assert g == pytest.approx(float(th.wetbulb(np.float32(t), np.float32(rh), np.float32(p))), abs=0.05)
+
+
+def test_v4_products_and_groups_are_registered():
+    keys = {p.key for p in products.PRODUCTS}
+    assert {"zr_ice", "tadv925", "tadv850", "tadv_925_850"} <= keys
+    assert products.BY_KEY["zr_ice"].hidden and products.BY_KEY["tadv850"].unit == "°F/3h"
+    assert "zrw" in [g[0] for g in products.GROUPS]
+    js = _js()
+    for h in (1, 3, 6, 12, 24, 48):
+        assert f"'v_ice' + h" in js and f"'v_zi' + h" in js
+    assert 925 in dv.UV_LEVELS
+    for pair in ("rain+zr", "snow+zr", "rain+sleet"):
+        assert f"['{pair}'," in js                                           # all three missing legend entries are there
+    assert re.search(r"'rain\+zr': '#e6550d'", js) and re.search(r"'snow\+sleet': '#9e9ac8'", js)             # rain/frz rain no longer looks like snow/sleet

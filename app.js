@@ -75,11 +75,14 @@ const RAMPS = {
   Visibility: ['#f7f4f9', '#e7e1ef', '#d4b9da', '#c994c7', '#df65b0', '#e7298a', '#ce1256', '#91003f'],
   Lapse: ['#f7fbff', '#c6dbef', '#9ecae1', '#fee391', '#fec44f', '#fe9929', '#ec7014', '#cc4c02', '#8c2d04'],
   Terrain: ['#f7fcf5', '#d9f0d3', '#a6dba0', '#fee391', '#d9a05b', '#a6611a', '#7f3b08'],
-  Snow: ['#c6dbef', '#9ecae1', '#6baed6', '#3182bd', '#08519c', '#6a51a3', '#54278f', '#3f007d', '#c51b8a', '#7a0177'],
-  // NWS/WPC style QPF steps (0.01 0.10 0.25 0.50 0.75 1.00 1.25 1.50 1.75 2.00 2.50 3.00 4.00 5.00 7.00 10.00 in): greens, blues, purples, reds, oranges, yellow
-  QPF: ['#7fff00', '#00cd00', '#008b00', '#104e8b', '#1e90ff', '#00b2ee', '#00eeee', '#8968cd', '#912cee', '#8b008b', '#8b0000', '#cd0000', '#ee4000', '#ff7f00', '#ffd700', '#ffff00'],
+  // NWS Boston/Taunton total snow forecast legend: <1, 1-2, 2-3, 3-4, 4-6, 6-8, 8-12, 12-18, 18-24, 24-30, 30-36, 36+ in
+  Snow: ['#bdd7e7', '#6baed6', '#3182bd', '#08519c', '#082694', '#ffff96', '#ffc400', '#ff8700', '#db1400', '#9e0000', '#690000', '#360000'],
+  // NWS Boston/Taunton total precipitation legend: 0.01-0.09, 0.10, 0.25, 0.50, 1.00, 1.50, 2.00, 3.00, 4.00, 6.00, 8.00, 10.00, 15.00, 20.00, 30.00+ in
+  QPF: ['#c7e9c0', '#a1d99b', '#74c476', '#31a353', '#006d2c', '#ffff8a', '#ffcc4f', '#fe8d3c', '#fc4e2a', '#d61a1c', '#ad0026', '#700026', '#3b0030', '#4c0073', '#ffdbff'],
   // frozen liquid equivalent: cool, light blue to deep purple, so it reads apart from the rain ramp
   Frozen: ['#deebf7', '#9ecae1', '#4292c6', '#2171b5', '#08519c', '#6a51a3', '#54278f', '#3f007d', '#49006a'],
+  // flat ice accretion (in): 0.01 0.05 0.10 0.25 0.50 0.75 1.00; cool cyan to deep violet, apart from the Purples used for freezing-rain liquid
+  Ice: ['#d9f0f7', '#a9d3ec', '#7fb0e4', '#6f8bd6', '#6a5fc4', '#522ea4', '#37096f'],
   Drizzle: ['#f4a6c8', '#a4126e'],
   // snow likelihood index 10 / 25 / 40 / 60 / 75 / 90: pale lavender (marginal) through blue to deep purple (snow, good growth support)
   SnowLik: ['#e4e0f0', '#bcc9e8', '#7fa9dc', '#3b78c4', '#1b4b9b', '#3f0f7a'],
@@ -91,6 +94,8 @@ const STEPPED = new Set(['Reflectivity']);
 const DIVERGING = {
   Temp: [['#313695', '#4575b4', '#74add1', '#abd9e9', '#e0f3f8'], ['#ffffbf', '#fee090', '#fdae61', '#f46d43', '#d73027', '#a50026']],
   Thickness: [['#313695', '#4575b4', '#74add1', '#abd9e9', '#e0f3f8'], ['#ffffbf', '#fee090', '#fdae61', '#f46d43', '#d73027', '#a50026']],
+  // temperature advection: blue cold, white zero, red warm
+  TAdv: [['#08519c', '#3182bd', '#6baed6', '#c6dbef'], ['#fdd0a2', '#fd8d3c', '#e6550d', '#a63603']],
   Fgen: [['#2166ac', '#67a9cf', '#d1e5f0'], ['#fddbc7', '#fdae61', '#f46d43', '#d73027', '#a50026', '#67001f']],
   ThetaE: [['#a50026', '#f46d43', '#fee090'], ['#e0f3f8', '#74add1', '#4575b4']],
   // moist PV: purple where the layer is unstable to slantwise motion (negative), blue where it is stable
@@ -99,8 +104,14 @@ const DIVERGING = {
 };
 const TYPE_COLORS = {          // order: rain, snow, sleet, freezing rain
   rain: '#2ca25f', snow: '#3182bd', sleet: '#f768a1', zr: '#7a0177',
-  'rain+snow': '#41b6c4', 'snow+sleet': '#9e9ac8', 'rain+sleet': '#e7a3c9', 'sleet+zr': '#c51b8a', 'rain+zr': '#807dba', 'snow+zr': '#8856a7',
+  'rain+snow': '#41b6c4', 'snow+sleet': '#9e9ac8', 'rain+sleet': '#e7a3c9', 'sleet+zr': '#c51b8a', 'rain+zr': '#e6550d', 'snow+zr': '#5e3c99',
 };
+// WPC min/max temperature forecast legend (5 degF classes, top = 100 degF and above, bottom = below -40 degF), sampled from the WPC graphics you attached.
+// Colors are placed at the class centers (102.5 ... -42.5 degF) and blended between them.
+const WPC_TEMP = ['#ff71de', '#ffbee7', '#ffffff', '#d6dbe7', '#bdbede', '#9c9ac6', '#7369ad', '#52288c', '#10007b', '#103c9c', '#0065c6', '#299eff', '#4ac7ff', '#73d7ff', '#adffff',
+  '#31cfc6', '#009a94', '#10555a', '#086d29', '#31a252', '#73c373', '#a5d79c', '#d6ffbd', '#ffffb5', '#ffeb9c', '#ffcf73', '#ffae29', '#ff8e39', '#ff4d29', '#e71818'];   // cold to hot
+const wpcTemp = (f) => lerpList(WPC_TEMP, (f + 42.5) / 145);
+const tempToF = (spec, v) => (spec.unit === '°C' ? v * 1.8 + 32 : v);
 const _hexCache = {};
 function hex(c) { return _hexCache[c] || (_hexCache[c] = [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)]); }
 function lerpList(list, u) {
@@ -126,11 +137,14 @@ function makeLut(spec, vmin, vmax) {
     }
     return { lut, vmin: lo, vmax: hi, scale: (LUT_N - 1) / (hi - lo) };
   }
-  const div = spec.center != null ? DIVERGING[name] : null;
+  const isTemp = name === 'Temp';
+  const div = !isTemp && spec.center != null ? DIVERGING[name] : null;
   for (let i = 0; i < LUT_N; i++) {
     const v = vmin + (i / (LUT_N - 1)) * (vmax - vmin);
     let c;
-    if (div) {
+    if (isTemp) {
+      c = wpcTemp(tempToF(spec, v));
+    } else if (div) {
       c = v < spec.center ? lerpList(div[0], (v - vmin) / (spec.center - vmin)) : lerpList(div[1], (v - spec.center) / (vmax - spec.center));
     } else {
       const list = RAMPS[name] || RAMPS.Blues;
@@ -145,7 +159,7 @@ function makeLut(spec, vmin, vmax) {
 }
 
 // ================================================================================== virtual products (built in the browser from stored ones)
-const SNOW_BREAKS = [0.1, 0.5, 1, 2, 3, 4, 6, 8, 10, 12, 18, 24, 36];
+const SNOW_BREAKS = [0.1, 1, 2, 3, 4, 6, 8, 12, 18, 24, 30, 36];
 const LE_SNOW = { key: 'snow_le', mult: 1 };
 const snowBy = (mult) => [{ key: 'snow_le', mult }];
 const SNOW_METHODS = [snowBy(12), snowBy(13), snowBy('slr'), snowBy('slr_cobb'), snowBy('slr_kakq'), [{ key: 'asnow', mult: 1 }]];
@@ -165,7 +179,7 @@ const VIRTUAL = [
     parts: [{ key: 'snow_le', mult: 1 }, { key: 'sleet_le', mult: 1 }, { key: 'zr_le', mult: 1 }],
     why: 'Water equivalent of everything that fell as snow, sleet or freezing rain. Compare with QPF to see how much of the total is not rain. Cool colors on purpose.' },
   { key: 'v_zr', label: 'Freezing rain (liquid equivalent)', group: 'precip', after: 'v_frozen', kind: 'precip', unit: 'in', ramp: 'Purples', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1], decimals: 2,
-    parts: [{ key: 'zr_le', mult: 1 }], contours: ZR_LINES, why: 'Liquid that fell as freezing rain, not flat ice: radial and flat ice accretion depend on wind, rate and surface, and the NWS FRAM/FRANA flat-ice products are a different calculation. About 0.25 in of ice is a damaging ice storm.' },
+    parts: [{ key: 'zr_le', mult: 1 }], contours: ZR_LINES, why: 'Liquid that fell as freezing rain, not ice on the ground: see Freezing rain and ice by period for the flat-ice estimate. About 0.25 in of ice is a damaging ice storm.' },
   { key: 'v_pl', label: 'Sleet (liquid equivalent)', group: 'precip', after: 'v_zr', kind: 'precip', unit: 'in', ramp: 'RdPu', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 1], decimals: 2,
     parts: [{ key: 'sleet_le', mult: 1 }], why: 'Liquid that fell as ice pellets.' },
   // snowfall by method
@@ -197,11 +211,20 @@ const VIRTUAL = [
 ];
 // totals over fixed periods ending at the valid time; the Precipitation totals window setting does not apply to these
 const PERIODS = [1, 3, 6, 12, 24, 48];
-const QPF_BREAKS = [0.01, 0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 7, 10];
+const QPF_BREAKS = [0.01, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 10, 15, 20, 30];
+const ICE_BREAKS = [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1];
+const ICE_NOTE = ' The ice estimate is an approximation of my own, not the operational NWS FRAM: a surface at 0°C loses heat to the air by convection and evaporation (10 m model wind, model surface pressure, dew point), and the fraction of the freezing rain that can freeze with that heat is turned into flat-surface ice at 0.917 density. It ignores radiation, runoff, the heat the drops carry, and the extra ice that wires and branches collect, and it uses the model 10 m wind, which is stronger than the wind at the surface.';
+PERIODS.forEach((h, n) => {
+  const pz = n ? 'v_zi' + PERIODS[n - 1] : null, pi = n ? 'v_ice' + PERIODS[n - 1] : null;
+  VIRTUAL.push({ key: 'v_zi' + h, label: `${h}-hour freezing rain (liquid)`, group: 'zrw', first: !pz, after: pz, kind: 'precip', hrs: h, unit: 'in', ramp: 'Purples', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1], decimals: 2, parts: [{ key: 'zr_le', mult: 1 }], contours: ZR_LINES,
+    why: `Liquid that fell as freezing rain over the ${h} hour${h > 1 ? 's' : ''} ending at the valid time. This is water, not ice on the ground; the next product in each pair estimates the ice.` + (h >= 24 ? ' Later hours depend on the run: HRRR reaches 18 h in most cycles and RRFS about 36 h.' : '') });
+  VIRTUAL.push({ key: 'v_ice' + h, label: `${h}-hour flat ice accretion (estimate)`, group: 'zrw', after: 'v_zi' + h, kind: 'precip', hrs: h, unit: 'in', ramp: 'Ice', breaks: ICE_BREAKS, decimals: 2, parts: [{ key: 'zr_ice', mult: 1 }], contours: ZR_LINES,
+    why: `Estimated flat-surface ice over the ${h} hour${h > 1 ? 's' : ''} ending at the valid time.` + ICE_NOTE + ' About 0.25 in on trees and wires is a damaging ice storm.' });
+});
 PERIODS.forEach((h, n) => {
   const pq = n ? 'v_q' + PERIODS[n - 1] : null, ps = n ? 'v_sn' + PERIODS[n - 1] : null;
   VIRTUAL.push({ key: 'v_q' + h, label: `${h}-hour total QPF`, group: 'qpfw', first: !pq, after: pq, kind: 'precip', hrs: h, unit: 'in', ramp: 'QPF', breaks: QPF_BREAKS, decimals: 2, parts: [{ key: 'qpf', mult: 1 }],
-    why: `Total liquid precipitation (rain plus the water in snow and ice) over the ${h} hour${h > 1 ? 's' : ''} ending at the valid time, the same color steps as the WPC QPF.` + (h >= 24 ? ' Later hours depend on the run: HRRR reaches 18 h in most cycles and RRFS about 36 h.' : '') });
+    why: `Total liquid precipitation (rain plus the water in snow and ice) over the ${h} hour${h > 1 ? 's' : ''} ending at the valid time, colored with the NWS Boston/Taunton total precipitation steps.` + (h >= 24 ? ' Later hours depend on the run: HRRR reaches 18 h in most cycles and RRFS about 36 h.' : '') });
   VIRTUAL.push({ key: 'v_sn' + h, label: `${h}-hour total snowfall`, group: 'snoww', first: !ps, after: ps, chosen: true, kind: 'precip', hrs: h, unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES,
     why: `Snowfall over the ${h} hour${h > 1 ? 's' : ''} ending at the valid time, using the snow-to-liquid ratio chosen under Precipitation totals in Options (the Kuchera ratio by default; 12:1 and 13:1 are there for the Northeast).` + NOTE_SETTLE + (h >= 24 ? ' Later hours depend on the run: HRRR reaches 18 h in most cycles and RRFS about 36 h.' : '') });
 });
@@ -817,13 +840,18 @@ function tickFmt(spec, v) {
   const x = Math.abs(v) >= 100 || d === 0 ? Math.round(v) : +v.toFixed(Math.max(0, Math.min(d, 2)));
   return String(x);
 }
-const LEGEND_TICKS = { refc: [10, 20, 30, 40, 50, 60, 70] };      // products whose legend labels sit at round values rather than evenly spaced fractions
+const T10 = (a, b) => { const r = []; for (let v = a; v <= b; v += 10) r.push(v); return r; };
+const LEGEND_TICKS = {
+  refc: [10, 20, 30, 40, 50, 60, 70],
+  t2m: T10(-20, 70), td2m: T10(-20, 70), tw2m: T10(-20, 70), wchill: T10(-30, 40), ctt: T10(-40, 40),
+  t925: [-25, -20, -15, -10, -5, 0, 5, 10], t850: [-25, -20, -15, -10, -5, 0, 5, 10], t700: [-30, -25, -20, -15, -10, -5, 0, 5],
+};      // products whose legend labels sit at round values rather than evenly spaced fractions
 function drawLegend(spec, sv, res) {
   const box = $('#legend');
   const title = `<div class="lt">${productTitle(spec)} <span class="lu">${spec.unit && spec.unit !== 'type' ? '(' + spec.unit + ')' : ''}</span></div>`;
   let body = '';
   if (res.kind === 'type') {
-    const items = [['rain', 'Rain'], ['snow', 'Snow'], ['sleet', 'Sleet'], ['zr', 'Freezing rain'], ['rain+snow', 'Rain/snow'], ['snow+sleet', 'Snow/sleet'], ['sleet+zr', 'Sleet/frz rain']];
+    const items = [['rain', 'Rain'], ['snow', 'Snow'], ['sleet', 'Sleet'], ['zr', 'Freezing rain'], ['rain+snow', 'Rain/snow'], ['snow+sleet', 'Snow/sleet'], ['rain+sleet', 'Rain/sleet'], ['sleet+zr', 'Sleet/frz rain'], ['rain+zr', 'Rain/frz rain'], ['snow+zr', 'Snow/frz rain']];
     body = '<div class="sw">' + items.map((it) => `<span><i style="background:${TYPE_COLORS[it[0]]}"></i>${it[1]}</span>`).join('') + '</div>';
   } else if (res.kind === 'ptrefl') {
     const dz = []; for (let v = 10; v <= 70; v += 2) dz.push(v);            // 31 cells, 10 to 70 dBZ
@@ -832,8 +860,8 @@ function drawLegend(spec, sv, res) {
       `<div class="rr"><b></b><span class="rtk">${tk}</span></div></div>`;
   } else if (sv.info.discrete) {
     const br = spec.breaks, list = RAMPS[spec.ramp] || RAMPS.Blues;
-    const sparse = br.length > 10;                 // long ramps (QPF, snowfall) label every other step so the bar fits a phone
-    body = `<div class="bk${sparse ? ' dense' : ''}">` + br.map((b, k) => { const c = lerpList(list, k / (br.length - 1)); return `<div><i style="background:rgb(${c.map(Math.round)})"></i>${sparse && k % 2 ? '&nbsp;' : b}</div>`; }).join('') + '</div>';
+    const sparse = br.length > 12;                 // long ramps (QPF, snowfall) label every other step so the bar fits a phone
+    body = `<div class="bk${sparse ? ' dense' : ''}">` + br.map((b, k) => { const c = lerpList(list, k / (br.length - 1)); return `<div><i style="background:rgb(${c.map(Math.round)})"></i>${sparse && k % 2 ? '&nbsp;' : (spec.kind === 'precip' && spec.decimals != null ? b.toFixed(spec.decimals) : b)}</div>`; }).join('') + '</div>';
   } else {
     const cv = document.createElement('canvas'); cv.width = 256; cv.height = 1;
     const cx = cv.getContext('2d'), im = cx.createImageData(256, 1), b32 = new Uint32Array(im.data.buffer);
@@ -1010,10 +1038,139 @@ async function pointSeries(spec, idx) {
   }
   return series;
 }
+// ================================================================================== model sounding (Skew-T at the clicked point)
+const sndCache = new Map();
+function getSounding(model, fh) {
+  const ck = model + '.' + fh;
+  if (sndCache.has(ck)) return sndCache.get(ck);
+  const pr = (async () => {
+    const sm = S.man.sounding;
+    if (!sm) throw new Error('no sounding data');
+    const r = await fetch(DATA + model + '.snd.' + String(fh).padStart(2, '0') + '.bin?v=' + encodeURIComponent(S.man.generated));
+    if (!r.ok) throw new Error('sounding ' + r.status);
+    const bytes = await inflate(await r.arrayBuffer());
+    const n = sm.nx * sm.ny, hi = sm.vars.length * n, raw = new Uint16Array(hi);
+    for (let i = 0; i < hi; i++) raw[i] = bytes[i] | (bytes[hi + i] << 8);
+    for (let o = 0; o < hi; o += sm.nx) for (let x = 1; x < sm.nx; x++) raw[o + x] = (raw[o + x] + raw[o + x - 1]) & 65535;
+    const names = {}; sm.vars.forEach((v, k) => { names[v.n] = k; });
+    return { raw, n, names, sm };
+  })();
+  sndCache.set(ck, pr); pr.catch(() => sndCache.delete(ck)); trim(sndCache, 12);
+  return pr;
+}
+function sndProfile(st, idx) {
+  const sm = st.sm, i = idx % G.nx, j = Math.floor(idx / G.nx);
+  const cell = Math.min(sm.ny - 1, Math.round(j / sm.step)) * sm.nx + Math.min(sm.nx - 1, Math.round(i / sm.step));
+  const v = (nm) => { const k = st.names[nm]; if (k === undefined) return NaN; const c = st.raw[k * st.n + cell]; return c === 65535 ? NaN : st.sm.vars[k].off + c * st.sm.vars[k].sc; };
+  const ps = v('ps');
+  if (!(ps === ps)) return null;
+  const pts = [{ p: ps, t: v('t2'), td: v('d2') }];
+  for (const p of sm.levels) { const t = v('t' + p); if (t === t) pts.push({ p, t, td: Math.min(v('d' + p), t) }); }
+  const winds = [{ p: ps, u: v('us'), v: v('vs') }];
+  for (const p of sm.wind_levels) { const u = v('u' + p); if (u === u) winds.push({ p, u, v: v('v' + p) }); }
+  return { pts, winds, ps };
+}
+const esw = (t) => 6.112 * Math.exp(17.67 * t / (t + 243.5));
+function wetbulbC(t, td, p) {            // psychrometric equation solved by bisection
+  let lo = Math.min(td, t), hi = t;
+  const e = esw(td);
+  for (let k = 0; k < 30; k++) { const m = (lo + hi) / 2; if (esw(m) - e - 0.00066 * (1 + 0.00115 * m) * p * (t - m) > 0) hi = m; else lo = m; }
+  return (lo + hi) / 2;
+}
+const c2f = (c) => c * 1.8 + 32;
+function sndSummary(pr) {
+  const pts = pr.pts, cross = [];
+  for (let k = 0; k + 1 < pts.length; k++) {
+    const a = pts[k], b = pts[k + 1];
+    if ((a.t > 0) !== (b.t > 0)) cross.push(Math.exp(Math.log(a.p) + a.t / (a.t - b.t) * (Math.log(b.p) - Math.log(a.p))));
+  }
+  let mx = null;
+  for (let k = 1; k < pts.length; k++) if (pts[k].t > 0 && (!mx || pts[k].t > mx.t)) mx = pts[k];
+  const s = pts[0], tw = wetbulbC(s.t, s.td, s.p);
+  return `sfc ${Math.round(c2f(s.t))}°F, Td ${Math.round(c2f(s.td))}°F, Tw ${Math.round(c2f(tw))}°F` + (cross.length ? `; 0°C at ${cross.map((p) => Math.round(p)).join(', ')} hPa` : '; no 0°C crossing') +
+    (mx && mx !== s ? `; warmest aloft ${c2f(mx.t).toFixed(0)}°F (${mx.t.toFixed(1)}°C) at ${mx.p} hPa` : '');
+}
+function windBarb(ctx, x, y, u, v) {
+  const kt = Math.hypot(u, v) * 1.94384;
+  if (!(kt === kt)) return;
+  if (kt < 2.5) { ctx.beginPath(); ctx.arc(x, y, 3, 0, 6.283); ctx.stroke(); return; }
+  const sx = -u / Math.hypot(u, v), sy = v / Math.hypot(u, v), L = 22, bx = -sy, by = sx;
+  const ex = x + sx * L, ey = y + sy * L;                    // staff end, toward the direction the wind blows from
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(ex, ey);
+  let r = Math.round(kt / 5) * 5, pos = 0;
+  const at = (d) => [ex - sx * d, ey - sy * d];
+  while (r >= 50) { const a = at(pos), b = at(pos + 4); ctx.moveTo(a[0], a[1]); ctx.lineTo(a[0] + bx * 7, a[1] + by * 7); ctx.lineTo(b[0], b[1]); r -= 50; pos += 5; }
+  while (r >= 10) { const a = at(pos); ctx.moveTo(a[0], a[1]); ctx.lineTo(a[0] + bx * 7, a[1] + by * 7 - 0); r -= 10; pos += 3; }
+  if (r >= 5) { if (pos === 0) pos = 3; const a = at(pos); ctx.moveTo(a[0], a[1]); ctx.lineTo(a[0] + bx * 3.5, a[1] + by * 3.5); }
+  ctx.stroke();
+}
+async function drawSounding() {
+  const pt = S.point; if (!pt) return;
+  const cv = $('#pointChart'), info = $('#pointInfo');
+  $('#point').classList.add('snd');
+  $('#pointTitle').textContent = `${pt.lat.toFixed(2)}°N ${Math.abs(pt.lng).toFixed(2)}°W` + (S.terrain ? ` · ${Math.round(S.terrain[pt.idx])} ft` : '');
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+  const dark = document.body.classList.contains('dark'), fg = dark ? '#e6e6e6' : '#1d1d1d', grid = dark ? '#4a4a4a' : '#d4d4d4';
+  const msg = (t) => { ctx.fillStyle = fg; ctx.font = '12px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText(t, 10, 10); info.innerHTML = ''; };
+  if (!S.man.sounding) { msg('This data set has no soundings yet; they appear after the next build.'); return; }
+  const models = (S.mode === 'hrrr' || S.mode === 'rrfs') ? [S.mode] : ['hrrr', 'rrfs'];
+  const profs = [];
+  for (const m of models) {
+    const i = frameAt(m, S.ti);
+    if (i === undefined) continue;
+    try { const pr = sndProfile(await getSounding(m, S.man.models[m].frames[i].fh), pt.idx); if (pr) profs.push({ m, pr }); } catch (e) { /* model has no sounding at this time */ }
+  }
+  if (S.point !== pt) return;
+  if (!profs.length) { msg('No model sounding at this point and time.'); return; }
+  const pbot = 1050, ptop = 500, SK = 45, TX0 = -32, TX1 = 28, L0 = 30, R0 = profs.length > 1 ? 58 : 34, T0 = 8, B0 = 28, w = W - L0 - R0, h = H - T0 - B0;
+  const Y = (p) => T0 + h * (Math.log(p) - Math.log(ptop)) / (Math.log(pbot) - Math.log(ptop));
+  const X = (t, p) => L0 + w * ((t + SK * Math.log(pbot / p)) - TX0) / (TX1 - TX0);
+  ctx.save(); ctx.beginPath(); ctx.rect(L0, T0, w, h); ctx.clip();
+  // dendritic growth zone, -12 to -18 degC
+  ctx.fillStyle = dark ? 'rgba(130,160,255,0.20)' : 'rgba(90,120,230,0.15)';
+  ctx.beginPath(); ctx.moveTo(X(-18, pbot), Y(pbot)); ctx.lineTo(X(-12, pbot), Y(pbot)); ctx.lineTo(X(-12, ptop), Y(ptop)); ctx.lineTo(X(-18, ptop), Y(ptop)); ctx.closePath(); ctx.fill();
+  ctx.lineWidth = 1; ctx.strokeStyle = grid;
+  for (let t = -120; t <= 40; t += 10) { ctx.beginPath(); ctx.moveTo(X(t, pbot), Y(pbot)); ctx.lineTo(X(t, ptop), Y(ptop)); ctx.stroke(); }
+  for (const p of [1000, 925, 850, 700, 600]) { ctx.beginPath(); ctx.moveTo(L0, Y(p)); ctx.lineTo(L0 + w, Y(p)); ctx.stroke(); }
+  ctx.strokeStyle = dark ? '#8fb4ff' : '#2f5fbf'; ctx.lineWidth = 1.6; ctx.setLineDash([5, 3]);
+  ctx.beginPath(); ctx.moveTo(X(0, pbot), Y(pbot)); ctx.lineTo(X(0, ptop), Y(ptop)); ctx.stroke(); ctx.setLineDash([]);
+  const COL = { t: '#d62728', td: '#2ca02c', tw: dark ? '#4fd1e0' : '#118ab2' };
+  const curve = (pts, key, color, dash, lw) => {
+    ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.setLineDash(dash); ctx.beginPath();
+    pts.forEach((q, k) => { const t = key === 'tw' ? wetbulbC(q.t, q.td, q.p) : q[key], x = X(t, q.p), y = Y(q.p); if (k) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+    ctx.stroke(); ctx.setLineDash([]);
+  };
+  profs.forEach((o, k) => { const dash = k ? [6, 3] : []; curve(o.pr.pts, 'tw', COL.tw, dash, 1.2); curve(o.pr.pts, 'td', COL.td, dash, 1.8); curve(o.pr.pts, 't', COL.t, dash, 2); });
+  ctx.restore();
+  ctx.strokeStyle = fg; ctx.lineWidth = 1; ctx.strokeRect(L0, T0, w, h);
+  ctx.fillStyle = fg; ctx.font = '10px "DejaVu Sans", Arial, sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (const p of [1000, 925, 850, 700, 600, 500]) ctx.fillText(String(p), L0 - 3, Y(p));
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  for (let t = -30; t <= 30; t += 10) { const x = X(t, pbot); if (x > L0 + 4 && x < L0 + w - 4) ctx.fillText(t === 0 ? '0°C' : String(t), x, H - B0 + 4); }
+  // wind barbs, one column per model, drawn at the pressure of each wind level
+  ctx.lineWidth = 1.2; ctx.textBaseline = 'middle';
+  profs.forEach((o, k) => {
+    const cx = L0 + w + 14 + k * 26;
+    ctx.strokeStyle = fg; ctx.fillStyle = fg; ctx.textAlign = 'center';
+    for (const q of o.pr.winds) if (q.u === q.u) windBarb(ctx, cx, Y(q.p), q.u, q.v);
+  });
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillStyle = fg; ctx.font = '10px "DejaVu Sans", Arial, sans-serif';
+  ctx.fillText('hPa', 2, 0);
+  const lab = (c, t, x) => { ctx.fillStyle = c; ctx.fillText(t, x, H - 12); };
+  lab(COL.t, 'T', L0 + 4); lab(COL.td, 'Td', L0 + 22); lab(COL.tw, 'Tw', L0 + 46); lab(dark ? '#8fb4ff' : '#2f5fbf', '0°C', L0 + 70); lab(fg, 'shade: DGZ', L0 + 98);
+  info.innerHTML = profs.map((o, k) => `<div><span class="c-${o.m}"><b>${MLABEL[o.m]}</b></span>${profs.length > 1 ? (k ? ' (dashed)' : ' (solid)') : ''} ${sndSummary(o.pr)}</div>`).join('') +
+    `<div class="snote">Model profile at the nearest 12 km point, valid ${new Date(S.times[S.ti]).toLocaleString([], { weekday: 'short', hour: 'numeric' })}. Barbs: sfc (10 m), 925, 850, 700, 500 hPa in knots.</div>`;
+}
 async function drawPoint() {
   const pt = S.point; if (!pt) return;
   const spec = productSpec(S.product), card = $('#point'), cv = $('#pointChart');
   card.style.display = 'block';
+  card.classList.toggle('snd', S.pmode === 'snd');
+  $('#ptSeries').classList.toggle('on', S.pmode !== 'snd'); $('#ptSnd').classList.toggle('on', S.pmode === 'snd');
+  $('#ptSnd').style.display = S.man.sounding ? '' : 'none';
+  if (S.pmode === 'snd') return drawSounding();
   $('#pointTitle').textContent = `${pt.lat.toFixed(2)}°N ${Math.abs(pt.lng).toFixed(2)}°W` + (S.terrain ? ` · ${Math.round(S.terrain[pt.idx])} ft` : '');
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
   cv.width = W * dpr; cv.height = H * dpr;
@@ -1063,6 +1220,7 @@ function buildProductMenu() {
   sel.innerHTML = '';
   const items = S.man.products.filter((p) => !p.hidden).map((p) => Object.assign({}, p));
   for (const v of VIRTUAL) {
+    if (v.parts && !v.parts.every((q) => S.pby[q.key])) continue;          // data from before this product existed: leave it out rather than fail
     const k = items.findIndex((p) => p.key === v.after);
     if (v.first) { const g = items.findIndex((p) => p.group === v.group); items.splice(g < 0 ? 0 : g, 0, v); }
     else if (k >= 0) items.splice(k + 1, 0, v);
@@ -1277,6 +1435,8 @@ function wire() {
   $('#btnNext').addEventListener('click', () => setTime(S.ti + 1, true));
   $('#btnPlay').addEventListener('click', () => (S.playing ? stopPlay() : startPlay()));
   $('#rngTime').addEventListener('input', (e) => setTime(+e.target.value, true));
+  $('#ptSeries').addEventListener('click', () => { S.pmode = 'series'; drawPoint(); });
+  $('#ptSnd').addEventListener('click', () => { S.pmode = 'snd'; drawPoint(); });
   $('#pointClose').addEventListener('click', () => { S.point = null; $('#point').style.display = 'none'; });
   $('#btnOpts').addEventListener('click', () => { const o = $('#panel').classList.toggle('open'); $('#btnOpts').setAttribute('aria-expanded', o); });
   document.addEventListener('keydown', (e) => {

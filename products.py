@@ -47,6 +47,7 @@ GROUPS = [
     ("precip", "Precipitation and snowfall"),
     ("qpfw", "QPF by period (1-48 h)"),
     ("snoww", "Snowfall by period (1-48 h)"),
+    ("zrw", "Freezing rain and ice by period (1-48 h)"),
     ("snowm", "Snowfall by method"),
     ("slr", "Snow-to-liquid ratio"),
     ("sfc", "Surface temperature"),
@@ -80,6 +81,7 @@ PRODUCTS: list[Product] = [
     P("snow_le", "Snowfall (liquid equivalent)", "precip", "in", "u8", 0.004, 0, "Blues", 0.0, 1.0, kind="precip", decimals=2, hidden=True),
     P("sleet_le", "Sleet (liquid equivalent)", "precip", "in", "u8", 0.004, 0, "RdPu", 0.0, 0.5, kind="precip", decimals=2, hidden=True),
     P("zr_le", "Freezing rain (liquid equivalent)", "precip", "in", "u8", 0.004, 0, "Purples", 0.0, 0.5, kind="precip", decimals=2, hidden=True),
+    P("zr_ice", "Flat ice accretion (hourly estimate)", "precip", "in", "u8", 0.002, 0, "Ice", 0.0, 0.5, kind="precip", decimals=2, hidden=True),
     P("slr", "Kuchera snow-to-liquid ratio", "precip", ":1", "u8", 0.25, 0, "YlGnBu", 5, 25, decimals=1,
       why="Warmest temperature from the surface to 500 hPa sets the ratio; wet snow near 0 degC runs 8-10:1, cold dry snow 15-20:1."),
     P("slr_cobb", "Cobb snow-to-liquid ratio", "slr", ":1", "u8", 0.25, 0, "YlGnBu", 5, 25, decimals=1, hidden=True),
@@ -138,6 +140,12 @@ PRODUCTS: list[Product] = [
     P("fgen", "850-700 hPa frontogenesis", "dyn", "K/100km/3h", "u8", 0.25, -32, "Fgen", -10, 20, decimals=1, diverging=True,
       contours=[[2, "2"], [5, "5"], [10, "10"]],
       why="Petterssen frontogenesis of the 850-700 hPa layer. Narrow strips above about 5 K/100 km/3 h with saturation aloft are where bands set up."),
+    P("tadv925", "925 hPa temperature advection", "dyn", "°F/3h", "u8", 0.5, -64, "TAdv", -20, 20, decimals=1, diverging=True, contours=[[0, "0"]],
+      why="-V.grad(T) at 925 hPa from the model winds and temperatures (grid-relative winds, Gaussian-smoothed over 4 cells = 12 km). Red is warm advection, blue is cold advection. Cold advection under a warm layer aloft is what keeps freezing rain going; strong warm advection ahead of a low drives the warm nose."),
+    P("tadv850", "850 hPa temperature advection", "dyn", "°F/3h", "u8", 0.5, -64, "TAdv", -20, 20, decimals=1, diverging=True, contours=[[0, "0"]],
+      why="-V.grad(T) at 850 hPa. Warm advection here lifts and warms the 850 hPa layer (the warm nose of sleet and freezing rain setups); cold advection undercuts it. Blank where 850 hPa is below ground."),
+    P("tadv_925_850", "925-850 hPa mean temperature advection", "dyn", "°F/3h", "u8", 0.5, -64, "TAdv", -20, 20, decimals=1, diverging=True, contours=[[0, "0"]],
+      why="Average of the 925 and 850 hPa advections: the sign says whether the layer just above the cold dome is warming or cooling, and so whether the surface freezing line is likely to hold or erode."),
     P("mpv75", "Moist PV 700-500 hPa", "dyn", "PVU", "u8", 0.05, -3, "MPV", -2, 3, contours=[[0, "0"]], decimals=2, diverging=True,
       why="Moist potential vorticity of the 700-500 hPa layer. At or below zero the layer is unstable to slantwise motion (CSI), which lets bands strengthen and narrow."),
     P("mpv87", "Moist PV 850-700 hPa", "dyn", "PVU", "u8", 0.05, -3, "MPV", -2, 3, contours=[[0, "0"]], decimals=2, diverging=True,
@@ -178,18 +186,22 @@ PRODUCTS: list[Product] = [
 BY_KEY = {p.key: p for p in PRODUCTS}
 
 # Display refinements, kept apart from the definitions above so those stay readable.
+# class edges of the NWS Boston/Taunton snowfall and precipitation legends (lower edge of each class; the first is also the show-nothing-below level)
+SNOW_BREAKS = [0.1, 1, 2, 3, 4, 6, 8, 12, 18, 24, 30, 36]
+QPF_BREAKS = [0.01, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 10, 15, 20, 30]
 _TWEAKS = {
-    "snod": dict(clear_below=0.1),
+    "snod": dict(ramp="Snow", breaks=SNOW_BREAKS),
     "slr": dict(mask_precip=True, hidden=True, group="slr", label="Kuchera snow-to-liquid ratio"),
-    "asnow": dict(hidden=True),
-    "qpf": dict(label="Total liquid precipitation (QPF)", ramp="QPF", breaks=[0.01, 0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 7, 10]),
+    "asnow": dict(hidden=True, ramp="Snow", breaks=SNOW_BREAKS),
+    "qpf": dict(label="Total liquid precipitation (QPF)", ramp="QPF", breaks=QPF_BREAKS),
     "band_n": dict(ramp="YlOrRd", breaks=[1, 2, 3, 4]),
     "mpv75": dict(center=0), "mpv87": dict(center=0),
     "refc": dict(clear_below=9),
-    "t2m": dict(center=32), "td2m": dict(center=32), "tw2m": dict(center=32),
-    "t925": dict(center=0), "t850": dict(center=0), "t700": dict(center=0),
+    "t2m": dict(vmin=-20, vmax=70), "td2m": dict(vmin=-20, vmax=70), "tw2m": dict(vmin=-20, vmax=70),
+
     "thk1000500": dict(center=540), "thk1000850": dict(center=1300), "thk850700": dict(center=1540, contours=[[1500, "1500"], [1520, "1520"], [1540, "1540"], [1560, "1560"]]),
     "fgen": dict(center=0), "dthe": dict(center=0),
+    "tadv925": dict(center=0), "tadv850": dict(center=0), "tadv_925_850": dict(center=0),
     "rb_sn": dict(mask_precip=True, clear_below=1), "rb_pl": dict(mask_precip=True, clear_below=1),
     "rb_zr": dict(mask_precip=True, clear_below=1), "rb_ra": dict(mask_precip=True, clear_below=1),
     "metw": dict(clear_below=1), "retw": dict(clear_below=1),

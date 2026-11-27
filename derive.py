@@ -17,7 +17,7 @@ import thermo as th
 
 LEVELS = list(range(1000, 499, -25))        # hPa, 1000 ... 500
 Z_LEVELS = (1000, 850, 700, 500)
-UV_LEVELS = (850, 700, 500)
+UV_LEVELS = (925, 850, 700, 500)
 M_TO_FT = 3.28084
 M_TO_IN = 39.3701
 MM_TO_IN = 1.0 / 25.4
@@ -123,6 +123,35 @@ def derive(inp: dict, dx: float = 3000.0) -> dict:
             if 500 in u:
                 out["mpv75"] = np.where(above(700), th.moist_pv(the[700], the[500], u[700], u[500], v[700], v[500], 700.0, 500.0, lat, dx), np.nan)
 
+    # horizontal temperature advection in the lowest 1 km or so: the cold-air-damming and warm-nose driver for freezing rain
+    for k in ("tadv925", "tadv850", "tadv_925_850"):
+        out[k] = _nan(t2)
+    if all(p in U and p in V for p in (925, 850)):
+        adv = {p: th.temp_advection(T[li[p]], U[p], V[p], dx) for p in (925, 850)}
+        out["tadv925"] = np.where(above(925), adv[925], np.nan).astype(np.float32)
+        out["tadv850"] = np.where(above(850), adv[850], np.nan).astype(np.float32)
+        out["tadv_925_850"] = np.where(above(925), 0.5 * (adv[925] + adv[850]), np.nan).astype(np.float32)
+
+    # model sounding for the clicked-point Skew-T: pressure-level temperature and dew point, plus winds (earth-relative) at the levels that have them
+    out["snd_ps"] = ps.astype(np.float32)
+    out["snd_t2"], out["snd_d2"] = t2c.astype(np.float32), d2c.astype(np.float32)
+    td_lev = th.dewpoint_from_rh(T, RH)
+    for k, p in enumerate(LEVELS):
+        under = ~above(p)
+        out[f"snd_t{p}"] = np.where(under, np.nan, T[k]).astype(np.float32)
+        out[f"snd_d{p}"] = np.where(under, np.nan, np.minimum(td_lev[k], T[k])).astype(np.float32)
+    rot = inp.get("rot")
+    u10s, v10s = _get(inp, "u10", t2), _get(inp, "v10", t2)
+    for tag, uu, vv in [("s", u10s, v10s)] + [(str(p), U.get(p), V.get(p)) for p in UV_LEVELS]:
+        if uu is None or vv is None or rot is None:
+            ue = ve = _nan(t2)
+        else:
+            ue, ve = th.grid_to_earth(np.asarray(uu, np.float32), np.asarray(vv, np.float32), rot)
+            if tag != "s":
+                ok = above(int(tag))
+                ue, ve = np.where(ok, ue, np.nan), np.where(ok, ve, np.nan)
+        out[f"snd_u{tag}"], out[f"snd_v{tag}"] = np.asarray(ue, np.float32), np.asarray(ve, np.float32)
+
     # wind, visibility, radar, snow depth
     u10, v10 = _get(inp, "u10", t2), _get(inp, "v10", t2)
     out["wind10"] = np.hypot(u10, v10) * MS_TO_MPH
@@ -140,6 +169,7 @@ def derive(inp: dict, dx: float = 3000.0) -> dict:
     out["snow_le"] = np.where(flags[1], qpf / nb, 0.0).astype(np.float32)
     out["sleet_le"] = np.where(flags[2], qpf / nb, 0.0).astype(np.float32)
     out["zr_le"] = np.where(flags[3], qpf / nb, 0.0).astype(np.float32)
+    out["zr_ice"] = th.ice_flat(t2c, d2c, out["wind10"] / MS_TO_MPH, ps, out["zr_le"])
     out["slr"] = th.kuchera_slr(prof["t"])
     out["slr_cobb"] = th.cobb_slr(prof["t"], prof["rh"], prof["om"], prof["dz"])
     out["slr_kakq"] = th.kakq_slr(out["thk850700"])

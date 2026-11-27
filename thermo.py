@@ -399,3 +399,52 @@ def cloud_top_temp(t, rh, dz, rh_min=90.0):
         sat = (rh[i] >= rh_min) & ((dz[i] > 1.0) if i else True)
         top = np.where(sat, t[i], top)
     return top.astype(np.float32)
+
+
+# ----------------------------------------------------------------------------------------------- ice accretion and advection
+RHO_ICE_RATIO = 1.0 / 0.917          # depth of ice per depth of liquid water frozen
+
+
+def ice_flat(t_c, td_c, wind_ms, p_hpa, zr_in):
+    """Flat-surface ice accretion (inches per hour) from one hour of freezing rain.  AN APPROXIMATION, not the operational FRAM.
+
+    A wet surface held at 0 degC loses heat to the air by convection and evaporation.  The fraction of the falling water that
+    freezes is that heat loss divided by the latent heat the water has to give up, capped at 1:
+
+        convective   Qh = hc * (0 - T)                  hc = 5.7 + 3.8 * wind10   (W/m2/K, wind in m/s; flat-plate value)
+        evaporative  Qe = hc * (Lv * 0.622 / (cp * p)) * (es(0 degC) - e_air)      Lewis relation, e_air from the dew point
+        latent need  Qf = rho_w * Lf * rate             (92.8 W/m2 for each mm/h)
+
+    Ignored: long-wave and solar exchange, the sensible heat the drops carry (they arrive near the wet-bulb temperature), runoff,
+    tree and wire geometry (elevated objects collect more ice than a flat surface), and sub-hourly changes of rate.  Zero at or above
+    0 degC.  Winds are the model 10 m wind, which is stronger than at the surface and than in a sheltered spot.
+    """
+    t_c = np.asarray(t_c, np.float64)
+    rate = np.maximum(np.asarray(zr_in, np.float64), 0.0) * 25.4                       # mm/h of liquid
+    hc = 5.7 + 3.8 * np.maximum(np.nan_to_num(np.asarray(wind_ms, np.float64)), 0.0)
+    td = np.minimum(np.asarray(td_c, np.float64), t_c)
+    de = np.maximum(es_water(0.0) - es_water(td), 0.0)
+    q_loss = hc * (np.maximum(-t_c, 0.0) + (2.5e6 * 0.622 / (1005.0 * np.asarray(p_hpa, np.float64))) * de)
+    q_need = 1000.0 * 3.34e5 * rate / 1000.0 / 3600.0
+    frac = np.where(q_need > 0, np.clip(q_loss / np.where(q_need > 0, q_need, 1.0), 0.0, 1.0), 0.0)
+    frac = np.where(t_c < 0.0, frac, 0.0)
+    return (frac * np.maximum(np.asarray(zr_in, np.float64), 0.0) * RHO_ICE_RATIO).astype(np.float32)
+
+
+def temp_advection(t_c, u, v, dx=3000.0, sigma=4.0):
+    """Horizontal temperature advection, -V.grad(T), in degF per 3 h (negative = cold advection).  Smoothed over sigma = 4 cells (12 km): at 3 km the raw gradients at low levels are noisy and give advections several times too large.  u, v are grid-relative m/s on a y-up grid."""
+    t, u, v = (ndimage.gaussian_filter(np.asarray(x, np.float64), sigma, mode="nearest") for x in (t_c, u, v))
+    dty, dtx = np.gradient(t, dx)
+    return (-(u * dtx + v * dty) * 1.8 * 10800.0).astype(np.float32)
+
+
+def grid_to_earth(u, v, theta):
+    """Rotate grid-relative winds to east/north components.  theta (radians) is the convergence angle of the Lambert grid, n * (lon - lov), positive east of the central meridian."""
+    return u * np.cos(theta) + v * np.sin(theta), v * np.cos(theta) - u * np.sin(theta)
+
+
+def dewpoint_from_rh(tc, rh):
+    """Dew point (degC) from temperature and relative humidity with respect to water (Bolton inverse)."""
+    e = np.maximum(np.asarray(rh, np.float64), 0.5) / 100.0 * es_water(np.asarray(tc, np.float64))
+    x = np.log(e / 6.112)
+    return (243.5 * x / (17.67 - x)).astype(np.float32)
