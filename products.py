@@ -1,0 +1,183 @@
+"""Product catalog: one place that says what every map layer is, how it is stored, and how the viewer draws it.
+
+The build step writes these records into data/manifest.json and the page reads them, so the Python and the JavaScript never disagree about
+a key, a unit or a color ramp.
+
+Storage:  value = raw * scale + offset, clipped to the representable range.  dtype 'u8' keeps 255 free as the NaN code, 'u16' keeps 65535.
+          Scales are chosen so a step is finer than the model's real error (0.5 degF, 60 ft of freezing level, 4 thousandths of an inch of hourly liquid).
+Display:  ramp is the name of a ColorBrewer ramp defined in app.js; vmin/vmax are the legend ends; contours are (level, label) pairs drawn as
+          lines when the product is shown, or when it is ticked in the "Lines" list.
+kind:     'field' (blended as a weighted mean), 'precip' (hourly liquid-equivalent grids that the page sums over a window), 'cat' (bitmask of
+          precipitation types, blended as probabilities), 'prob' (four 0-100 probabilities drawn as a type map).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, asdict
+
+
+@dataclass
+class Product:
+    key: str
+    label: str
+    group: str
+    unit: str
+    dtype: str = "u8"
+    scale: float = 1.0
+    offset: float = 0.0
+    ramp: str = "Blues"
+    vmin: float = 0.0
+    vmax: float = 1.0
+    kind: str = "field"
+    contours: list = field(default_factory=list)       # [[level, "label"], ...]
+    why: str = ""                                      # one-line forecaster rationale shown in the page
+    static: bool = False                               # single frame (terrain)
+    decimals: int = 1
+    diverging: bool = False                            # difference maps use a diverging ramp centred on zero
+    reverse: bool = False
+    hidden: bool = False                               # stored for use by other layers, not listed in the product menu
+    center: float | None = None                        # diverging ramps: the value that sits at the neutral color (32 degF, 0 degC, 540 dam ...)
+    breaks: list | None = None                         # discrete class breaks (precipitation); the first one is also the "show nothing below" level
+    clear_below: float | None = None                   # values under this are transparent
+    clear_above: float | None = None                   # values over this are transparent
+    mask_precip: bool = False                          # draw only where the model has precipitation
+
+
+GROUPS = [
+    ("ptype", "Precipitation type"),
+    ("precip", "Precipitation and snowfall"),
+    ("sfc", "Surface temperature"),
+    ("aloft", "Temperatures aloft and thickness"),
+    ("layers", "Melting layer and freezing level"),
+    ("growth", "Snow growth (DGZ)"),
+    ("dyn", "Lift and banding"),
+    ("stab", "Lapse rates and stability"),
+    ("wind", "Wind and visibility"),
+    ("misc", "Other"),
+]
+
+P = Product
+PRODUCTS: list[Product] = [
+    # ------------------------------------------------------------------------------------------- precipitation type
+    P("ptype", "Model precipitation type", "ptype", "type", "u8", 1, 0, kind="cat",
+      why="Rain, snow, sleet and freezing-rain flags straight from each model's microphysics. The blend shows the weighted vote."),
+    P("rb_sn", "Bourgouin P(snow)", "ptype", "%", "u8", 1, 0, "PuBu", 0, 100, kind="prob", decimals=0,
+      why="Revised Bourgouin (Birk et al. 2021): wet-bulb melting and refreezing energy plus ice-nuclei check, from each model's profile."),
+    P("rb_pl", "Bourgouin P(sleet)", "ptype", "%", "u8", 1, 0, "RdPu", 0, 100, kind="prob", decimals=0),
+    P("rb_zr", "Bourgouin P(freezing rain)", "ptype", "%", "u8", 1, 0, "Purples", 0, 100, kind="prob", decimals=0),
+    P("rb_ra", "Bourgouin P(rain)", "ptype", "%", "u8", 1, 0, "Greens", 0, 100, kind="prob", decimals=0),
+    P("metw", "Melting energy (wet-bulb)", "ptype", "J/kg", "u8", 1, 0, "YlOrRd", 0, 120, decimals=0,
+      why="Positive wet-bulb area the falling snow passes through. About 15 J/kg or more and snow melts; above 30 J/kg it is mostly rain."),
+    P("retw", "Refreezing energy (wet-bulb)", "ptype", "J/kg", "u8", 1, 0, "PuBu", 0, 250, decimals=0,
+      why="Sub-freezing wet-bulb area beneath a warm layer. Below about 40 J/kg favors freezing rain; above about 170 J/kg favors sleet."),
+
+    # ------------------------------------------------------------------------------------------- precipitation
+    P("qpf", "Liquid precipitation", "precip", "in", "u8", 0.004, 0, "GnBu", 0.0, 2.0, kind="precip", decimals=2,
+      why="Hourly liquid equivalent. The page sums it over the window you pick (1 h to the whole run)."),
+    P("snow_le", "Snowfall (liquid equivalent)", "precip", "in", "u8", 0.004, 0, "Blues", 0.0, 1.0, kind="precip", decimals=2, hidden=True),
+    P("sleet_le", "Sleet (liquid equivalent)", "precip", "in", "u8", 0.004, 0, "RdPu", 0.0, 0.5, kind="precip", decimals=2, hidden=True),
+    P("zr_le", "Freezing rain (liquid equivalent)", "precip", "in", "u8", 0.004, 0, "Purples", 0.0, 0.5, kind="precip", decimals=2, hidden=True),
+    P("slr", "Kuchera snow-to-liquid ratio", "precip", ":1", "u8", 0.25, 0, "YlGnBu", 5, 25, decimals=1,
+      why="Warmest temperature from the surface to 500 hPa sets the ratio; wet snow near 0 degC runs 8-10:1, cold dry snow 15-20:1."),
+    P("asnow", "Model snowfall (native)", "precip", "in", "u8", 0.025, 0, "PuBuGn", 0.0, 6.0, kind="precip", decimals=1,
+      why="The model's own accumulated snowfall field, differenced to hourly."),
+    P("snod", "Snow depth (model)", "precip", "in", "u16", 0.1, 0, "BuPu", 0, 36, decimals=1),
+    P("pwat", "Precipitable water", "precip", "in", "u8", 0.01, 0, "YlGnBu", 0, 1.5, decimals=2),
+    P("refc", "Composite reflectivity", "precip", "dBZ", "u8", 1, -10, "Reflectivity", 5, 60, decimals=0,
+      why="Simulated radar. Banding and the rain-snow transition show up here before they show up in totals."),
+
+    # ------------------------------------------------------------------------------------------- surface temperature
+    P("t2m", "2 m temperature", "sfc", "°F", "u8", 0.5, -35, "Temp", -10, 60, contours=[[32, "32°F"]], decimals=0,
+      why="The 32°F line separates frozen from liquid accumulation at the ground."),
+    P("td2m", "2 m dew point", "sfc", "°F", "u8", 0.5, -35, "Temp", -10, 60, contours=[[32, "32°F"]], decimals=0),
+    P("tw2m", "2 m wet-bulb temperature", "sfc", "°F", "u8", 0.5, -35, "Temp", -10, 60, contours=[[32, "32°F"], [34, "34°F"]], decimals=0,
+      why="Wet-bulb accounts for evaporative cooling; 32-34°F is the usual rain-snow transition, better than dry-bulb when the air is dry."),
+    P("mslp", "Sea-level pressure", "sfc", "hPa", "u8", 0.5, 940, "Spectral", 976, 1048, contours=[[x, str(x)] for x in range(960, 1060, 4)],
+      reverse=True, decimals=0),
+
+    # ------------------------------------------------------------------------------------------- aloft
+    P("t925", "925 hPa temperature", "aloft", "°C", "u8", 0.25, -45, "Temp", -25, 10, contours=[[0, "0°C"]], decimals=1,
+      why="Boundary-layer warmth; 925 hPa above 0°C is hard to snow through."),
+    P("t850", "850 hPa temperature", "aloft", "°C", "u8", 0.25, -45, "Temp", -25, 10, contours=[[0, "0°C"], [-5, "-5°C"]], decimals=1,
+      why="The classic rain-snow indicator: the 0°C line at 850 hPa often marks the transition when the surface is near freezing."),
+    P("t700", "700 hPa temperature", "aloft", "°C", "u8", 0.25, -45, "Temp", -30, 5, contours=[[0, "0°C"], [-10, "-10°C"]], decimals=1),
+    P("thk1000500", "1000-500 hPa thickness", "aloft", "dam", "u8", 0.4, 480, "Thickness", 500, 580, contours=[[534, "534"], [540, "540"], [546, "546"]],
+      decimals=0, why="540 dam is the traditional rain-snow thickness; the critical value rises with elevation and marine influence."),
+    P("thk1000850", "1000-850 hPa thickness", "aloft", "m", "u8", 1, 1150, "Thickness", 1240, 1360, contours=[[1290, "1290"], [1300, "1300"], [1310, "1310"]],
+      decimals=0, why="Low-level partial thickness. About 1290-1310 m is the rain-snow range; it sees thin warm layers that 1000-500 misses."),
+    P("thk850700", "850-700 hPa thickness", "aloft", "m", "u8", 1, 1400, "Thickness", 1500, 1600, contours=[[1540, "1540"]],
+      decimals=0, why="Mid-layer partial thickness. 1540 m separates snow from a warm nose aloft (sleet or freezing rain risk)."),
+
+    # ------------------------------------------------------------------------------------------- layers
+    P("fzlvl", "Freezing level (model)", "layers", "ft", "u8", 60, 0, "Spectral", 0, 10000, reverse=True, decimals=0,
+      why="Height of the 0°C isotherm above sea level."),
+    P("wbz", "Wet-bulb zero height", "layers", "ft AGL", "u8", 24, 0, "Spectral", 0, 4000, reverse=True, decimals=0,
+      why="Depth of the near-surface layer with wet-bulb above 0°C. Zero means the surface wet-bulb is already at or below freezing; large values mean rain or melting snow."),
+    P("wn_t", "Warm nose maximum temperature", "layers", "°C", "u8", 0.1, 0, "YlOrRd", 0, 8, decimals=1,
+      why="Peak temperature of an elevated layer above 0°C that sits over sub-freezing air (blank where there is none)."),
+    P("wn_d", "Warm nose depth", "layers", "ft", "u8", 40, 0, "YlOrRd", 0, 6000, decimals=0),
+
+    # ------------------------------------------------------------------------------------------- snow growth
+    P("dgz_depth", "DGZ depth (-12 to -18°C)", "growth", "ft", "u8", 25, 0, "Blues", 0, 6000, decimals=0,
+      why="Thickness of the dendritic growth zone. Deep DGZ with saturation and lift gives big, fluffy flakes and high ratios."),
+    P("dgz_sat", "Saturated DGZ depth (RH 90% or more)", "growth", "ft", "u8", 25, 0, "Blues", 0, 6000, decimals=0),
+    P("dgz_rh", "DGZ mean relative humidity", "growth", "%", "u8", 0.5, 0, "BuGn", 50, 100, decimals=0),
+    P("dgz_om", "DGZ mean omega", "growth", "µb/s", "u8", 1, -128, "Omega", -40, 10, reverse=True, decimals=0,
+      why="Mean vertical motion inside the DGZ. Negative (rising) is good for snow growth; roughly -10 µb/s or stronger supports banding."),
+    P("dgz_oprh", "DGZ omega x PW x RH", "growth", "µb/s·in", "u8", 1, -128, "Omega", -30, 5, reverse=True, decimals=1,
+      why="Omega times precipitable water times RH in the DGZ (a WFO snow-growth index); more negative is better."),
+
+    # ------------------------------------------------------------------------------------------- dynamics
+    P("fgen", "850-700 hPa frontogenesis", "dyn", "K/100km/3h", "u8", 0.25, -32, "Fgen", -10, 20, decimals=1, diverging=True,
+      contours=[[2, "2"], [5, "5"], [10, "10"]],
+      why="Petterssen frontogenesis of the 850-700 hPa layer. Narrow strips above about 5 K/100 km/3 h with saturation aloft are where bands set up."),
+    P("om700", "700 hPa omega", "dyn", "µb/s", "u8", 1, -128, "Omega", -40, 10, reverse=True, decimals=0),
+    P("rh700", "700 hPa relative humidity", "dyn", "%", "u8", 0.5, 0, "BuGn", 40, 100, decimals=0),
+    P("ws850", "850 hPa wind speed", "dyn", "mph", "u8", 1, 0, "YlGnBu", 0, 80, decimals=0,
+      why="Low-level jet and moisture transport into the storm."),
+
+    # ------------------------------------------------------------------------------------------- stability
+    P("lr_s7", "Surface-700 hPa lapse rate", "stab", "°C/km", "u8", 0.1, -5, "Lapse", 3, 9, contours=[[7, "7"]], decimals=1,
+      why="Steep low-level lapse rates (above about 7°C/km) with moisture support snow squalls and convective snow."),
+    P("lr_87", "850-700 hPa lapse rate", "stab", "°C/km", "u8", 0.1, -5, "Lapse", 3, 9, contours=[[6.5, "6.5"]], decimals=1),
+    P("lr_75", "700-500 hPa lapse rate", "stab", "°C/km", "u8", 0.1, -5, "Lapse", 3, 9, contours=[[7, "7"]], decimals=1,
+      why="Mid-level lapse rate; values above 7°C/km over a frontal zone point to elevated convection and heavier bands."),
+    P("dthe", "Theta-e change 850-500 hPa", "stab", "K", "u8", 0.25, -30, "ThetaE", -15, 15, contours=[[0, "0"]], decimals=1, diverging=True,
+      why="Negative means theta-e falls with height (potential instability) which helps bands pulse and enhances ascent."),
+
+    # ------------------------------------------------------------------------------------------- wind
+    P("wind10", "10 m wind speed", "wind", "mph", "u8", 1, 0, "YlGnBu", 0, 60, decimals=0),
+    P("gust", "Wind gust", "wind", "mph", "u8", 1, 0, "YlOrRd", 0, 70, decimals=0, contours=[[35, "35"]],
+      why="Blizzard criteria need winds or gusts of 35 mph or more with visibility at or below a quarter mile."),
+    P("vis", "Surface visibility", "wind", "mi", "u8", 0.05, 0, "Visibility", 0, 10, decimals=2, reverse=True,
+      why="Model visibility in snow. At or below one quarter mile with 35 mph winds meets blizzard criteria."),
+
+    # ------------------------------------------------------------------------------------------- misc
+    P("terrain", "Model terrain height", "misc", "ft", "u16", 1, 0, "Terrain", 0, 4000, static=True, decimals=0),
+]
+
+BY_KEY = {p.key: p for p in PRODUCTS}
+
+# Display refinements, kept apart from the definitions above so those stay readable.
+_TWEAKS = {
+    "qpf": dict(breaks=[0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3]),
+    "asnow": dict(breaks=[0.1, 0.5, 1, 2, 3, 4, 6, 8, 10, 12]),
+    "snod": dict(clear_below=0.1),
+    "slr": dict(mask_precip=True),
+    "refc": dict(clear_below=5),
+    "t2m": dict(center=32), "td2m": dict(center=32), "tw2m": dict(center=32),
+    "t925": dict(center=0), "t850": dict(center=0), "t700": dict(center=0),
+    "thk1000500": dict(center=540), "thk1000850": dict(center=1300), "thk850700": dict(center=1540),
+    "fgen": dict(center=0), "dthe": dict(center=0),
+    "rb_sn": dict(mask_precip=True, clear_below=1), "rb_pl": dict(mask_precip=True, clear_below=1),
+    "rb_zr": dict(mask_precip=True, clear_below=1), "rb_ra": dict(mask_precip=True, clear_below=1),
+    "metw": dict(clear_below=1), "retw": dict(clear_below=1),
+    "dgz_depth": dict(clear_below=1), "dgz_sat": dict(clear_below=1),
+    "vis": dict(clear_above=5),
+}
+for _k, _kw in _TWEAKS.items():
+    for _a, _v in _kw.items():
+        setattr(BY_KEY[_k], _a, _v)
+
+
+def catalog() -> list[dict]:
+    return [asdict(p) for p in PRODUCTS]

@@ -1,0 +1,1087 @@
+/* Winter weather blender: viewer.
+ * Reads data/manifest.json and the per-model, per-product grids written by build.py, blends HRRR and RRFS in the browser, and paints the result on a
+ * Leaflet map through a canvas that samples the models' Lambert grid for every screen pixel.
+ */
+'use strict';
+(function () {
+
+// ================================================================================== basics
+const DATA = 'data/';
+const MODELS = ['hrrr', 'rrfs'];
+const MLABEL = { hrrr: 'HRRR', rrfs: 'RRFS' };
+const $ = (s) => document.querySelector(s);
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const HOUR = 3600e3;
+
+const S = {
+  man: null, product: 't2m', mode: 'blend', method: 'mean', w: 0.5, ti: 0, times: [], idx: { hrrr: null, rrfs: null },
+  opacity: 0.85, smooth: true, accum: '6', ratio: 'kuchera', thr: 0.003,
+  base: 'light', theme: 'light', states: true, counties: false, labels: true, self: true, lines: {},
+  playing: false, cur: null, view: null, point: null,
+};
+
+// ================================================================================== color ramps (ColorBrewer)
+const RAMPS = {
+  Blues: ['#f7fbff', '#deebf7', '#c6dbef', '#9ecae1', '#6baed6', '#4292c6', '#2171b5', '#08519c', '#08306b'],
+  GnBu: ['#f7fcf0', '#e0f3db', '#ccebc5', '#a8ddb5', '#7bccc4', '#4eb3d3', '#2b8cbe', '#0868ac', '#084081'],
+  PuBu: ['#fff7fb', '#ece7f2', '#d0d1e6', '#a6bddb', '#74a9cf', '#3690c0', '#0570b0', '#045a8d', '#023858'],
+  PuBuGn: ['#fff7fb', '#ece2f0', '#d0d1e6', '#a6bddb', '#67a9cf', '#3690c0', '#02818a', '#016c59', '#014636'],
+  BuPu: ['#f7fcfd', '#e0ecf4', '#bfd3e6', '#9ebcda', '#8c96c6', '#8c6bb1', '#88419d', '#810f7c', '#4d004b'],
+  RdPu: ['#fff7f3', '#fde0dd', '#fcc5c0', '#fa9fb5', '#f768a1', '#dd3497', '#ae017e', '#7a0177', '#49006a'],
+  Purples: ['#fcfbfd', '#efedf5', '#dadaeb', '#bcbddc', '#9e9ac8', '#807dba', '#6a51a3', '#54278f', '#3f007d'],
+  Greens: ['#f7fcf5', '#e5f5e0', '#c7e9c0', '#a1d99b', '#74c476', '#41ab5d', '#238b45', '#006d2c', '#00441b'],
+  BuGn: ['#f7fcfd', '#e5f5f9', '#ccece6', '#99d8c9', '#66c2a4', '#41ae76', '#238b45', '#006d2c', '#00441b'],
+  YlGnBu: ['#ffffd9', '#edf8b1', '#c7e9b4', '#7fcdbb', '#41b6c4', '#1d91c0', '#225ea8', '#253494', '#081d58'],
+  YlOrRd: ['#ffffcc', '#ffeda0', '#fed976', '#feb24c', '#fd8d3c', '#fc4e2a', '#e31a1c', '#bd0026', '#800026'],
+  Spectral: ['#9e0142', '#d53e4f', '#f46d43', '#fdae61', '#fee08b', '#ffffbf', '#e6f598', '#abdda4', '#66c2a5', '#3288bd', '#5e4fa2'],
+  Omega: ['#f7fcfd', '#e0ecf4', '#bfd3e6', '#9ebcda', '#8c96c6', '#8c6bb1', '#88419d', '#6e016b'],
+  Visibility: ['#f7f4f9', '#e7e1ef', '#d4b9da', '#c994c7', '#df65b0', '#e7298a', '#ce1256', '#91003f'],
+  Lapse: ['#f7fbff', '#c6dbef', '#9ecae1', '#fee391', '#fec44f', '#fe9929', '#ec7014', '#cc4c02', '#8c2d04'],
+  Terrain: ['#f7fcf5', '#d9f0d3', '#a6dba0', '#fee391', '#d9a05b', '#a6611a', '#7f3b08'],
+  Snow: ['#c6dbef', '#9ecae1', '#6baed6', '#3182bd', '#08519c', '#6a51a3', '#54278f', '#3f007d', '#c51b8a', '#7a0177'],
+  Reflectivity: ['#04e9e7', '#019ff4', '#0300f4', '#02fd02', '#01c501', '#008e00', '#fdf802', '#e5bc00', '#fd9500', '#fd0000', '#d40000', '#bc0000', '#f800fd', '#9854c6'],
+};
+const STEPPED = new Set(['Reflectivity']);
+// diverging ramps: [from the low end up to the neutral value, from the neutral value up to the high end]
+const DIVERGING = {
+  Temp: [['#313695', '#4575b4', '#74add1', '#abd9e9', '#e0f3f8'], ['#ffffbf', '#fee090', '#fdae61', '#f46d43', '#d73027', '#a50026']],
+  Thickness: [['#313695', '#4575b4', '#74add1', '#abd9e9', '#e0f3f8'], ['#ffffbf', '#fee090', '#fdae61', '#f46d43', '#d73027', '#a50026']],
+  Fgen: [['#2166ac', '#67a9cf', '#d1e5f0'], ['#fddbc7', '#fdae61', '#f46d43', '#d73027', '#a50026', '#67001f']],
+  ThetaE: [['#a50026', '#f46d43', '#fee090'], ['#e0f3f8', '#74add1', '#4575b4']],
+  Diff: [['#8c510a', '#bf812d', '#dfc27d', '#f6e8c3'], ['#c7eae5', '#80cdc1', '#35978f', '#01665e']],
+};
+const TYPE_COLORS = {          // order: rain, snow, sleet, freezing rain
+  rain: '#2ca25f', snow: '#3182bd', sleet: '#f768a1', zr: '#7a0177',
+  'rain+snow': '#41b6c4', 'snow+sleet': '#9e9ac8', 'rain+sleet': '#e7a3c9', 'sleet+zr': '#c51b8a', 'rain+zr': '#807dba', 'snow+zr': '#8856a7',
+};
+const _hexCache = {};
+function hex(c) { return _hexCache[c] || (_hexCache[c] = [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)]); }
+function lerpList(list, u) {
+  u = clamp(u, 0, 1);
+  const x = u * (list.length - 1), i = Math.min(list.length - 2, Math.floor(x)), f = x - i, a = hex(list[i]), b = hex(list[i + 1]);
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+}
+const pack = (r, g, b, a) => (((a << 24) | (Math.round(b) << 16) | (Math.round(g) << 8) | Math.round(r)) >>> 0);
+const css = (c) => { const h = hex(c); return `rgb(${h[0]},${h[1]},${h[2]})`; };
+
+const LUT_N = 1024;
+function makeLut(spec, vmin, vmax) {
+  const lut = new Uint32Array(LUT_N);
+  const name = spec.ramp;
+  if (spec.breaks) {
+    const br = spec.breaks, list = RAMPS[name] || RAMPS.Blues, lo = br[0], hi = br[br.length - 1];
+    for (let i = 0; i < LUT_N; i++) {
+      const v = lo + (i / (LUT_N - 1)) * (hi - lo);
+      let k = 0;
+      while (k + 1 < br.length && v >= br[k + 1]) k++;
+      const c = lerpList(list, k / (br.length - 1));
+      lut[i] = pack(c[0], c[1], c[2], 255);
+    }
+    return { lut, vmin: lo, vmax: hi, scale: (LUT_N - 1) / (hi - lo) };
+  }
+  const div = spec.center != null ? DIVERGING[name] : null;
+  for (let i = 0; i < LUT_N; i++) {
+    const v = vmin + (i / (LUT_N - 1)) * (vmax - vmin);
+    let c;
+    if (div) {
+      c = v < spec.center ? lerpList(div[0], (v - vmin) / (spec.center - vmin)) : lerpList(div[1], (v - spec.center) / (vmax - spec.center));
+    } else {
+      const list = RAMPS[name] || RAMPS.Blues;
+      let u = (v - vmin) / (vmax - vmin);
+      if (spec.reverse) u = 1 - u;
+      if (STEPPED.has(name)) u = (Math.floor(clamp(u, 0, 0.9999) * list.length) + 0.5) / list.length;
+      c = STEPPED.has(name) ? hex(list[Math.min(list.length - 1, Math.floor(clamp((v - vmin) / (vmax - vmin), 0, 0.9999) * list.length))]) : lerpList(list, u);
+    }
+    lut[i] = pack(c[0], c[1], c[2], 255);
+  }
+  return { lut, vmin, vmax, scale: (LUT_N - 1) / (vmax - vmin) };
+}
+
+// ================================================================================== virtual products (built in the browser from stored ones)
+const VIRTUAL = [
+  { key: 'v_rb', label: 'Bourgouin precipitation type', group: 'ptype', after: 'ptype', kind: 'type', unit: 'type', source: 'rb',
+    why: 'Revised Bourgouin (Birk et al. 2021): melting and refreezing energy of the wet-bulb profile plus an ice-nuclei check, run on each model and blended.' },
+  { key: 'v_snow', label: 'Snowfall', group: 'precip', first: true, kind: 'precip', unit: 'in', ramp: 'Snow', breaks: [0.1, 0.5, 1, 2, 3, 4, 6, 8, 10, 12, 18, 24, 36], decimals: 1,
+    why: 'Liquid that fell as snow times the snow-to-liquid ratio chosen under Precipitation totals, summed over the window.' },
+  { key: 'v_zr', label: 'Freezing rain (liquid equivalent)', group: 'precip', after: 'v_snow', kind: 'precip', unit: 'in', ramp: 'Purples', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1], decimals: 2,
+    parts: [{ key: 'zr_le', mult: 1 }], why: 'Liquid that fell as freezing rain. Ice on surfaces is less than this; about 0.25 in of liquid is a damaging ice storm.' },
+  { key: 'v_pl', label: 'Sleet (liquid equivalent)', group: 'precip', after: 'v_zr', kind: 'precip', unit: 'in', ramp: 'RdPu', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 1], decimals: 2,
+    parts: [{ key: 'sleet_le', mult: 1 }], why: 'Liquid that fell as ice pellets.' },
+  { key: 'v_blizz', label: 'Blizzard criteria met (model)', group: 'wind', after: 'vis', kind: 'vfield', unit: '%', ramp: 'Purples', vmin: 0, vmax: 100, decimals: 0, clear_below: 1,
+    why: 'Visibility at or below a quarter mile with gusts of 35 mph or more in the model. A real blizzard warning needs this to last three hours; this shows one instant.' },
+];
+
+// ================================================================================== grid and projection
+const G = {};
+function initGrid(g) {
+  Object.assign(G, { nx: g.nx, ny: g.ny, dx: g.dx, R: g.R, x0: g.x0, y0: g.y0, lov: g.lov * Math.PI / 180 });
+  const p1 = g.lat1 * Math.PI / 180;
+  G.n = Math.sin(p1);
+  G.F = Math.cos(p1) * Math.pow(Math.tan(Math.PI / 4 + p1 / 2), G.n) / G.n;
+  G.rho0 = G.R * G.F / Math.pow(Math.tan(Math.PI / 4 + p1 / 2), G.n);
+  G.N = g.nx * g.ny;
+}
+function lamFwd(lat, lon) {
+  const rho = G.R * G.F / Math.pow(Math.tan(Math.PI / 4 + lat * Math.PI / 360), G.n);
+  let d = lon * Math.PI / 180 - G.lov;
+  d = ((d + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+  const t = G.n * d;
+  return [rho * Math.sin(t), G.rho0 - rho * Math.cos(t)];
+}
+function lamInv(x, y) {
+  const dy = G.rho0 - y, rho = Math.hypot(x, dy), t = Math.atan2(x, dy);
+  return [(2 * Math.atan(Math.pow(G.R * G.F / rho, 1 / G.n)) - Math.PI / 2) * 180 / Math.PI, (G.lov + t / G.n) * 180 / Math.PI];
+}
+function ll2ij(lat, lon) { const p = lamFwd(lat, lon); return [(p[0] - G.x0) / G.dx, (p[1] - G.y0) / G.dx]; }
+
+// ================================================================================== data store
+const stackCache = new Map(), frameCache = new Map();
+const trim = (m, max) => { while (m.size > max) m.delete(m.keys().next().value); };
+
+async function inflate(buf) {
+  const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream('deflate'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+function productSpec(key) { return S.pby[key]; }
+
+function getStack(model, key) {
+  const ck = model + '.' + key;
+  if (stackCache.has(ck)) return stackCache.get(ck);
+  const pr = (async () => {
+    const spec = productSpec(key), mi = S.man.models[model];
+    if (!mi) throw new Error('no ' + model);
+    const r = await fetch(DATA + ck + '.bin?v=' + encodeURIComponent(S.man.generated));
+    if (!r.ok) throw new Error(ck + ' ' + r.status);
+    const bytes = await inflate(await r.arrayBuffer());
+    const nf = spec.static ? 1 : mi.frames.length, n = G.N, nx = G.nx;
+    let raw;
+    if (spec.dtype === 'u8') {
+      raw = bytes;
+      for (let o = 0; o < nf * n; o += nx) for (let x = 1; x < nx; x++) raw[o + x] = (raw[o + x] + raw[o + x - 1]) & 255;
+    } else {
+      raw = new Uint16Array(nf * n);
+      const hi = nf * n;
+      for (let i = 0; i < hi; i++) raw[i] = bytes[i] | (bytes[hi + i] << 8);
+      for (let o = 0; o < hi; o += nx) for (let x = 1; x < nx; x++) raw[o + x] = (raw[o + x] + raw[o + x - 1]) & 65535;
+    }
+    return { raw, nf, spec, mx: spec.dtype === 'u8' ? 255 : 65535 };
+  })();
+  stackCache.set(ck, pr);
+  pr.catch(() => stackCache.delete(ck));
+  trim(stackCache, 40);
+  return pr;
+}
+function decodeFrame(st, fi) {
+  const n = G.N, out = new Float32Array(n), base = (st.nf === 1 ? 0 : fi) * n, { raw, mx, spec } = st, sc = spec.scale, off = spec.offset;
+  for (let i = 0; i < n; i++) { const c = raw[base + i]; out[i] = c === mx ? NaN : c * sc + off; }
+  return out;
+}
+async function getFrame(model, key, fi) {
+  const ck = model + '.' + key + '.' + fi;
+  if (frameCache.has(ck)) return frameCache.get(ck);
+  const f = decodeFrame(await getStack(model, key), fi);
+  frameCache.set(ck, f);
+  trim(frameCache, 90);
+  return f;
+}
+async function cellValue(model, key, fi, idx) {
+  const st = await getStack(model, key), c = st.raw[(st.nf === 1 ? 0 : fi) * G.N + idx];
+  return c === st.mx ? NaN : c * st.spec.scale + st.spec.offset;
+}
+const frameAt = (model, ti) => { const m = S.idx[model]; if (!m) return undefined; return m.get(S.times[ti]); };
+
+// ================================================================================== composing fields
+function weights() {
+  if (S.mode === 'hrrr') return [1, 0];
+  if (S.mode === 'rrfs') return [0, 1];
+  return [1 - S.w, S.w];
+}
+function combine(H, R, mode, method, w) {
+  if (mode === 'hrrr') return H;
+  if (mode === 'rrfs') return R;
+  if (mode === 'diff') {
+    if (!H || !R) return null;
+    const o = new Float32Array(G.N);
+    for (let i = 0; i < G.N; i++) o[i] = R[i] - H[i];
+    return o;
+  }
+  if (!H) return R;
+  if (!R) return H;
+  const o = new Float32Array(G.N);
+  if (method === 'max') for (let i = 0; i < G.N; i++) { const a = H[i], b = R[i]; o[i] = a !== a ? b : b !== b ? a : (a > b ? a : b); }
+  else if (method === 'min') for (let i = 0; i < G.N; i++) { const a = H[i], b = R[i]; o[i] = a !== a ? b : b !== b ? a : (a < b ? a : b); }
+  else { const wh = 1 - w; for (let i = 0; i < G.N; i++) { const a = H[i], b = R[i]; o[i] = a !== a ? b : b !== b ? a : a * wh + b * w; } }
+  return o;
+}
+function windowFrames(model, ti) {
+  const fe = frameAt(model, ti);
+  if (fe === undefined) return null;
+  const run = S.accum === 'run', n = run ? fe : +S.accum;
+  const start = Math.max(1, fe - n + 1);
+  const out = [];
+  for (let f = start; f <= fe; f++) out.push(f);
+  return { frames: out, truncated: !run && fe - n + 1 < 1 && fe >= 1 && n > fe, fe };
+}
+async function accumulate(model, parts, ti) {
+  const win = windowFrames(model, ti);
+  if (!win) return null;
+  const out = new Float32Array(G.N);
+  for (const f of win.frames) {
+    for (const p of parts) {
+      const a = await getFrame(model, p.key, f);
+      if (p.mult === 'slr') {
+        const r = await getFrame(model, 'slr', f);
+        for (let i = 0; i < G.N; i++) { const v = a[i]; if (v === v) out[i] += v * r[i]; }
+      } else {
+        const m = p.mult;
+        for (let i = 0; i < G.N; i++) { const v = a[i]; if (v === v) out[i] += v * m; }
+      }
+    }
+  }
+  out.truncated = win.truncated;
+  return out;
+}
+function snowParts() {
+  if (S.ratio === 'model') return [{ key: 'asnow', mult: 1 }];
+  if (S.ratio === 'kuchera') return [{ key: 'snow_le', mult: 'slr' }];
+  return [{ key: 'snow_le', mult: +S.ratio }];
+}
+async function precipMask(model, fi) {
+  const q = await getFrame(model, 'qpf', fi), m = new Uint8Array(G.N), t = S.thr - 1e-6;
+  for (let i = 0; i < G.N; i++) m[i] = q[i] >= t ? 1 : 0;
+  return m;
+}
+async function modelField(spec, model, ti) {
+  const fi = frameAt(model, ti);
+  if (fi === undefined) return null;
+  if (spec.kind === 'precip') return accumulate(model, spec.parts || (spec.key === 'v_snow' ? snowParts() : [{ key: spec.key, mult: 1 }]), ti);
+  if (spec.kind === 'vfield') {
+    const v = await getFrame(model, 'vis', fi), g = await getFrame(model, 'gust', fi), o = new Float32Array(G.N);
+    for (let i = 0; i < G.N; i++) o[i] = (v[i] !== v[i] || g[i] !== g[i]) ? NaN : (v[i] <= 0.25 && g[i] >= 35 ? 100 : 0);
+    return o;
+  }
+  const f = await getFrame(model, spec.key, fi);
+  if (spec.mask_precip) {
+    const m = await precipMask(model, fi), o = new Float32Array(f);
+    for (let i = 0; i < G.N; i++) if (!m[i]) o[i] = NaN;
+    return o;
+  }
+  return f;
+}
+async function composeType(spec, ti) {
+  const w = weights(), P = [new Float32Array(G.N), new Float32Array(G.N), new Float32Array(G.N), new Float32Array(G.N)], den = new Float32Array(G.N), avail = {};
+  for (let mi = 0; mi < 2; mi++) {
+    const model = MODELS[mi], fi = frameAt(model, ti);
+    if (fi === undefined) { avail[model] = false; continue; }
+    avail[model] = true;
+    const wm = w[mi];
+    if (wm <= 0) continue;
+    const mask = await precipMask(model, fi);
+    if (spec.source === 'rb') {
+      const [ra, sn, pl, zr] = await Promise.all(['rb_ra', 'rb_sn', 'rb_pl', 'rb_zr'].map((k) => getFrame(model, k, fi)));
+      for (let i = 0; i < G.N; i++) if (mask[i]) { den[i] += wm; P[0][i] += wm * ra[i] / 100; P[1][i] += wm * sn[i] / 100; P[2][i] += wm * pl[i] / 100; P[3][i] += wm * zr[i] / 100; }
+    } else {
+      const b = await getFrame(model, 'ptype', fi);
+      for (let i = 0; i < G.N; i++) {
+        const c = b[i] | 0;
+        if (mask[i] || c) { den[i] += wm; if (c & 1) P[0][i] += wm; if (c & 2) P[1][i] += wm; if (c & 4) P[2][i] += wm; if (c & 8) P[3][i] += wm; }
+      }
+    }
+  }
+  for (let i = 0; i < G.N; i++) { const d = den[i]; if (d > 0) { P[0][i] /= d; P[1][i] /= d; P[2][i] /= d; P[3][i] /= d; } }
+  return { kind: 'type', spec, P, avail };
+}
+const _composeCache = new Map();
+async function compose(key, ti, opts = {}) {
+  const spec = productSpec(key), mode = opts.mode || S.mode;
+  const ck = [key, ti, mode, S.method, S.w, S.accum, S.ratio, S.thr, S.man.generated].join('|');
+  if (_composeCache.has(ck)) return _composeCache.get(ck);
+  let res;
+  if (spec.kind === 'type' || spec.kind === 'cat') {
+    res = await composeType(spec, ti);
+  } else {
+    const [H, R] = await Promise.all(MODELS.map((m) => modelField(spec, m, ti).catch(() => null)));
+    const B = combine(H, R, mode, S.method, S.w);
+    if (mode === 'diff' && B && H && R && (spec.kind === 'precip' || spec.mask_precip)) for (let i = 0; i < G.N; i++) if (H[i] === 0 && R[i] === 0) B[i] = NaN;   // nothing to compare where both are dry
+    res = { kind: 'scalar', spec, H, R, B, avail: { hrrr: frameAt('hrrr', ti) !== undefined, rrfs: frameAt('rrfs', ti) !== undefined } };
+  }
+  _composeCache.set(ck, res);
+  trim(_composeCache, 8);
+  return res;
+}
+
+// ================================================================================== map layer: raster, contours
+let map, wx;
+function createWxLayer() {
+  const pane = map.getPane('wx');
+  const mk = (cls) => { const c = document.createElement('canvas'); c.className = cls; c.style.position = 'absolute'; c.style.pointerEvents = 'none'; pane.appendChild(c); return c; };
+  const raster = mk('wx-raster'), lines = mk('wx-lines');
+  const L2 = { raster, lines, geom: null };
+
+  L2.reset = function () {
+    const size = map.getSize(), pad = 0.2, px = Math.round(size.x * pad), py = Math.round(size.y * pad);
+    const cssW = size.x + 2 * px, cssH = size.y + 2 * py;
+    let res = 1;
+    const maxPx = 1.5e6;
+    if (cssW * cssH > maxPx) res = Math.sqrt(maxPx / (cssW * cssH));
+    res = Math.max(res, 0.4);
+    const W = Math.ceil(cssW * res), H = Math.ceil(cssH * res);
+    const tl = map.containerPointToLayerPoint([-px, -py]);
+    for (const c of [raster, lines]) {
+      c.width = W; c.height = H; c.style.width = cssW + 'px'; c.style.height = cssH + 'px';
+      L.DomUtil.setPosition(c, tl);
+    }
+    const z = map.getZoom(), Sx = 256 * Math.pow(2, z), org = map.getPixelOrigin();
+    const colSin = new Float64Array(W), colCos = new Float64Array(W), rowRho = new Float64Array(H);
+    for (let cx = 0; cx < W; cx++) {
+      const wx_ = org.x + tl.x + (cx + 0.5) / res, lon = wx_ / Sx * 2 * Math.PI - Math.PI;
+      let d = lon - G.lov;
+      d = ((d + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+      colSin[cx] = Math.sin(G.n * d); colCos[cx] = Math.cos(G.n * d);
+    }
+    for (let cy = 0; cy < H; cy++) {
+      const wy = org.y + tl.y + (cy + 0.5) / res, lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * wy / Sx)));
+      rowRho[cy] = G.R * G.F / Math.pow(Math.tan(Math.PI / 4 + lat / 2), G.n);
+    }
+    L2.geom = { W, H, res, tl, Sx, org, colSin, colCos, rowRho, nodes: null };
+  };
+
+  // screen position (canvas pixels) of every grid node, made once per geometry and only when lines are drawn
+  L2.nodes = function () {
+    const g = L2.geom;
+    if (g.nodes) return g.nodes;
+    const nx = G.nx, ny = G.ny, X = new Float32Array(G.N), Y = new Float32Array(G.N);
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const ll = lamInv(G.x0 + i * G.dx, G.y0 + j * G.dx), lat = ll[0] * Math.PI / 180;
+      const wxp = (ll[1] + 180) / 360 * g.Sx, wyp = (1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * g.Sx;
+      X[j * nx + i] = (wxp - g.org.x - g.tl.x) * g.res; Y[j * nx + i] = (wyp - g.org.y - g.tl.y) * g.res;
+    }
+    g.nodes = { X, Y };
+    return g.nodes;
+  };
+
+  L2.clear = function () {
+    raster.getContext('2d').clearRect(0, 0, raster.width, raster.height);
+    lines.getContext('2d').clearRect(0, 0, lines.width, lines.height);
+  };
+
+  L2.paintScalar = function (vals, info, smooth, clo, chi) {
+    const g = L2.geom, ctx = raster.getContext('2d'), img = ctx.createImageData(g.W, g.H), buf = new Uint32Array(img.data.buffer);
+    const { lut, vmin, scale } = info, nx = G.nx, ny = G.ny, dx = G.dx, x0 = G.x0, y0 = G.y0, rho0 = G.rho0, last = LUT_N - 1;
+    const lo = Math.max(clo, vmin - (info.discrete ? 0 : 1e30));
+    for (let cy = 0; cy < g.H; cy++) {
+      const rho = g.rowRho[cy];
+      let o = cy * g.W;
+      for (let cx = 0; cx < g.W; cx++, o++) {
+        const fi = (rho * g.colSin[cx] - x0) / dx, fj = (rho0 - rho * g.colCos[cx] - y0) / dx;
+        if (fi < -0.5 || fj < -0.5 || fi > nx - 0.5 || fj > ny - 0.5) continue;
+        let v;
+        if (smooth) {
+          let i0 = Math.floor(fi), j0 = Math.floor(fj);
+          const tx = fi - i0, ty = fj - j0;
+          let i1 = i0 + 1, j1 = j0 + 1;
+          if (i0 < 0) i0 = 0; if (j0 < 0) j0 = 0; if (i1 > nx - 1) i1 = nx - 1; if (j1 > ny - 1) j1 = ny - 1; if (i0 > nx - 1) i0 = nx - 1; if (j0 > ny - 1) j0 = ny - 1;
+          const a = vals[j0 * nx + i0], b = vals[j0 * nx + i1], c = vals[j1 * nx + i0], d = vals[j1 * nx + i1];
+          let s = 0, ws = 0, w;
+          if (a === a) { w = (1 - tx) * (1 - ty); s += a * w; ws += w; }
+          if (b === b) { w = tx * (1 - ty); s += b * w; ws += w; }
+          if (c === c) { w = (1 - tx) * ty; s += c * w; ws += w; }
+          if (d === d) { w = tx * ty; s += d * w; ws += w; }
+          if (ws < 0.5) continue;
+          v = s / ws;
+        } else {
+          let i = (fi + 0.5) | 0, j = (fj + 0.5) | 0;
+          if (i > nx - 1) i = nx - 1; if (j > ny - 1) j = ny - 1;
+          v = vals[j * nx + i];
+          if (v !== v) continue;
+        }
+        if (v < lo || v > chi) continue;
+        let k = ((v - vmin) * scale) | 0;
+        if (k < 0) k = 0; else if (k > last) k = last;
+        buf[o] = lut[k];
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  };
+
+  L2.paintType = function (P) {
+    const g = L2.geom, ctx = raster.getContext('2d'), img = ctx.createImageData(g.W, g.H), buf = new Uint32Array(img.data.buffer);
+    const nx = G.nx, ny = G.ny, dx = G.dx, x0 = G.x0, y0 = G.y0, rho0 = G.rho0;
+    const names = ['rain', 'snow', 'sleet', 'zr'];
+    const col = {}, pairs = {};
+    for (let a = 0; a < 4; a++) { col[a] = hex(TYPE_COLORS[names[a]]); }
+    for (let a = 0; a < 4; a++) for (let b = a + 1; b < 4; b++) pairs[a * 4 + b] = hex(TYPE_COLORS[names[a] + '+' + names[b]] || TYPE_COLORS[names[b] + '+' + names[a]] || TYPE_COLORS[names[a]]);
+    for (let cy = 0; cy < g.H; cy++) {
+      const rho = g.rowRho[cy];
+      let o = cy * g.W;
+      for (let cx = 0; cx < g.W; cx++, o++) {
+        const fi = (rho * g.colSin[cx] - x0) / dx, fj = (rho0 - rho * g.colCos[cx] - y0) / dx;
+        if (fi < -0.5 || fj < -0.5 || fi > nx - 0.5 || fj > ny - 0.5) continue;
+        let i = (fi + 0.5) | 0, j = (fj + 0.5) | 0;
+        if (i > nx - 1) i = nx - 1; if (j > ny - 1) j = ny - 1;
+        const k = j * nx + i, p0 = P[0][k], p1 = P[1][k], p2 = P[2][k], p3 = P[3][k];
+        let a = 0, pa = p0;
+        if (p1 > pa) { a = 1; pa = p1; } if (p2 > pa) { a = 2; pa = p2; } if (p3 > pa) { a = 3; pa = p3; }
+        if (pa < 0.1) continue;
+        let b = -1, pb = 0;
+        const pp = [p0, p1, p2, p3];
+        for (let c = 0; c < 4; c++) if (c !== a && pp[c] > pb) { pb = pp[c]; b = c; }
+        let r, gg, bl;
+        if (b >= 0 && pb >= 0.35 && pb >= 0.5 * pa) { const c = pairs[Math.min(a, b) * 4 + Math.max(a, b)]; r = c[0]; gg = c[1]; bl = c[2]; }
+        else { const c = col[a]; r = c[0]; gg = c[1]; bl = c[2]; }
+        buf[o] = pack(r, gg, bl, Math.round(110 + 145 * clamp(pa, 0, 1)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  };
+
+  // marching squares on the (lightly smoothed) field; draws straight into the lines canvas
+  L2.drawContours = function (field, levels, style) {
+    const ctx = lines.getContext('2d'), { X, Y } = L2.nodes(), nx = G.nx, ny = G.ny, g = L2.geom;
+    const f = smooth3(field);
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    for (const lv of levels) {
+      const level = lv[0], segs = [];
+      for (let j = 0; j < ny - 1; j++) {
+        for (let i = 0; i < nx - 1; i++) {
+          const k = j * nx + i, a = f[k], b = f[k + 1], d = f[k + nx], c = f[k + nx + 1];
+          if (a !== a || b !== b || c !== c || d !== d) continue;
+          const code = (a >= level ? 1 : 0) | (b >= level ? 2 : 0) | (c >= level ? 4 : 0) | (d >= level ? 8 : 0);
+          if (code === 0 || code === 15) continue;
+          const pt = (n1, n2, v1, v2) => { const t = (level - v1) / (v2 - v1); return [X[n1] + t * (X[n2] - X[n1]), Y[n1] + t * (Y[n2] - Y[n1])]; };
+          const bo = () => pt(k, k + 1, a, b), ri = () => pt(k + 1, k + nx + 1, b, c), to = () => pt(k + nx, k + nx + 1, d, c), le = () => pt(k, k + nx, a, d);
+          const add = (p, q) => segs.push(p[0], p[1], q[0], q[1]);
+          switch (code) {
+            case 1: case 14: add(le(), bo()); break;
+            case 2: case 13: add(bo(), ri()); break;
+            case 3: case 12: add(le(), ri()); break;
+            case 4: case 11: add(ri(), to()); break;
+            case 6: case 9: add(bo(), to()); break;
+            case 7: case 8: add(le(), to()); break;
+            case 5: { const hi = (a + b + c + d) / 4 >= level; if (hi) { add(bo(), ri()); add(le(), to()); } else { add(le(), bo()); add(ri(), to()); } break; }
+            case 10: { const hi = (a + b + c + d) / 4 >= level; if (hi) { add(le(), bo()); add(ri(), to()); } else { add(bo(), ri()); add(le(), to()); } break; }
+          }
+        }
+      }
+      if (!segs.length) continue;
+      const lw = (style.width || 2) * g.res;
+      ctx.strokeStyle = style.halo || 'rgba(255,255,255,.7)'; ctx.lineWidth = lw + 2 * g.res; ctx.beginPath();
+      for (let s = 0; s < segs.length; s += 4) { ctx.moveTo(segs[s], segs[s + 1]); ctx.lineTo(segs[s + 2], segs[s + 3]); }
+      ctx.stroke();
+      ctx.strokeStyle = style.color; ctx.lineWidth = lw; ctx.beginPath();
+      for (let s = 0; s < segs.length; s += 4) { ctx.moveTo(segs[s], segs[s + 1]); ctx.lineTo(segs[s + 2], segs[s + 3]); }
+      ctx.stroke();
+      // labels: a few well-spaced segment midpoints
+      if (style.labels !== false && lv[1]) {
+        const taken = [], minD = 230 * g.res, W = g.W, H = g.H;
+        ctx.font = `bold ${Math.round(11 * g.res)}px "DejaVu Sans", Arial, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        let placed = 0;
+        for (let s = 0; s < segs.length && placed < 12; s += 4) {
+          const mx = (segs[s] + segs[s + 2]) / 2, my = (segs[s + 1] + segs[s + 3]) / 2;
+          if (mx < 20 * g.res || my < 20 * g.res || mx > W - 20 * g.res || my > H - 20 * g.res) continue;
+          if (taken.some((t) => Math.hypot(t[0] - mx, t[1] - my) < minD)) continue;
+          taken.push([mx, my]); placed++;
+          ctx.lineWidth = 3 * g.res; ctx.strokeStyle = style.halo || 'rgba(255,255,255,.85)'; ctx.strokeText(lv[1], mx, my);
+          ctx.fillStyle = style.color; ctx.fillText(lv[1], mx, my);
+        }
+      }
+    }
+  };
+  return L2;
+}
+function smooth3(f) {
+  const nx = G.nx, ny = G.ny, o = new Float32Array(G.N), w = [1, 2, 1];
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      let s = 0, ws = 0;
+      for (let dj = -1; dj <= 1; dj++) {
+        const jj = j + dj; if (jj < 0 || jj >= ny) continue;
+        for (let di = -1; di <= 1; di++) {
+          const ii = i + di; if (ii < 0 || ii >= nx) continue;
+          const v = f[jj * nx + ii]; if (v !== v) continue;
+          const wt = w[di + 1] * w[dj + 1]; s += v * wt; ws += wt;
+        }
+      }
+      o[j * nx + i] = ws ? s / ws : NaN;
+      if (f[j * nx + i] !== f[j * nx + i]) o[j * nx + i] = NaN;
+    }
+  }
+  return o;
+}
+
+// ================================================================================== basemaps and vector overlays
+const BASES = {
+  light: { name: 'Light (CARTO)', url: 'https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png', labels: 'https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png', subs: 'abcd',
+    attr: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>', dark: false },
+  dark: { name: 'Dark (CARTO)', url: 'https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png', labels: 'https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png', subs: 'abcd',
+    attr: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>', dark: true },
+  topo: { name: 'Topographic (Esri)', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', labels: null, attr: 'Tiles &copy; Esri', dark: false },
+  shade: { name: 'Hillshade (Esri)', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}',
+    labels: 'https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png', subs: 'abcd', attr: 'Tiles &copy; Esri; labels &copy; OpenStreetMap contributors &copy; CARTO', dark: false, maxNativeZoom: 13 },
+  imagery: { name: 'Imagery (Esri)', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    labels: 'https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png', subs: 'abcd', attr: 'Tiles &copy; Esri; labels &copy; OpenStreetMap contributors &copy; CARTO', dark: true },
+};
+let baseLayer = null, labelLayer = null, bounds = { states: null, counties: null, border: null };
+function setBase(key) {
+  if (!BASES[key]) key = 'light';
+  S.base = key;
+  const b = BASES[key];
+  if (baseLayer) map.removeLayer(baseLayer);
+  if (labelLayer) { map.removeLayer(labelLayer); labelLayer = null; }
+  baseLayer = L.tileLayer(b.url, { pane: 'base', subdomains: b.subs || 'abc', attribution: b.attr, maxZoom: 14, maxNativeZoom: b.maxNativeZoom || 18, detectRetina: false, crossOrigin: true }).addTo(map);
+  if (b.labels && S.labels) labelLayer = L.tileLayer(b.labels, { pane: 'lbl', subdomains: b.subs || 'abc', maxZoom: 14, detectRetina: false, crossOrigin: true }).addTo(map);
+  restyleBounds();
+  $('#selBase').value = key;
+}
+function setLabels(on) {
+  S.labels = on;
+  if (labelLayer) { map.removeLayer(labelLayer); labelLayer = null; }
+  const b = BASES[S.base];
+  if (on && b.labels) labelLayer = L.tileLayer(b.labels, { pane: 'lbl', subdomains: b.subs || 'abc', maxZoom: 14, detectRetina: false, crossOrigin: true }).addTo(map);
+}
+function boundStyle(kind) {
+  const dark = BASES[S.base].dark;
+  if (kind === 'counties') return { color: dark ? '#cfd8dc' : '#37474f', weight: 0.6, opacity: dark ? 0.35 : 0.4 };
+  if (kind === 'border') return { color: dark ? '#ffffff' : '#111111', weight: 2.2, opacity: 0.9 };
+  return { color: dark ? '#f2f2f2' : '#222222', weight: 1.3, opacity: 0.85 };
+}
+function restyleBounds() { for (const k of ['states', 'counties', 'border']) if (bounds[k]) bounds[k].setStyle(boundStyle(k)); }
+async function loadBounds() {
+  try {
+    const r = await fetch('bounds.json?v=' + window.BUILD);
+    if (!r.ok) return;
+    const d = await r.json(), renderer = L.canvas({ pane: 'bnd', padding: 0.3 });
+    const mk = (lines, kind) => L.layerGroup(lines.map((ln) => L.polyline(ln.map((p) => [p[1], p[0]]), Object.assign({ pane: 'bnd', renderer, interactive: false, smoothFactor: 1 }, boundStyle(kind)))));
+    const grp = (lines, kind) => { const g = mk(lines, kind); g.setStyle = (st) => g.eachLayer((l) => l.setStyle(st)); return g; };
+    bounds.counties = grp(d.counties.map((ring) => ring), 'counties');
+    bounds.states = grp(d.states, 'states');
+    bounds.border = grp(d.border, 'border');
+    if (S.counties) bounds.counties.addTo(map);
+    if (S.states) { bounds.states.addTo(map); bounds.border.addTo(map); }
+  } catch (e) { console.warn('bounds.json', e); }
+}
+function toggleBounds(kind, on) {
+  const g = bounds[kind]; if (!g) return;
+  if (on) g.addTo(map); else map.removeLayer(g);
+}
+
+// ================================================================================== lines over the map
+const LINE_STYLE = {
+  t2m: { color: '#d7191c', width: 2.2 }, tw2m: { color: '#e66101', width: 2.2 }, t925: { color: '#b2182b', width: 1.8 }, t850: { color: '#c51b8a', width: 2.2 },
+  t700: { color: '#7b3294', width: 1.8 }, thk1000500: { color: '#1f78b4', width: 2.2 }, thk1000850: { color: '#006d2c', width: 2.2 }, thk850700: { color: '#6a51a3', width: 1.8 },
+  mslp: { color: '#37474f', width: 1.2 }, fgen: { color: '#a50026', width: 1.5 }, gust: { color: '#bd0026', width: 1.5 }, fzlvl: { color: '#08519c', width: 1.5 },
+};
+const LINE_KEYS = ['t2m', 'tw2m', 't925', 't850', 't700', 'thk1000500', 'thk1000850', 'thk850700', 'mslp'];
+
+// ================================================================================== rendering
+let renderToken = 0;
+function setLoading(on) { $('#loading').style.display = on ? 'block' : 'none'; }
+function mapDark() { return BASES[S.base].dark; }
+
+function specView(spec, res) {
+  // the legend and color scale for this product in the current mode
+  const diff = S.mode === 'diff' && spec.kind !== 'type' && spec.kind !== 'cat';
+  if (diff) {
+    const span = spec.breaks ? spec.breaks[spec.breaks.length - 1] : (spec.vmax - spec.vmin);
+    const d = niceNum(span * 0.25, spec.key);
+    const s2 = { ramp: 'Diff', center: 0 };
+    return { info: makeLut(s2, -d, d), clo: -Infinity, chi: Infinity, vmin: -d, vmax: d, label: 'RRFS − HRRR', diff: true };
+  }
+  const s = spec, vmin = s.vmin != null ? s.vmin : (s.breaks ? s.breaks[0] : 0), vmax = s.vmax != null ? s.vmax : (s.breaks ? s.breaks[s.breaks.length - 1] : 1);
+  const info = makeLut(s, vmin, vmax);
+  if (s.breaks) info.discrete = true;
+  const clo = s.breaks ? s.breaks[0] : (s.clear_below != null ? s.clear_below : -Infinity), chi = s.clear_above != null ? s.clear_above : Infinity;
+  return { info, clo, chi, vmin, vmax, diff: false };
+}
+function niceNum(x, key) {
+  const p = Math.pow(10, Math.floor(Math.log10(x))), f = x / p;
+  return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p;
+}
+function windowLabel() { return S.accum === 'run' ? 'run total' : S.accum + (S.accum === '1' ? ' h' : ' h total'); }
+function productTitle(spec) { return spec.label + (spec.kind === 'precip' ? ` – ${windowLabel()}` : ''); }
+
+async function render() {
+  if (!S.man || !S.times.length) return;
+  const token = ++renderToken, spec = productSpec(S.product), ti = S.ti;
+  setLoading(true);
+  try {
+    wx.reset();
+    wx.clear();
+    const res = await compose(S.product, ti);
+    if (token !== renderToken) return;
+    S.cur = res;
+    if (res.kind === 'type') {
+      wx.paintType(res.P);
+      drawLegend(spec, null, res);
+    } else {
+      const sv = specView(spec, res);
+      if (res.B) wx.paintScalar(res.B, sv.info, S.smooth, sv.clo, sv.chi);
+      drawLegend(spec, sv, res);
+      if (S.self && res.B && spec.contours && spec.contours.length && !sv.diff) {
+        wx.drawContours(res.B, spec.contours, Object.assign({ color: mapDark() ? '#ffffff' : '#111111', width: 1.6, halo: mapDark() ? 'rgba(0,0,0,.6)' : 'rgba(255,255,255,.75)' }, LINE_STYLE[spec.key] || {}));
+      }
+    }
+    // overlay lines
+    for (const k of Object.keys(S.lines)) {
+      if (!S.lines[k] || (S.self && k === S.product && res.kind !== 'type')) continue;
+      const ls = productSpec(k);
+      if (!ls || !ls.contours) continue;
+      const r2 = await compose(k, ti, { mode: S.mode === 'diff' ? 'blend' : S.mode });
+      if (token !== renderToken) return;
+      if (r2.B) wx.drawContours(r2.B, ls.contours, Object.assign({ color: '#111', width: 1.6, halo: mapDark() ? 'rgba(0,0,0,.6)' : 'rgba(255,255,255,.75)' }, LINE_STYLE[k] || {}));
+    }
+    updateTimeLabel();
+    updateAbout(spec);
+    refreshReadout();
+    if (S.point) drawPoint();
+  } catch (e) {
+    console.error(e);
+    if (token === renderToken) $('#legend').innerHTML = `<div class="lt">Could not load ${spec.label}</div><div class="cov">${String(e.message || e)}</div>`;
+  } finally {
+    if (token === renderToken) setLoading(false);
+  }
+}
+
+// ================================================================================== legend, labels, about
+function fmtVal(spec, v) {
+  if (v == null || v !== v) return '—';
+  const d = spec.decimals != null ? spec.decimals : 1;
+  return v.toFixed(d) + (spec.unit && spec.unit !== 'type' ? ' ' + spec.unit : '');
+}
+function tickFmt(spec, v) {
+  const d = spec.decimals != null ? spec.decimals : 1;
+  const x = Math.abs(v) >= 100 || d === 0 ? Math.round(v) : +v.toFixed(Math.max(0, Math.min(d, 2)));
+  return String(x);
+}
+function drawLegend(spec, sv, res) {
+  const box = $('#legend');
+  const title = `<div class="lt">${productTitle(spec)} <span class="lu">${spec.unit && spec.unit !== 'type' ? '(' + spec.unit + ')' : ''}</span></div>`;
+  let body = '';
+  if (res.kind === 'type') {
+    const items = [['rain', 'Rain'], ['snow', 'Snow'], ['sleet', 'Sleet'], ['zr', 'Freezing rain'], ['rain+snow', 'Rain/snow'], ['snow+sleet', 'Snow/sleet'], ['sleet+zr', 'Sleet/frz rain']];
+    body = '<div class="sw">' + items.map((it) => `<span><i style="background:${TYPE_COLORS[it[0]]}"></i>${it[1]}</span>`).join('') + '</div>';
+  } else if (sv.info.discrete) {
+    const br = spec.breaks, list = RAMPS[spec.ramp] || RAMPS.Blues;
+    body = '<div class="bk">' + br.map((b, k) => { const c = lerpList(list, k / (br.length - 1)); return `<div><i style="background:rgb(${c.map(Math.round)})"></i>${b}</div>`; }).join('') + '</div>';
+  } else {
+    const cv = document.createElement('canvas'); cv.width = 256; cv.height = 1;
+    const cx = cv.getContext('2d'), im = cx.createImageData(256, 1), b32 = new Uint32Array(im.data.buffer);
+    for (let i = 0; i < 256; i++) b32[i] = sv.info.lut[Math.round(i / 255 * (LUT_N - 1))];
+    cx.putImageData(im, 0, 0);
+    const n = 5, ticks = [];
+    for (let i = 0; i <= n; i++) ticks.push(`<span>${tickFmt(spec, sv.vmin + (sv.vmax - sv.vmin) * i / n)}</span>`);
+    body = `<canvas id="lgCanvas" width="256" height="1"></canvas><div class="ticks">${ticks.join('')}</div>`;
+    box.innerHTML = title + body + coverageNote(res, spec);
+    box.querySelector('#lgCanvas').getContext('2d').putImageData(im, 0, 0);
+    return;
+  }
+  box.innerHTML = title + body + coverageNote(res, spec);
+}
+function coverageNote(res, spec) {
+  const notes = [];
+  if (S.mode === 'diff') notes.push('Positive: RRFS higher than HRRR');
+  if ((S.mode === 'diff') && res.kind === 'type') notes.push('Difference not defined for type maps; showing the blend');
+  const av = res.avail || {};
+  if (S.mode === 'blend' || S.mode === 'diff') {
+    if (!av.hrrr && av.rrfs) notes.push('HRRR has no data at this time: showing RRFS only');
+    if (!av.rrfs && av.hrrr) notes.push('RRFS has no data at this time: showing HRRR only');
+  } else if (!av[S.mode]) notes.push(MLABEL[S.mode] + ' has no data at this time');
+  if (res.kind === 'scalar' && spec.kind === 'precip') {
+    const tr = [];
+    for (const m of MODELS) if (res[m === 'hrrr' ? 'H' : 'R'] && res[m === 'hrrr' ? 'H' : 'R'].truncated) tr.push(MLABEL[m]);
+    if (tr.length) notes.push(tr.join(' and ') + ' started later than the window: total covers the hours it has');
+  }
+  return notes.length ? `<div class="cov">${notes.join('<br>')}</div>` : '';
+}
+function updateAbout(spec) {
+  const kindNote = {
+    precip: 'Totals are the sum of hourly model output over the window set under Precipitation totals.',
+    type: 'Each model votes with its own precipitation type; the blend weights the votes. Drawn only where a model has precipitation.',
+    cat: 'Each model votes with its own precipitation flags; the blend weights the votes. Drawn only where a model has precipitation.',
+  }[spec.kind] || '';
+  $('#about').innerHTML = `<p class="why"><b>${spec.label}</b>${spec.unit && spec.unit !== 'type' ? ' (' + spec.unit + ')' : ''}</p>` +
+    (spec.why ? `<p class="why">${spec.why}</p>` : '') + (kindNote ? `<p class="note">${kindNote}</p>` : '');
+}
+
+// ================================================================================== time
+function buildTimeline() {
+  const set = new Set();
+  S.idx = { hrrr: null, rrfs: null };
+  for (const m of MODELS) {
+    const mi = S.man.models[m];
+    if (!mi || !mi.frames.length) continue;
+    S.idx[m] = new Map();
+    mi.frames.forEach((f, i) => { const t = Date.parse(f.valid); S.idx[m].set(t, i); set.add(t); });
+  }
+  S.times = [...set].sort((a, b) => a - b);
+  const r = $('#rngTime');
+  r.max = Math.max(0, S.times.length - 1);
+}
+function pickStartTime() {
+  const now = Date.now();
+  let k = S.times.findIndex((t) => t >= now - 30 * 60e3);
+  if (k < 0) k = S.times.length - 1;
+  return Math.max(0, k);
+}
+function zhour(t) { return String(new Date(t).getUTCHours()).padStart(2, '0') + 'Z'; }
+function updateTimeLabel() {
+  const t = S.times[S.ti];
+  if (t == null) return;
+  const d = new Date(t);
+  const loc = d.toLocaleString(undefined, { weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', timeZoneName: 'short' });
+  const fh = (m) => { const mi = S.man.models[m], i = frameAt(m, S.ti); return i === undefined ? '' : `${MLABEL[m]} f${String(mi.frames[i].fh).padStart(2, '0')}`; };
+  $('#timelabel').innerHTML = `<b>${loc}</b> (${d.toISOString().slice(5, 10)} ${zhour(t)})<small>${[fh('hrrr'), fh('rrfs')].filter(Boolean).join(' · ')}</small>`;
+  $('#rngTime').value = S.ti;
+}
+function setTime(i, fromUser) {
+  S.ti = clamp(i | 0, 0, S.times.length - 1);
+  $('#rngTime').value = S.ti;
+  if (fromUser) stopPlay();
+  render();
+  saveHash();
+}
+let playTimer = null;
+function stopPlay() { S.playing = false; clearInterval(playTimer); $('#btnPlay').innerHTML = '&#9654; Play'; $('#btnPlay').classList.remove('on'); }
+function startPlay() {
+  S.playing = true; $('#btnPlay').innerHTML = '&#10074;&#10074; Pause'; $('#btnPlay').classList.add('on');
+  const step = async () => { if (!S.playing) return; await render(); S.ti = (S.ti + 1) % S.times.length; $('#rngTime').value = S.ti; saveHash(); playTimer = setTimeout(step, 450); };
+  clearTimeout(playTimer); step();
+}
+
+// ================================================================================== hover readout and point forecast
+function cellAt(lat, lon) {
+  const ij = ll2ij(lat, lon), i = Math.round(ij[0]), j = Math.round(ij[1]);
+  if (i < 0 || j < 0 || i >= G.nx || j >= G.ny) return -1;
+  return j * G.nx + i;
+}
+function readoutHTML(lat, lon, idx) {
+  const spec = productSpec(S.product), res = S.cur, pos = `${lat.toFixed(2)}°N ${Math.abs(lon).toFixed(2)}°W`;
+  let txt = '';
+  if (idx >= 0 && res) {
+    if (res.kind === 'type') {
+      const names = ['rain', 'snow', 'sleet', 'frz rain'], P = res.P;
+      const parts = names.map((n, k) => [n, P[k][idx]]).filter((p) => p[1] >= 0.05).sort((a, b) => b[1] - a[1]).map((p) => `${p[0]} ${Math.round(p[1] * 100)}%`);
+      txt = `<b>${spec.label}</b>: ${parts.length ? parts.join(', ') : 'no precipitation'}`;
+    } else {
+      const h = res.H ? res.H[idx] : NaN, r = res.R ? res.R[idx] : NaN, b = res.B ? res.B[idx] : NaN;
+      if (S.mode === 'diff') txt = `<b>${spec.label}</b>: <span class="c-hrrr">HRRR ${fmtVal(spec, h)}</span> · <span class="c-rrfs">RRFS ${fmtVal(spec, r)}</span> · diff ${fmtVal(spec, b)}`;
+      else txt = `<b>${spec.label}</b>: <span class="c-hrrr">HRRR ${fmtVal(spec, h)}</span> · <span class="c-rrfs">RRFS ${fmtVal(spec, r)}</span>` + (S.mode === 'blend' ? ` · blend <b>${fmtVal(spec, b)}</b>` : '');
+    }
+  } else if (idx < 0) txt = 'Outside the model domain';
+  return [txt, pos + (S.terrain && idx >= 0 ? ` · ${Math.round(S.terrain[idx])} ft` : '')];
+}
+let hoverLL = null;
+function refreshReadout() {
+  if (!hoverLL) return;
+  const r = readoutHTML(hoverLL.lat, hoverLL.lng, cellAt(hoverLL.lat, hoverLL.lng));
+  $('#sbRead').innerHTML = r[0]; $('#sbPos').textContent = r[1];
+}
+
+const PCOLORS = { hrrr: '#1f78b4', rrfs: '#d95f02', blend: '#111111' };
+async function pointSeries(spec, idx) {
+  const out = { hrrr: [], rrfs: [] };
+  for (const m of MODELS) {
+    const mi = S.man.models[m];
+    for (let ti = 0; ti < S.times.length; ti++) {
+      const fi = frameAt(m, ti);
+      if (!mi || fi === undefined) { out[m].push(NaN); continue; }
+      out[m].push(fi);
+    }
+  }
+  const val = async (m, fi) => {
+    if (spec.kind === 'precip') {
+      const parts = spec.parts || (spec.key === 'v_snow' ? snowParts() : [{ key: spec.key, mult: 1 }]);
+      let s = 0;
+      for (const p of parts) { const v = await cellValue(m, p.key, fi, idx); const mult = p.mult === 'slr' ? await cellValue(m, 'slr', fi, idx) : p.mult; if (v === v) s += v * mult; }
+      return s;
+    }
+    if (spec.kind === 'vfield') { const v = await cellValue(m, 'vis', fi, idx), g = await cellValue(m, 'gust', fi, idx); return v !== v || g !== g ? NaN : (v <= 0.25 && g >= 35 ? 100 : 0); }
+    return cellValue(m, spec.key, fi, idx);
+  };
+  const series = { hrrr: [], rrfs: [], blend: [] };
+  for (const m of MODELS) {
+    let cum = 0;
+    for (let ti = 0; ti < S.times.length; ti++) {
+      const fi = out[m][ti];
+      if (fi !== fi) { series[m].push(NaN); continue; }
+      let v = await val(m, fi);
+      if (spec.kind === 'precip') { if (fi >= 1) cum += v; v = cum; }
+      series[m].push(v);
+    }
+  }
+  const w = weights();
+  for (let ti = 0; ti < S.times.length; ti++) {
+    const a = series.hrrr[ti], b = series.rrfs[ti];
+    series.blend.push(a !== a ? b : b !== b ? a : (S.method === 'max' ? Math.max(a, b) : S.method === 'min' ? Math.min(a, b) : a * w[0] + b * w[1]));
+  }
+  return series;
+}
+async function drawPoint() {
+  const pt = S.point; if (!pt) return;
+  const spec = productSpec(S.product), card = $('#point'), cv = $('#pointChart');
+  card.style.display = 'block';
+  $('#pointTitle').textContent = `${pt.lat.toFixed(2)}°N ${Math.abs(pt.lng).toFixed(2)}°W` + (S.terrain ? ` · ${Math.round(S.terrain[pt.idx])} ft` : '');
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+  const dark = document.body.classList.contains('dark'), fg = dark ? '#e6e6e6' : '#1d1d1d', grid = dark ? '#555' : '#ccc';
+  if (spec.kind === 'type' || spec.kind === 'cat') {
+    ctx.fillStyle = fg; ctx.font = '12px sans-serif'; ctx.fillText('Pick a numeric product to see a time series here.', 10, 24);
+    $('#pointInfo').innerHTML = ''; return;
+  }
+  let series;
+  try { series = await pointSeries(spec, pt.idx); } catch (e) { ctx.fillStyle = fg; ctx.fillText('Could not load series', 10, 24); return; }
+  if (S.point !== pt) return;
+  const all = [...series.hrrr, ...series.rrfs].filter((v) => v === v);
+  if (!all.length) { ctx.fillStyle = fg; ctx.fillText('No data at this point', 10, 24); return; }
+  let lo = Math.min(...all), hi = Math.max(...all);
+  if (spec.center != null) { lo = Math.min(lo, spec.center); hi = Math.max(hi, spec.center); }
+  if (spec.kind === 'precip') lo = 0;
+  if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
+  const padv = (hi - lo) * 0.08; hi += padv; if (spec.kind !== 'precip') lo -= padv;
+  const L0 = 40, R0 = 8, T0 = 14, B0 = 28, w = W - L0 - R0, h = H - T0 - B0;
+  const t0 = S.times[0], t1 = S.times[S.times.length - 1] || t0 + 1;
+  const X = (t) => L0 + (t - t0) / (t1 - t0 || 1) * w, Y = (v) => T0 + (1 - (v - lo) / (hi - lo)) * h;
+  ctx.font = '10.5px "DejaVu Sans", Arial, sans-serif'; ctx.fillStyle = fg; ctx.strokeStyle = grid; ctx.lineWidth = 1; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (let k = 0; k <= 4; k++) { const v = lo + (hi - lo) * k / 4, y = Y(v); ctx.beginPath(); ctx.moveTo(L0, y); ctx.lineTo(W - R0, y); ctx.stroke(); ctx.fillText(tickFmt(spec, v), L0 - 4, y); }
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  const step = (t1 - t0) > 30 * HOUR ? 6 : 3;
+  for (let t = Math.ceil(t0 / (step * HOUR)) * step * HOUR; t <= t1; t += step * HOUR) { ctx.fillText(String(new Date(t).getHours()).padStart(2, '0'), X(t), H - B0 + 4); ctx.beginPath(); ctx.moveTo(X(t), T0); ctx.lineTo(X(t), T0 + h); ctx.stroke(); }
+  if (spec.center != null) { ctx.setLineDash([4, 3]); ctx.strokeStyle = fg; ctx.globalAlpha = 0.55; ctx.beginPath(); ctx.moveTo(L0, Y(spec.center)); ctx.lineTo(W - R0, Y(spec.center)); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1; }
+  const line = (arr, color, lw) => {
+    ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.beginPath(); let pen = false;
+    arr.forEach((v, i) => { if (v !== v) { pen = false; return; } const x = X(S.times[i]), y = Y(v); if (!pen) { ctx.moveTo(x, y); pen = true; } else ctx.lineTo(x, y); });
+    ctx.stroke();
+  };
+  line(series.hrrr, PCOLORS.hrrr, 1.6); line(series.rrfs, PCOLORS.rrfs, 1.6);
+  if (S.mode === 'blend') line(series.blend, fg, 2.6);
+  ctx.strokeStyle = fg; ctx.lineWidth = 1; ctx.globalAlpha = 0.8; ctx.beginPath(); ctx.moveTo(X(S.times[S.ti]), T0); ctx.lineTo(X(S.times[S.ti]), T0 + h); ctx.stroke(); ctx.globalAlpha = 1;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillStyle = fg;
+  ctx.fillText(spec.label + (spec.kind === 'precip' ? ' (cumulative)' : '') + (spec.unit ? ' ' + spec.unit : ''), L0 + 4, 1);
+  const cur = (a) => { const v = a[S.ti]; return v === v ? fmtVal(spec, v) : '—'; };
+  $('#pointInfo').innerHTML = `<span class="c-hrrr"><b>HRRR</b> ${cur(series.hrrr)}</span> &nbsp; <span class="c-rrfs"><b>RRFS</b> ${cur(series.rrfs)}</span>` + (S.mode === 'blend' ? ` &nbsp; <b>Blend</b> ${cur(series.blend)}` : '') + ' &nbsp; <small>hours are local time</small>';
+}
+
+// ================================================================================== UI
+function buildProductMenu() {
+  const sel = $('#selProduct');
+  sel.innerHTML = '';
+  const items = S.man.products.filter((p) => !p.hidden).map((p) => Object.assign({}, p));
+  for (const v of VIRTUAL) {
+    const k = items.findIndex((p) => p.key === v.after);
+    if (v.first) { const g = items.findIndex((p) => p.group === v.group); items.splice(g < 0 ? 0 : g, 0, v); }
+    else if (k >= 0) items.splice(k + 1, 0, v);
+    else items.push(v);
+  }
+  for (const g of S.man.groups) {
+    const list = items.filter((p) => p.group === g.key);
+    if (!list.length) continue;
+    const og = document.createElement('optgroup'); og.label = g.label;
+    for (const p of list) { const o = document.createElement('option'); o.value = p.key; o.textContent = p.label + (p.unit && p.unit !== 'type' ? ` (${p.unit})` : ''); og.appendChild(o); }
+    sel.appendChild(og);
+  }
+  sel.value = S.pby[S.product] ? S.product : 't2m';
+}
+function buildLineList() {
+  const box = $('#lineList'); box.innerHTML = '';
+  for (const k of LINE_KEYS) {
+    const sp = S.pby[k]; if (!sp) continue;
+    const id = 'ln_' + k, d = document.createElement('div'); d.className = 'chk';
+    const st = LINE_STYLE[k] || {};
+    d.innerHTML = `<input type="checkbox" id="${id}" ${S.lines[k] ? 'checked' : ''}><label for="${id}"><span style="display:inline-block;width:16px;height:3px;background:${st.color || '#111'};vertical-align:middle;margin-right:6px"></span>${sp.label}</label>`;
+    d.querySelector('input').addEventListener('change', (e) => { S.lines[k] = e.target.checked; render(); saveHash(); });
+    box.appendChild(d);
+  }
+}
+function updateRunInfo() {
+  const man = S.man, parts = [];
+  for (const m of MODELS) {
+    const mi = man.models[m];
+    if (!mi) continue;
+    const c = new Date(mi.cycle);
+    parts.push(`${MLABEL[m]} ${String(c.getUTCHours()).padStart(2, '0')}Z ${c.getUTCMonth() + 1}/${c.getUTCDate()}`);
+  }
+  const age = Math.max(0, Math.round((Date.now() - Date.parse(man.generated)) / 60e3));
+  const ageTxt = age < 90 ? `${age} min ago` : `${Math.round(age / 60)} h ago`;
+  $('#runinfo').innerHTML = `${parts.join(' &middot; ')}<span class="flag">updated ${ageTxt}</span>`;
+}
+function setMode(m) {
+  S.mode = m;
+  document.querySelectorAll('#segMode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
+  $('#wBox').style.visibility = m === 'blend' ? 'visible' : 'hidden';
+  render(); saveHash();
+}
+function setWeightLabel() { const r = Math.round(S.w * 100); $('#wLabel').textContent = `HRRR ${100 - r} / RRFS ${r}`; }
+function setProduct(k) {
+  if (!S.pby[k]) k = 't2m';
+  S.product = k;
+  $('#selProduct').value = k;
+  render(); saveHash();
+}
+function setTheme(t) {
+  S.theme = t; document.body.classList.toggle('dark', t === 'dark'); $('#btnTheme').textContent = t === 'dark' ? 'Light' : 'Dark';
+  if (t === 'dark' && S.base === 'light') setBase('dark'); else if (t === 'light' && S.base === 'dark') setBase('light');
+  try { localStorage.setItem('wxb-theme', t); } catch (e) { /* private mode */ }
+  render(); saveHash();
+}
+
+// state in the URL hash (written at most twice a second: Safari throttles history updates)
+let hashTimer = null;
+function saveHash() {
+  if (hashTimer) return;
+  hashTimer = setTimeout(() => {
+    hashTimer = null;
+    if (!map) return;
+    const c = map.getCenter(), p = new URLSearchParams();
+    p.set('p', S.product); p.set('m', S.mode); p.set('w', Math.round(S.w * 100)); p.set('b', S.base); p.set('a', S.accum); p.set('r', S.ratio);
+    p.set('o', Math.round(S.opacity * 100)); p.set('ll', `${c.lat.toFixed(3)},${c.lng.toFixed(3)},${map.getZoom()}`);
+    const l = Object.keys(S.lines).filter((k) => S.lines[k]); if (l.length) p.set('l', l.join(','));
+    if (S.times[S.ti] != null) p.set('t', new Date(S.times[S.ti]).toISOString().slice(0, 13));
+    if (S.theme === 'dark') p.set('d', '1');
+    try { history.replaceState(null, '', '#' + p.toString()); } catch (e) { /* ignore */ }
+  }, 500);
+}
+function loadHash() {
+  const p = new URLSearchParams(location.hash.replace(/^#/, ''));
+  const h = {};
+  if (p.get('p')) h.product = p.get('p');
+  if (['hrrr', 'rrfs', 'blend', 'diff'].includes(p.get('m'))) h.mode = p.get('m');
+  if (p.get('w') != null && p.get('w') !== '') h.w = clamp(+p.get('w') / 100, 0, 1);
+  if (p.get('b')) h.base = p.get('b');
+  if (p.get('a')) h.accum = p.get('a');
+  if (p.get('r')) h.ratio = p.get('r');
+  if (p.get('o')) h.opacity = clamp(+p.get('o') / 100, 0.2, 1);
+  if (p.get('l')) h.lines = p.get('l').split(',');
+  if (p.get('t')) h.t = p.get('t');
+  if (p.get('ll')) { const a = p.get('ll').split(',').map(Number); if (a.length === 3 && a.every((x) => isFinite(x))) h.view = a; }
+  if (p.get('d')) h.dark = true;
+  return h;
+}
+
+function toast(msg, action) {
+  const t = $('#toast');
+  t.innerHTML = msg + (action ? '<button id="toastBtn">' + action.label + '</button>' : '');
+  t.style.display = 'block';
+  if (action) $('#toastBtn').onclick = action.fn;
+  else setTimeout(() => { t.style.display = 'none'; }, 5000);
+}
+async function pollManifest() {
+  try {
+    const r = await fetch(DATA + 'manifest.json?_=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) return;
+    const m = await r.json();
+    if (m.generated !== S.man.generated) toast('New model data is available.', { label: 'Reload', fn: () => location.reload() });
+    else updateRunInfo();
+  } catch (e) { /* offline */ }
+}
+
+// ================================================================================== startup
+function initMap(h) {
+  map = L.map('map', { zoomControl: true, zoomSnap: 0.5, zoomDelta: 0.5, wheelPxPerZoomLevel: 90, zoomAnimation: false, fadeAnimation: false, markerZoomAnimation: false,
+    minZoom: 5, maxZoom: 12, preferCanvas: true, attributionControl: true, worldCopyJump: false });
+  for (const [n, z] of [['base', 200], ['wx', 250], ['bnd', 300], ['lbl', 350]]) { const p = map.createPane(n); p.style.zIndex = z; if (n !== 'base') p.style.pointerEvents = 'none'; }
+  map.attributionControl.setPrefix(false);
+  const v = h.view || [43.4, -71.0, 7];
+  map.setView([v[0], v[1]], v[2]);
+  map.setMaxBounds([[36.0, -83.0], [50.5, -60.0]]);
+  wx = createWxLayer();
+  const redraw = () => { render(); saveHash(); };
+  map.on('moveend', redraw);
+  map.on('resize', redraw);
+  let rq = null;
+  map.on('mousemove', (e) => { hoverLL = e.latlng; if (rq) return; rq = requestAnimationFrame(() => { rq = null; refreshReadout(); }); });
+  map.on('mouseout', () => { hoverLL = null; });
+  map.on('click', (e) => {
+    const idx = cellAt(e.latlng.lat, e.latlng.lng);
+    hoverLL = e.latlng; refreshReadout();
+    if (idx < 0) return;
+    S.point = { lat: e.latlng.lat, lng: e.latlng.lng, idx };
+    drawPoint();
+  });
+}
+
+async function boot() {
+  const h = loadHash();
+  let theme = h.dark ? 'dark' : 'light';
+  try { theme = h.dark ? 'dark' : (localStorage.getItem('wxb-theme') || 'light'); } catch (e) { /* ignore */ }
+  document.body.classList.toggle('dark', theme === 'dark');
+  S.theme = theme; $('#btnTheme').textContent = theme === 'dark' ? 'Light' : 'Dark';
+  if (h.mode) S.mode = h.mode; if (h.w != null) S.w = h.w; if (h.accum) S.accum = h.accum; if (h.ratio) S.ratio = h.ratio; if (h.opacity) S.opacity = h.opacity;
+  if (h.lines) h.lines.forEach((k) => { S.lines[k] = true; });
+  if (h.product) S.product = h.product;
+  // selects that do not depend on data
+  const sb = $('#selBase');
+  for (const k of Object.keys(BASES)) { const o = document.createElement('option'); o.value = k; o.textContent = BASES[k].name; sb.appendChild(o); }
+  initMap(h);
+  S.base = BASES[h.base] ? h.base : (theme === 'dark' ? 'dark' : 'light');
+  setBase(S.base);
+  loadBounds();
+
+  let man;
+  try {
+    const r = await fetch(DATA + 'manifest.json?_=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) throw new Error('manifest ' + r.status);
+    man = await r.json();
+  } catch (e) {
+    $('#nodata').style.display = 'flex'; $('#runinfo').textContent = 'No data'; console.warn(e);
+    wire(); return;
+  }
+  S.man = man;
+  initGrid(man.grid);
+  S.pby = {};
+  for (const p of man.products) S.pby[p.key] = p;
+  for (const v of VIRTUAL) S.pby[v.key] = v;
+  if (!S.pby[S.product]) S.product = 't2m';
+  buildTimeline();
+  if (!S.times.length) { $('#nodata').style.display = 'flex'; wire(); return; }
+  buildProductMenu(); buildLineList(); updateRunInfo();
+  $('#selProduct').value = S.product; $('#rngW').value = Math.round(S.w * 100); setWeightLabel();
+  $('#rngOpacity').value = Math.round(S.opacity * 100); $('#selAccum').value = S.accum; $('#selRatio').value = S.ratio;
+  document.querySelectorAll('#segMode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === S.mode));
+  $('#wBox').style.visibility = S.mode === 'blend' ? 'visible' : 'hidden';
+  wx.raster.style.opacity = S.opacity;
+  S.ti = pickStartTime();
+  if (h.t) { const want = Date.parse(h.t + ':00:00Z'); const k = S.times.findIndex((t) => t === want); if (k >= 0) S.ti = k; }
+  wire();
+  getStack('hrrr', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); refreshReadout(); }).catch(() => getStack('rrfs', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); }).catch(() => {}));
+  await render();
+  setInterval(pollManifest, 5 * 60e3);
+  setInterval(updateRunInfo, 60e3);
+}
+
+let wired = false;
+function wire() {
+  if (wired) return; wired = true;
+  $('#selProduct').addEventListener('change', (e) => setProduct(e.target.value));
+  document.querySelectorAll('#segMode button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+  $('#rngW').addEventListener('input', (e) => { S.w = +e.target.value / 100; setWeightLabel(); render(); saveHash(); });
+  $('#selBase').addEventListener('change', (e) => { setBase(e.target.value); render(); saveHash(); });
+  $('#btnTheme').addEventListener('click', () => setTheme(S.theme === 'dark' ? 'light' : 'dark'));
+  $('#rngOpacity').addEventListener('input', (e) => { S.opacity = +e.target.value / 100; if (wx) wx.raster.style.opacity = S.opacity; saveHash(); });
+  $('#chkSmooth').addEventListener('change', (e) => { S.smooth = e.target.checked; render(); });
+  $('#selMethod').addEventListener('change', (e) => { S.method = e.target.value; render(); });
+  $('#rngThr').addEventListener('input', (e) => { S.thr = +e.target.value / 1000; $('#thrNote').textContent = `Type maps draw only where a model has at least ${S.thr.toFixed(3)} in/h.`; render(); });
+  $('#selAccum').addEventListener('change', (e) => { S.accum = e.target.value; render(); saveHash(); });
+  $('#selRatio').addEventListener('change', (e) => { S.ratio = e.target.value; render(); saveHash(); });
+  $('#chkSelf').addEventListener('change', (e) => { S.self = e.target.checked; render(); });
+  $('#chkStates').addEventListener('change', (e) => { S.states = e.target.checked; toggleBounds('states', e.target.checked); toggleBounds('border', e.target.checked); });
+  $('#chkCounties').addEventListener('change', (e) => { S.counties = e.target.checked; toggleBounds('counties', e.target.checked); });
+  $('#chkLabels').addEventListener('change', (e) => setLabels(e.target.checked));
+  $('#btnPrev').addEventListener('click', () => setTime(S.ti - 1, true));
+  $('#btnNext').addEventListener('click', () => setTime(S.ti + 1, true));
+  $('#btnPlay').addEventListener('click', () => (S.playing ? stopPlay() : startPlay()));
+  $('#rngTime').addEventListener('input', (e) => setTime(+e.target.value, true));
+  $('#pointClose').addEventListener('click', () => { S.point = null; $('#point').style.display = 'none'; });
+  $('#btnOpts').addEventListener('click', () => { const o = $('#panel').classList.toggle('open'); $('#btnOpts').setAttribute('aria-expanded', o); });
+  document.addEventListener('keydown', (e) => {
+    if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== 'range') return;
+    if (e.key === 'ArrowLeft') { setTime(S.ti - 1, true); e.preventDefault(); }
+    else if (e.key === 'ArrowRight') { setTime(S.ti + 1, true); e.preventDefault(); }
+    else if (e.key === ' ' && e.target.tagName !== 'BUTTON') { S.playing ? stopPlay() : startPlay(); e.preventDefault(); }
+  });
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+// exposed for tests and for poking around in the console
+window.WX = { S, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack };
+})();
