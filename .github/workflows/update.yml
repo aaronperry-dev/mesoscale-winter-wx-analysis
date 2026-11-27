@@ -13,14 +13,15 @@ permissions:
   pages: write
   id-token: write
 
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
+# One build at a time. A new trigger (a push, the hourly schedule, or a manual run) cancels a build that is still running, so a stale run can
+# never finish after, or deploy over, a newer one. The deploy job has its own group and is never cancelled part way through.
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    concurrency:
+      group: winterwx-build
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
 
@@ -50,6 +51,9 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages-deploy
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
