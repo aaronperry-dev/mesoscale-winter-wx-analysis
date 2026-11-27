@@ -38,7 +38,7 @@ button.on, .seg button.on { background: var(--accent); color: var(--accent-text)
 .seg button:first-child { border-radius: 3px 0 0 3px; margin-left: 0; }
 .seg button:last-child { border-radius: 0 3px 3px 0; }
 input[type=range] { accent-color: var(--accent); vertical-align: middle; }
-#selProduct { min-width: 240px; max-width: 100%; }
+#selProduct { min-width: 240px; width: 340px; max-width: 100%; }
 #wBox { display: flex; align-items: center; gap: 5px; }
 #wBox input { width: 120px; }
 #wLabel { min-width: 74px; font-size: 11px; color: var(--muted); }
@@ -75,6 +75,12 @@ input[type=range] { accent-color: var(--accent); vertical-align: middle; }
 #legend .bk { display: flex; }
 #legend .bk div { flex: 1; text-align: center; font-size: 10px; min-width: 24px; }
 #legend .bk i { display: block; height: 10px; border: 1px solid var(--border); border-left-width: 0; }
+#legend .bk.dense div { min-width: 0; font-size: 9.5px; white-space: nowrap; overflow: visible; }
+#legend .rl .rr { display: flex; align-items: center; gap: 6px; font-size: 11px; line-height: 1.35; }
+#legend .rl .rr b { width: 54px; white-space: nowrap; font-weight: 600; flex: none; }
+#legend .rl .rbar { display: flex; flex: 1; min-width: 150px; }
+#legend .rl .rbar i { flex: 1; height: 9px; }
+#legend .rl .rtk { display: flex; flex: 1; justify-content: space-between; font-size: 10px; color: var(--muted); min-width: 120px; }
 #legend .cov { color: #b04a00; font-size: 11px; margin-top: 3px; }
 #loading { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 900; background: var(--legend-bg); border: 1px solid var(--border);
   padding: 3px 12px; border-radius: 12px; display: none; box-shadow: 0 1px 4px var(--shadow); }
@@ -117,7 +123,7 @@ input[type=range] { accent-color: var(--accent); vertical-align: middle; }
   #panel { position: absolute; left: 0; right: 0; bottom: 0; width: auto; max-height: 62%; z-index: 1000; border: 0; border-top: 2px solid var(--border);
     transform: translateY(105%); transition: transform .18s ease; box-shadow: 0 -3px 10px var(--shadow); }
   #panel.open { transform: none; }
-  #legend { bottom: 8px; max-width: 70%; }
+  #legend { bottom: 22px; max-width: 70%; }
   #point { width: calc(100% - 16px); bottom: 8px; }
   #timelabel { min-width: 0; font-size: 11px; }
   #timelabel small { display: none; }

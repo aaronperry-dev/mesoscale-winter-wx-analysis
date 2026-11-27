@@ -4,7 +4,7 @@
     python build.py                      # latest complete run of each model -> data/
     python build.py --check              # only print which cycles would be used
     python build.py --hours 0,3,6        # a few forecast hours (testing)
-    python build.py --bounds             # (re)make bounds.json (state and county lines) -- needs internet, run once
+    python build.py --bounds             # (re)make basemap.json (land, water, borders, counties, places) -- needs internet, run once
 
 Data are read with HTTP byte-range requests: each model's .idx file says where every GRIB message starts, so only the ~90 fields per hour we use
 are downloaded, not the 300-600 MB files.  HRRR and RRFS CONUS products share one 3 km Lambert grid, so no regridding is needed; the output is that
@@ -64,6 +64,13 @@ class Lambert:
     def ij(self, lat, lon):
         x, y = self.fwd(lat, lon)
         return (x - self.x0) / self.DX, (y - self.y0) / self.DX
+
+    def lat_grid(self, win):
+        """Latitude (deg) of every cell of the index window (j0, j1, i0, i1)."""
+        j0, j1, i0, i1 = win
+        X, Y = np.meshgrid(self.x0 + np.arange(i0, i1) * self.DX, self.y0 + np.arange(j0, j1) * self.DX)
+        rho = np.hypot(X, self.rho0 - Y)
+        return np.degrees(2 * np.arctan((self.R * self.F / rho) ** (1 / self.n)) - np.pi / 2).astype(np.float32)
 
 
 def windows(margin: int = MARGIN):
@@ -232,7 +239,7 @@ def fetch_raw(model: str, cycle: datetime, fh: int, win):
     return {name: decode(b, win) for (name, _, _), b in zip(jobs, blobs)}
 
 
-def derive_from_raw(model: str, raw: dict):
+def derive_from_raw(model: str, raw: dict, win=None):
     """Assemble derive.derive()'s input from fetch_raw()'s output and run it.  Raises ValueError if a field every diagnostic needs is missing."""
     get = lambda key: raw.get(("s", key))
     missing = [k for k in ESSENTIAL if get(k) is None]
@@ -255,6 +262,8 @@ def derive_from_raw(model: str, raw: dict):
             inp["OM"] = {p: th.omega_from_w(raw[("W", p)], raw[("T", p)] - th.T0, float(p)) for p in dv.LEVELS}
     else:
         inp["OM"] = None
+    if win is not None:
+        inp["lat"] = Lambert().lat_grid(win)
     return dv.derive(inp, dx=Lambert.DX)
 
 
@@ -262,7 +271,7 @@ def process_hour(model: str, cycle: datetime, fh: int, win):
     """Download, decode and derive one forecast hour.  Returns (model, fh, products dict or None, message)."""
     t_start = time.time()
     try:
-        out = derive_from_raw(model, fetch_raw(model, cycle, fh, win))
+        out = derive_from_raw(model, fetch_raw(model, cycle, fh, win), win)
     except Exception as e:                           # noqa: BLE001 - one bad hour must not stop the run
         return model, fh, None, f"{type(e).__name__}: {e}"
     return model, fh, out, f"{time.time() - t_start:.1f}s"
@@ -389,7 +398,6 @@ def write_dataset(out_dir, results, cycles, dom, now):
 
 
 # ------------------------------------------------------------------------------------------------------ vector basemap
-STATE_FIPS_NE = {"09", "10", "23", "24", "25", "33", "34", "36", "42", "44", "50", "51", "54", "39", "11"}
 
 
 def _clip_line(coords, box):
@@ -435,46 +443,6 @@ def _simplify(line, tol=0.002):
     return a[keep].tolist()
 
 
-def build_bounds(path):
-    """State, international and county lines for the viewer, clipped to the domain and simplified.  Sources: Natural Earth and Plotly's county GeoJSON."""
-    box = (DOMAIN["lon0"] - 4, DOMAIN["lon1"] + 4, DOMAIN["lat0"] - 3, DOMAIN["lat1"] + 3)
-    s = session()
-    ne = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/"
-
-    def lines_from(url, name_filter=None):
-        gj = s.get(url, timeout=120).json()
-        out = []
-        for f in gj["features"]:
-            g = f["geometry"]
-            if g is None:
-                continue
-            parts = [g["coordinates"]] if g["type"] == "LineString" else g["coordinates"]
-            for part in parts:
-                for run in _clip_line(part, box):
-                    out.append(_simplify(run, 0.0015))
-        return out
-
-    states = lines_from(ne + "ne_10m_admin_1_states_provinces_lines.geojson")
-    border = lines_from(ne + "ne_10m_admin_0_boundary_lines_land.geojson")
-    counties = []
-    gj = s.get("https://raw.githubusercontent.com/plotly/datasets/master/geojson-counties-fips.json", timeout=120).json()
-    for f in gj["features"]:
-        if str(f.get("id", ""))[:2] not in STATE_FIPS_NE:
-            continue
-        g = f["geometry"]
-        polys = [g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"]
-        for poly in polys:
-            for ring in poly:
-                xs = [c[0] for c in ring]
-                ys = [c[1] for c in ring]
-                if max(xs) < box[0] or min(xs) > box[1] or max(ys) < box[2] or min(ys) > box[3]:
-                    continue
-                counties.append(_simplify([[round(x, 3), round(y, 3)] for x, y in ring], 0.003))
-    with open(path, "w") as f:
-        json.dump(dict(states=states, border=border, counties=counties), f, separators=(",", ":"))
-    print(f"wrote {path}: {len(states)} state lines, {len(border)} border lines, {len(counties)} county rings, {os.path.getsize(path) / 1e3:.0f} kB")
-
-
 # ------------------------------------------------------------------------------------------------------ main
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -487,11 +455,12 @@ def main(argv=None):
     ap.add_argument("--cycle", action="append", default=[], metavar="MODEL=YYYYMMDDHH", help="force a cycle")
     ap.add_argument("--now", help="pretend it is this UTC time (YYYYMMDDHHMM)")
     ap.add_argument("--check", action="store_true")
-    ap.add_argument("--bounds", action="store_true", help="write bounds.json and exit")
+    ap.add_argument("--bounds", action="store_true", help="write basemap.json (Natural Earth vector basemap) and exit; needs internet")
     args = ap.parse_args(argv)
 
     if args.bounds:
-        build_bounds("bounds.json")
+        import basemap
+        basemap.main("basemap.json")
         return 0
     now = datetime.strptime(args.now, "%Y%m%d%H%M").replace(tzinfo=timezone.utc) if args.now else datetime.now(timezone.utc)
     forced = {}

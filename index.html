@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Winter weather blender</title>
 <meta name="description" content="Real-time HRRR and RRFS winter weather guidance blended on one map: precipitation type, snowfall, wet-bulb, melting layer, snow growth zone and banding diagnostics.">
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="leaflet.css?v=__BUILD__">
 <link rel="stylesheet" href="style.css?v=__BUILD__">
 </head>
@@ -61,8 +62,8 @@
         <div class="row"><label for="selAccum">Time window</label>
           <select id="selAccum"><option value="1">1 hour</option><option value="3">3 hours</option><option value="6" selected>6 hours</option><option value="12">12 hours</option><option value="24">24 hours</option><option value="run">Whole run</option></select></div>
         <div class="row"><label for="selRatio">Snow-to-liquid ratio</label>
-          <select id="selRatio"><option value="10">10:1</option><option value="12">12:1</option><option value="13">13:1</option><option value="kuchera" selected>Kuchera (variable)</option><option value="model">Model snowfall</option></select></div>
-        <div class="note">The window ends at the valid time shown. Snowfall is the liquid that fell as snow times the ratio. Kuchera uses the warmest temperature between the surface and 500 hPa. Totals cover only the hours each model provides.</div>
+          <select id="selRatio"><option value="12">12:1</option><option value="13">13:1</option><option value="kuchera" selected>Kuchera (variable)</option><option value="cobb">Cobb (variable)</option><option value="kakq">KAKQ 850-700 hPa thickness</option><option value="model">Model ASNOW (lowest-level T)</option></select></div>
+        <div class="note">The window ends at the valid time shown. Snowfall is the liquid that fell as snow times the ratio. Kuchera uses the warmest temperature between the surface and 500 hPa; Cobb weights saturated, rising layers; KAKQ uses the 850-700 hPa thickness. Totals cover only the hours each model provides.</div>
       </div></details>
 
       <details open><summary>Lines over the map</summary><div class="body">
@@ -75,6 +76,9 @@
         <div class="chk"><input type="checkbox" id="chkStates" checked><label for="chkStates">State and national borders</label></div>
         <div class="chk"><input type="checkbox" id="chkCounties"><label for="chkCounties">County lines</label></div>
         <div class="chk"><input type="checkbox" id="chkLabels" checked><label for="chkLabels">Place labels</label></div>
+        <div class="chk"><input type="checkbox" id="chkRelief"><label for="chkRelief">Shaded relief (model terrain, vector bases)</label></div>
+        <div class="chk"><input type="checkbox" id="chkGrat"><label for="chkGrat">Latitude and longitude grid</label></div>
+        <div class="chk"><input type="checkbox" id="chkScale" checked><label for="chkScale">Scale bar</label></div>
       </div></details>
 
       <details><summary>Notes and sources</summary><div class="body" id="notes">
@@ -105,6 +109,7 @@
 </div>
 <script>window.BUILD = "__BUILD__";</script>
 <script src="leaflet.js?v=__BUILD__"></script>
+<script src="basemap.js?v=__BUILD__"></script>
 <script src="app.js?v=__BUILD__"></script>
 </body>
 </html>

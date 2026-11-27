@@ -27,11 +27,13 @@ If the first deploy fails with a Pages permission error, the Pages source settin
 | File | Purpose |
 | --- | --- |
 | `build.py` | Finds the newest complete HRRR and RRFS cycles, fetches only the needed GRIB messages by byte range, runs the diagnostics, writes `data/` |
-| `thermo.py` | Wet-bulb, profile assembly, revised Bourgouin, warm nose, DGZ, Kuchera, frontogenesis, lapse rates |
+| `thermo.py` | Wet-bulb, profile assembly, revised Bourgouin, warm nose, DGZ, Kuchera, Cobb and KAKQ ratios, melting level, moist PV, cloud-top temperature, wind chill, frontogenesis, lapse rates |
 | `derive.py` | Turns decoded model fields into the map products |
 | `products.py` | Product catalog: units, encodings, color ramps, contour levels, one-line explanations |
 | `index.html`, `style.css`, `app.js` | The viewer |
-| `bounds.json` | State, national and county lines (Natural Earth and Plotly county data), regenerate with `python build.py --bounds` |
+| `basemap.js` | Draws the base map (land, water, rivers, borders, labels, relief) on canvas from `basemap.json`; no tiles |
+| `basemap.py` | Builds `basemap.json` from Natural Earth (run through `python build.py --bounds`, needs internet) |
+| `basemap.json` | Land, lakes, rivers, coast, international, state and county lines, places and water names (Natural Earth 1:10m, public domain; county lines are Census Bureau data), about 860 kB |
 | `leaflet.js`, `leaflet.css` | Leaflet 1.9.4, vendored |
 | `test_blender.py` | Offline tests (`python -m pytest -q`) |
 | `.github/workflows/update.yml` | Hourly build and Pages deploy |
@@ -44,7 +46,7 @@ HRRR and RRFS CONUS use the same 3 km Lambert grid, so blending is cell for cell
 - Model frames are matched by **valid time**. The newest complete cycle is used for each model, and the two may differ (RRFS is often an hour or more behind). Where only one model has a frame, the page shows that model and says so in the legend.
 - The blend is a weighted mean (slider), or the higher or lower of the two. "RRFS minus HRRR" shows where they disagree, which is often more useful than the blend itself.
 - Precipitation type maps blend **votes**, not temperatures: each model's type is turned into 0 to 1 per category, weighted, then drawn as the winner, or a mixed color when the runner-up is close. They draw only where a model has at least the chosen precipitation rate.
-- Snowfall is built per hour from the liquid that fell as snow times a ratio (10, 12, 13, Kuchera, or the model's own snowfall) and summed over the chosen window.
+- Snowfall is built per hour from the liquid that fell as snow times a ratio (12:1, 13:1, Kuchera, Cobb, KAKQ, or the model's own ASNOW) and summed over the chosen window. There is deliberately no 10:1 option. Each method also has its own menu entry under *Snowfall by method*, along with the high end, low end and spread of the six.
 
 ## Diagnostics and what they mean
 
@@ -53,10 +55,53 @@ HRRR and RRFS CONUS use the same 3 km Lambert grid, so blending is cell for cell
 - **Wet-bulb zero height**, **freezing level**, **warm nose** (temperature and depth of the elevated layer above 0 C over a sub-freezing layer).
 - **Dendritic growth zone** (-12 to -18 C): depth, depth that is saturated, mean RH, mean omega and OPRH (omega times precipitable water times RH).
 - **Kuchera ratio**, 12 + 2(271.16 K minus Tmax) when Tmax is above 271.16 K, otherwise 12 + (271.16 K minus Tmax), Tmax the warmest temperature from the surface to 500 hPa.
+- **Cobb-style ratio**: each 25 hPa layer gets a ratio from its mean temperature, layers saturated with respect to ice (RHi of 90 percent or more) count, and they are weighted by upward motion times depth, so the answer is the ratio of the layers making the snow. Without lift it falls back to the depth-weighted mean of saturated layers, then to the surface temperature. Clamped to 3 to 30. This is an approximation of the operational Cobb and Waldstreicher method, not a port of it.
+- **KAKQ ratio**: a linear fit to the 850-700 hPa thickness (NWS Wakefield local study), clamped to 3 to 40. Where 850 hPa is below ground the Kuchera ratio stands in.
+- **Model ASNOW** is the model's own variable-density snowfall. Its ratio comes from the lowest model level temperature only (the "LLT" method that began in the HRRR). The *Model-implied ratio* product divides ASNOW by the liquid the model reports as snow, so you can see what ratio it effectively used.
+- **Window ratio maps** (Kuchera, Cobb, KAKQ, model) are snow-weighted: total snowfall divided by total snow liquid equivalent in the window, blank under 0.01 in.
+- **Melting level ("bright band")**: height of the highest 0 C crossing in the profile, in feet MSL, drawn where there is precipitation. In stratiform precipitation the radar bright band sits at or just below it. This is a model quantity, not dual-pol radar data.
+- **Banding**: moist potential vorticity of the 850-700 and 700-500 hPa layers (PVU; at or below zero means the layer is unstable to slantwise motion) and a four-ingredient checklist (frontogenesis, saturated DGZ depth, DGZ omega, 700-500 hPa MPV). The checklist thresholds are rules of thumb and are not calibrated; treat a 3 or 4 as "a heavy band is plausible", not as a probability. With levels 150 to 200 hPa apart, the MPV layers smooth out thin unstable sheets.
+- **Saturated-layer top temperature** and **freezing drizzle potential**: temperature at the highest level (up to 500 hPa) with RH of 90 percent or more, and a rule that flags a cold saturated surface, no warm layer aloft and a cloud top warmer than -6 C (2) or -10 C (1). It is a flag for supercooled drizzle, not an accumulation forecast.
+- **Wind chill** from the NWS formula, defined at 50 F and below with wind of 3 mph or more.
+- **Reflectivity by precipitation type** colors simulated composite reflectivity by the blended Revised Bourgouin type: usual radar colors for rain, blues for snow, pinks for sleet, purples for freezing rain.
 - **850-700 hPa frontogenesis** (Petterssen, smoothed, K per 100 km per 3 h), 700 hPa omega and RH, 850 hPa wind.
 - **Lapse rates** (surface-700, 850-700, 700-500 hPa), **850-500 hPa theta-e difference**, and the 1000-500, 1000-850 and 850-700 hPa **thickness** lines.
 - **Surface**: 2 m temperature, dew point, wet-bulb, MSLP, 10 m wind and gust, visibility, composite reflectivity, snow depth, terrain.
 - **Blizzard criteria** shows one instant of visibility at or below a quarter mile with gusts at or above 35 mph. A real warning needs three hours of it.
+
+## Base map
+
+The old CARTO tile layer now requires an API key, so the base map is drawn by `basemap.js` from `basemap.json` and nothing can expire. Cartographic choices:
+
+- Layer order: ocean, land, shaded relief (optional), lakes, rivers, coast, then above the weather layer the graticule (optional), counties, states and provinces, the international border and labels. Boundaries and labels sit above the data so they stay readable.
+- Line hierarchy by weight, value and casing: the international border is darkest and heaviest with a pale casing, states and provinces are mid-grey, counties are thin and faint and only draw from zoom 6.
+- Places are tiered by population and appear as the zoom allows. Labels have halos and are placed greedily in priority order (country, state or province, water, capitals, then cities by size); a label that would overlap a more important one is dropped. Marker dots draw only when their name fits.
+- Water names are blue italics and state names spaced capitals, so type style alone says what a label is.
+- Shaded relief comes from the model's own 3 km terrain grid, lit from the northwest, so it shows ranges, not valleys. The Esri topographic and imagery tile sets remain as optional choices (no key needed; their terms apply).
+- The map is Web Mercator and always north-up, so there is no north arrow. The scale bar is in miles.
+
+## Color ramps
+
+Where a standard exists the ramp follows it; the rest follow ramps from your earlier projects. Check the QPF table against the current WPC graphics, because I rebuilt it from memory of the WPC color table.
+
+- QPF: WPC-style steps at 0.01, 0.10, 0.25, 0.50, 0.75, 1.00, 1.25, 1.50, 1.75, 2.00, 2.50, 3.00, 4.00, 5.00, 7.00 and 10.00 in (greens, blues, purples, reds, orange, yellow).
+- Snowfall: cool blue-to-purple steps at 0.1, 0.5, 1, 2, 3, 4, 6, 8, 10, 12, 18, 24 and 36 in, with contours at 1, 4, 8 and 12 in (the thresholds used in the WPC-HMT Winter Weather Experiment forecasting activity).
+- Frozen precipitation (liquid equivalent), sleet and freezing rain: cooler blue, pink and purple ramps, with freezing rain contours at 0.01, 0.10 and 0.25 in.
+- Snow-to-liquid ratio: yellow-green-blue, 5 to 25. Melting level: blue (low) to red (high). Moist PV: purple for unstable, blue for stable.
+- Reflectivity: the usual radar scale for rain; snow, sleet and freezing rain have their own 14-step ramps of 5 dBZ each.
+
+## From the 2025 WPC-HMT Winter Weather Experiment report
+
+Points from the report that shaped the products (it describes cases from winter 2024-25, not this tool):
+
+- The model's own ASNOW uses the lowest-model-level temperature (LLT) for its ratio, and in the cases studied it tended to overforecast in surface inversions and near-freezing events. It is labeled that way here, and the other ratio methods sit beside it.
+- Ratios amplify QPF errors, and none of the methods account for melting and settling of wet snow on warm ground, which inflated early-season totals. The product notes say so.
+- A high-end snowfall scenario was judged useful for impact messaging, so there are high-end, low-end and spread maps across the six methods. Forecasters also warned that a worst case can overstate the area of heavy snow.
+- Forecasters outlined 1, 4 and 12 in (and 8 in in one case) for snow and 0.01, 0.10 and 0.25 in for freezing rain, so those are the contour levels.
+- Freezing drizzle and non-classical freezing rain (saturated and sub-freezing without a warm nose, cloud top warmer than about -6 C) were a recurring miss, which is why the cloud-top temperature and freezing drizzle flag exist.
+- Hourly precipitation type can miss rapid flips between snow and freezing rain; the type maps here are also hourly.
+
+Not built, and worth considering next: a model sounding at the clicked point (the report's interactive sounding viewer was central to the experiment; this needs profiles stored per point), a flat-ice freezing rain accumulation (the NWS FRAM method needs wet-bulb, wind and precipitation rate with an energy balance I did not want to reconstruct from memory), a machine-learning SLR, observed METAR or mPING precipitation type, NOHRSC snowfall and FRANA ice analyses for verification, and probabilistic WSSI.
 
 ## Limits and things to know
 
@@ -66,17 +111,21 @@ HRRR and RRFS CONUS use the same 3 km Lambert grid, so blending is cell for cell
 - The model hours available: hourly to 18 for every cycle, to 36 for the 00, 06, 12 and 18Z cycles. Totals use only the hours each model provides, and the legend says when a window starts before the first frame.
 - Frontogenesis uses grid-relative winds and a 2-cell Gaussian smoothing, so the values are smoother than a CAVE or AWIPS display.
 - County lines only; NWS county warning area boundaries are not included.
-- The basemaps come from CARTO and Esri tile servers and need internet access from the viewer's browser. Their terms apply.
+- The vector base map is bundled; only the optional Esri topographic and imagery choices fetch tiles.
+- The KAKQ coefficients (-0.1621 and 257.98) and the Cobb ratio table are copied from your earlier projects; I could not re-confirm them against a primary source in this session, so check them before relying on those two methods.
+- The banding checklist, freezing drizzle flag and melting level are diagnostics I defined from rules of thumb and the profile; none has been verified against observations.
+- Only light snow was available in the test data, so heavy-snow and ice maps were tested for plumbing, not for realism.
 - Guidance only. Check observations, and your local NWS office, before making decisions.
 
 ## Data size and build time
 
-A full build (HRRR through f36 plus RRFS through f18 in my test) wrote 94 files, 49 MB, and took about 3 minutes on a 2-core machine. The browser loads only the products you open, roughly 0.5 to 2.5 MB each. Files are quantized to 8 or 16 bits, delta-coded and deflated, and the browser inflates them with `DecompressionStream`. Pages allows 1 GB per site and every build replaces the last one, so nothing accumulates.
+A full build (HRRR through f18 plus RRFS through f36 in my test) wrote 112 files, 66 MB, and took about 4 minutes on a 2-core machine. The browser loads only the products you open, roughly 0.5 to 2.5 MB each. Files are quantized to 8 or 16 bits, delta-coded and deflated, and the browser inflates them with `DecompressionStream`. Pages allows 1 GB per site and every build replaces the last one, so nothing accumulates.
 
 ## Sources
 
 - HRRR and RRFS on the NOAA Open Data Dissemination program (AWS buckets `noaa-hrrr-bdp-pds` and `noaa-rrfs-ops-pds`)
 - Birk, K., E. Lenning, K. Donofrio and M. Friedlein, 2021: A revised Bourgouin precipitation type algorithm. Weather and Forecasting
 - Stull, R., 2011: Wet-bulb temperature from relative humidity and air temperature. J. Appl. Meteor. Climatol.
-- Natural Earth (public domain) and Plotly county data
+- Natural Earth (public domain; US county lines from the Census Bureau)
+- Bartolini, W. M., J. Correia Jr., T. Burg and S. Trojniak, 2025: 15th Annual WPC-HMT Winter Weather Experiment Final Report
 - Leaflet 1.9.4, BSD 2-clause (see `LEAFLET-LICENSE`)

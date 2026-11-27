@@ -5,6 +5,7 @@ Input arrays are 2-D (ny, nx) float32 on the model grid, with these keys (units 
   surface:  t2 K, d2 K (or rh2 %), ps Pa, zs m, u10 v10 gust m/s, mslp Pa, vis m, refc dBZ, pwat mm, snod m, fz m (0 degC isotherm),
             crain csnow cicep cfrzr (0/1 flags), apcp1 mm (last hour), asnow m (accumulated since the start of the run)
   levels:   T[p] K, RH[p] %, OM[p] microbar/s  for p in LEVELS;  Z[p] m for p in Z_LEVELS;  U[p], V[p] m/s (grid-relative) for p in UV_LEVELS
+  lat:      latitude (deg) of every cell, needed for moist PV (optional: without it the MPV products are NaN)
 
 Anything missing is treated as unavailable (NaN) rather than an error, except the temperature/humidity profile, which every diagnostic needs.
 """
@@ -16,7 +17,7 @@ import thermo as th
 
 LEVELS = list(range(1000, 499, -25))        # hPa, 1000 ... 500
 Z_LEVELS = (1000, 850, 700, 500)
-UV_LEVELS = (850, 700)
+UV_LEVELS = (850, 700, 500)
 M_TO_FT = 3.28084
 M_TO_IN = 39.3701
 MM_TO_IN = 1.0 / 25.4
@@ -104,16 +105,23 @@ def derive(inp: dict, dx: float = 3000.0) -> dict:
     out["om700"] = np.where(above(700), OM[li[700]], np.nan).astype(np.float32)
     out["rh700"] = np.where(above(700), RH[li[700]], np.nan).astype(np.float32)
     U, V = inp.get("U") or {}, inp.get("V") or {}
-    if all(p in U and p in V for p in UV_LEVELS):
-        u = [np.asarray(U[p], np.float32) for p in UV_LEVELS]
-        v = [np.asarray(V[p], np.float32) for p in UV_LEVELS]
-        th_l = [th.theta(T[li[p]], float(p)) for p in UV_LEVELS]
-        fg = th.frontogenesis(0.5 * (th_l[0] + th_l[1]), 0.5 * (u[0] + u[1]), 0.5 * (v[0] + v[1]), dx)
+    out["fgen"] = _nan(t2)
+    out["ws850"] = _nan(t2)
+    out["mpv87"] = _nan(t2)
+    out["mpv75"] = _nan(t2)
+    if all(p in U and p in V for p in (850, 700)):
+        u = {p: np.asarray(U[p], np.float32) for p in UV_LEVELS if p in U and p in V}
+        v = {p: np.asarray(V[p], np.float32) for p in UV_LEVELS if p in U and p in V}
+        th_l = {p: th.theta(T[li[p]], float(p)) for p in (850, 700)}
+        fg = th.frontogenesis(0.5 * (th_l[850] + th_l[700]), 0.5 * (u[850] + u[700]), 0.5 * (v[850] + v[700]), dx)
         out["fgen"] = np.where(above(850), fg, np.nan).astype(np.float32)
-        out["ws850"] = np.where(above(850), np.hypot(u[0], v[0]) * MS_TO_MPH, np.nan).astype(np.float32)
-    else:
-        out["fgen"] = _nan(t2)
-        out["ws850"] = _nan(t2)
+        out["ws850"] = np.where(above(850), np.hypot(u[850], v[850]) * MS_TO_MPH, np.nan).astype(np.float32)
+        if inp.get("lat") is not None:
+            lat = np.asarray(inp["lat"], np.float32)
+            the = {p: th.theta_e(T[li[p]], RH[li[p]], float(p)) for p in (850, 700, 500)}
+            out["mpv87"] = np.where(above(850), th.moist_pv(the[850], the[700], u[850], u[700], v[850], v[700], 850.0, 700.0, lat, dx), np.nan)
+            if 500 in u:
+                out["mpv75"] = np.where(above(700), th.moist_pv(the[700], the[500], u[700], u[500], v[700], v[500], 700.0, 500.0, lat, dx), np.nan)
 
     # wind, visibility, radar, snow depth
     u10, v10 = _get(inp, "u10", t2), _get(inp, "v10", t2)
@@ -133,5 +141,19 @@ def derive(inp: dict, dx: float = 3000.0) -> dict:
     out["sleet_le"] = np.where(flags[2], qpf / nb, 0.0).astype(np.float32)
     out["zr_le"] = np.where(flags[3], qpf / nb, 0.0).astype(np.float32)
     out["slr"] = th.kuchera_slr(prof["t"])
+    out["slr_cobb"] = th.cobb_slr(prof["t"], prof["rh"], prof["om"], prof["dz"])
+    out["slr_kakq"] = th.kakq_slr(out["thk850700"])
+    out["bb_ht"] = th.melting_level(prof["t"], prof["z"]) * M_TO_FT
+    out["wchill"] = th.wind_chill_f(out["t2m"], out["wind10"])
+    ctt = th.cloud_top_temp(prof["t"], prof["rh"], prof["dz"])
+    out["ctt"] = f(ctt)
+    # freezing drizzle / non-classical freezing rain rule of thumb (WPC-HMT Winter Weather Experiment 2025 discusses the cloud-top ice-nucleation threshold):
+    # cold, saturated surface, no warm layer aloft, and a cloud top too warm for ice.  2 = warmer than -6 C (ice unlikely), 1 = -6 to -10 C (marginal)
+    with np.errstate(invalid="ignore"):
+        base = (prof["t"][0] <= 0.0) & np.isnan(out["bb_ht"]) & (prof["rh"][0] >= 90.0) & ~np.isnan(ctt)
+        out["fzdz"] = np.where(base & (ctt > -6.0), 2, np.where(base & (ctt > -10.0), 1, 0)).astype(np.float32)
+    # rule-of-thumb banding checklist: how many of four ingredients are present (each is a rough threshold, not a calibrated probability)
+    with np.errstate(invalid="ignore"):
+        out["band_n"] = ((out["fgen"] >= 5.0).astype(np.float32) + (out["dgz_sat"] >= 3000.0) + (out["dgz_om"] <= -10.0) + (out["mpv75"] <= 0.25))
     out["asnow_cum"] = np.nan_to_num(_get(inp, "asnow", t2)) * M_TO_IN
     return {k: np.asarray(v, np.float32) for k, v in out.items()}

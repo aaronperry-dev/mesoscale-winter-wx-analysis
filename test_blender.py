@@ -181,3 +181,81 @@ def test_plan_hours_and_cycle_lengths():
     assert max(build.plan_hours(0)) == build.LONG_FHR
     assert max(build.plan_hours(7)) == build.SHORT_FHR
     assert build.plan_hours(7)[0] == 0
+
+
+# ------------------------------------------------------------------------------------------------ new in the products update
+def test_cobb_ratio_peaks_in_the_dgz_and_follows_lift():
+    """Saturated rising air near -15 C gives a fluffy ratio; the same column with no lift falls back to a depth-weighted mean; warm air stays low."""
+    def prof(tfun, om):
+        p = np.arange(1000, 499, -25, dtype=np.float32)
+        t = np.array([tfun(pp) for pp in p], np.float32).reshape(-1, 1, 1)
+        r = np.full_like(t, 98.0)
+        o = np.full_like(t, om)
+        return th.build_profile(p, t, r, o, np.full((1, 1), 1000.0, np.float32), np.zeros((1, 1), np.float32), t[0], r[0])
+    dgz = lambda pp: -15.0 + (1000.0 - pp) * 0.0       # isothermal -15 C
+    pr = prof(dgz, -20.0)
+    r = th.cobb_slr(pr["t"], pr["rh"], pr["om"], pr["dz"])
+    assert 24 <= float(r[0, 0]) <= 27
+    pr0 = prof(dgz, 0.0)
+    assert 24 <= float(th.cobb_slr(pr0["t"], pr0["rh"], pr0["om"], pr0["dz"])[0, 0]) <= 27
+    near0 = prof(lambda pp: -1.0, -20.0)
+    assert float(th.cobb_slr(near0["t"], near0["rh"], near0["om"], near0["dz"])[0, 0]) < 8
+
+
+def test_kakq_ratio_is_linear_then_clamped():
+    assert float(th.kakq_slr(np.float32(1540))) == pytest.approx(th.KAKQ_A * 1540 + th.KAKQ_B, abs=1e-3)
+    assert float(th.kakq_slr(np.float32(1700))) == 3.0
+    assert float(th.kakq_slr(np.float32(1000))) == 40.0
+
+
+def test_melting_level_is_the_highest_downward_crossing():
+    p = np.arange(1000, 499, -25, dtype=np.float32)
+    t = np.array([warm_nose_profile(pp) for pp in p], np.float32).reshape(-1, 1, 1)
+    z = (np.arange(len(p)) * 200.0).astype(np.float32).reshape(-1, 1, 1)         # fake heights, 200 m per level
+    h = th.melting_level(t, z)
+    idx = [i for i in range(1, len(p)) if t[i - 1, 0, 0] > 0 >= t[i, 0, 0]]
+    assert len(idx) == 1
+    assert z[idx[0] - 1, 0, 0] <= h[0, 0] <= z[idx[0], 0, 0]
+    assert np.isnan(th.melting_level(np.full_like(t, -5.0), z)[0, 0])            # snow all the way: no melting level
+
+
+def test_moist_pv_sign_for_a_stable_and_an_unstable_layer():
+    ny = nx = 40
+    lat = np.full((ny, nx), 42.0, np.float32)
+    zero = np.zeros((ny, nx), np.float32)
+    stable = th.moist_pv(np.full((ny, nx), 320.0, np.float32), np.full((ny, nx), 326.0, np.float32), zero, zero, zero, zero, 850.0, 700.0, lat)
+    unstable = th.moist_pv(np.full((ny, nx), 326.0, np.float32), np.full((ny, nx), 320.0, np.float32), zero, zero, zero, zero, 850.0, 700.0, lat)
+    assert stable[20, 20] > 0 > unstable[20, 20]
+    # 6 K per 150 hPa at 42N is of the order of one PVU
+    assert 0.3 < stable[20, 20] < 3.0
+
+
+def test_wind_chill_matches_the_nws_table_and_is_undefined_in_light_wind():
+    assert float(th.wind_chill_f(np.float32(0), np.float32(15))) == pytest.approx(-19.4, abs=0.2)     # NWS chart: 0 F at 15 mph is -19
+    assert float(th.wind_chill_f(np.float32(20), np.float32(2))) == 20.0
+    assert float(th.wind_chill_f(np.float32(60), np.float32(20))) == 60.0
+
+
+def test_new_products_are_in_the_catalog_and_the_ratio_menu_has_no_10_to_1():
+    keys = {p.key for p in products.PRODUCTS}
+    assert {"slr_cobb", "slr_kakq", "bb_ht", "mpv75", "mpv87", "band_n", "wchill"} <= keys
+    js = open("app.js").read()
+    assert "ratio: 10" not in js and 'value="10"' not in open("index.html").read()
+
+
+def test_lat_grid_is_close_to_the_known_corner():
+    lam = build.Lambert()
+    g = lam.lat_grid((0, 3, 0, 3))
+    assert g[0, 0] == pytest.approx(lam.FIRST[0], abs=1e-3)
+    assert np.all(np.diff(g, axis=0) > 0)
+
+
+def test_cloud_top_temperature_finds_the_highest_saturated_level():
+    p = np.arange(1000, 499, -25, dtype=np.float32)
+    t = np.array([-3.0 - (1000 - pp) * 0.06 for pp in p], np.float32).reshape(-1, 1, 1)
+    rh = np.where(p[:, None, None] >= 800, 95.0, 30.0).astype(np.float32)           # saturated up to 800 hPa only
+    pr = th.build_profile(p, t, rh, np.zeros_like(t), np.full((1, 1), 1000.0, np.float32), np.zeros((1, 1), np.float32), t[0], rh[0])
+    top = th.cloud_top_temp(pr["t"], pr["rh"], pr["dz"])
+    assert float(top[0, 0]) == pytest.approx(-3.0 - 200 * 0.06, abs=1e-3)
+    dry = th.cloud_top_temp(pr["t"], np.full_like(pr["rh"], 20.0), pr["dz"])
+    assert np.isnan(dry[0, 0])

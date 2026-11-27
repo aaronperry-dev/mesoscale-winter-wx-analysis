@@ -298,3 +298,104 @@ def lapse_rate(t_lo, t_hi, z_lo, z_hi):
     """Environmental lapse rate (degC/km) between two levels; positive = temperature falls with height."""
     dzk = (z_hi - z_lo) / 1000.0
     return np.where(dzk > 0.05, (t_lo - t_hi) / np.where(dzk > 0.05, dzk, 1.0), np.nan).astype(np.float32)
+
+
+# ----------------------------------------------------------------------------------------------- snow-to-liquid ratio, melting level, moist PV
+# Layer snow ratio by temperature (degC): the Cobb and Waldstreicher 2011 table as documented in the NWS MDL SLR write-up (copied from an earlier
+# project of yours; re-check the numbers against the paper before relying on them).
+COBB_T_C = np.array([-300, -30, -28, -26, -24, -22, -20, -18, -16, -14, -12, -10, -8, -6, -4, -2, 0, 1, 300], np.float32)
+COBB_LSR = np.array([7.2, 7.2, 6.8, 7, 8.8, 12, 18, 23, 26, 22.5, 17.5, 12, 9.5, 9, 8.5, 7, 3, 0, 0], np.float32)
+# NWS Wakefield (KAKQ) local study: a linear fit of snow-to-water ratio to the 850-700 hPa thickness (m).  These coefficients are the ones used in an
+# earlier project of yours; I could not re-confirm them from a primary source this session, so treat them as provisional.
+KAKQ_A, KAKQ_B = -0.1621, 257.98
+
+
+def cobb_slr(t, rh, om, dz, lo=3.0, hi=30.0, rhi_min=90.0):
+    """Cobb and Waldstreicher style snow-to-liquid ratio from a padded profile (L, ny, nx), surface at index 0.
+
+    Each layer gets a ratio from its mean temperature (COBB_LSR).  Layers that are saturated with respect to ice (RHi >= 90 %) count, weighted by
+    upward motion times depth, so the answer is the ratio of the layers that are actually making snow.  Where nothing is rising the saturated layers are
+    averaged by depth, and where nothing is saturated the surface temperature sets the ratio.  Approximation: 25 hPa levels and the model's omega, not
+    the operational algorithm's own sounding processing.  Clamped to [lo, hi].
+    """
+    shape = t.shape[1:]
+    num = np.zeros(shape, np.float32)
+    den = np.zeros(shape, np.float32)
+    num_s = np.zeros(shape, np.float32)
+    den_s = np.zeros(shape, np.float32)
+    for i in range(1, t.shape[0]):
+        d = dz[i]
+        tm = 0.5 * (t[i - 1] + t[i])
+        rm = 0.5 * (rh[i - 1] + rh[i])
+        rhi = np.where(tm < 0, rm * es_water(tm) / es_ice(np.minimum(tm, 0.0)), rm)
+        sat = (rhi >= rhi_min) & (d > 1.0)
+        lsr = np.interp(tm, COBB_T_C, COBB_LSR)
+        w = np.maximum(-0.5 * (om[i - 1] + om[i]), 0.0) * d * sat
+        num += w * lsr
+        den += w
+        num_s += np.where(sat, d, 0.0) * lsr
+        den_s += np.where(sat, d, 0.0)
+    surf = np.interp(t[0], COBB_T_C, COBB_LSR)
+    slr = np.where(den > 0, num / np.where(den > 0, den, 1.0), np.where(den_s > 0, num_s / np.where(den_s > 0, den_s, 1.0), surf))
+    return np.clip(slr, lo, hi).astype(np.float32)
+
+
+def kakq_slr(thk_850_700, lo=3.0, hi=40.0):
+    """Snow-to-liquid ratio from the 850-700 hPa thickness (m), the linear relation of the NWS Wakefield local study; NaN where 850 hPa is underground."""
+    return np.clip(KAKQ_A * thk_850_700 + KAKQ_B, lo, hi).astype(np.float32)
+
+
+def melting_level(t, z):
+    """Height (m MSL) of the highest level where the temperature falls through 0 degC with height: the radar bright band sits at or a little below it.
+
+    NaN where there is no warm layer under cold air (snow all the way down, or above freezing through 500 hPa).
+    """
+    h = np.full(t.shape[1:], np.nan, np.float32)
+    for i in range(1, t.shape[0]):
+        a, b = t[i - 1], t[i]
+        cross = (a > 0) & (b <= 0)
+        zc = z[i - 1] + (z[i] - z[i - 1]) * a / np.where(cross, a - b, 1.0)
+        h = np.where(cross, zc, h)
+    return h
+
+
+def moist_pv(the_lo, the_hi, u_lo, u_hi, v_lo, v_hi, p_lo, p_hi, lat, dx=3000.0, sigma=2.0):
+    """Moist potential vorticity (PVU) of the layer between two pressure levels (p_lo > p_hi, hPa), from the layer-mean wind and equivalent potential temperature.
+
+    MPV = -g [ (f + zeta) dthe/dp - dv/dp dthe/dx + du/dp dthe/dy ],  1 PVU = 1e-6 K m2 kg-1 s-1.  Negative values mean the layer is unstable to
+    slantwise motion (conditional symmetric instability), which is what makes bands narrower and stronger.  Winds are grid-relative like the derivatives.
+    Layer estimate only: with levels 150-200 hPa apart it smooths out thin unstable sheets.
+    """
+    g = lambda x: ndimage.gaussian_filter(np.asarray(x, np.float64), sigma, mode="nearest")
+    the = g(0.5 * (the_lo + the_hi))
+    um, vm = g(0.5 * (u_lo + u_hi)), g(0.5 * (v_lo + v_hi))
+    dp = (p_hi - p_lo) * 100.0                                   # Pa, negative
+    dthe_dp = g(the_hi - the_lo) / dp
+    du_dp, dv_dp = g(u_hi - u_lo) / dp, g(v_hi - v_lo) / dp
+    dthe_dy, dthe_dx = np.gradient(the, dx)
+    dum_dy, _ = np.gradient(um, dx)
+    _, dvm_dx = np.gradient(vm, dx)
+    zeta = dvm_dx - dum_dy
+    f = 2.0 * 7.292e-5 * np.sin(np.radians(lat.astype(np.float64)))
+    mpv = -G * ((f + zeta) * dthe_dp - dv_dp * dthe_dx + du_dp * dthe_dy)
+    return (mpv * 1e6).astype(np.float32)
+
+
+def wind_chill_f(t_f, wind_mph):
+    """NWS wind chill (degF) for air at or below 50 degF and wind of 3 mph or more; otherwise the air temperature."""
+    v = np.maximum(wind_mph, 0.0) ** 0.16
+    wc = 35.74 + 0.6215 * t_f - 35.75 * v + 0.4275 * t_f * v
+    return np.where((t_f <= 50.0) & (wind_mph >= 3.0), wc, t_f).astype(np.float32)
+
+
+def cloud_top_temp(t, rh, dz, rh_min=90.0):
+    """Temperature (degC) at the highest saturated level (RH >= 90 %) of a padded profile, surface at index 0; NaN where no level is saturated.
+
+    Only the column up to the top level supplied (500 hPa) is searched, so a deep cloud reports the temperature at 500 hPa, which is colder than any
+    ice-nucleation threshold anyway.  Cloud top this warm or warmer than about -10 degC is where ice is scarce and freezing drizzle becomes possible.
+    """
+    top = np.full(t.shape[1:], np.nan, np.float32)
+    for i in range(t.shape[0]):
+        sat = (rh[i] >= rh_min) & ((dz[i] > 1.0) if i else True)
+        top = np.where(sat, t[i], top)
+    return top.astype(np.float32)

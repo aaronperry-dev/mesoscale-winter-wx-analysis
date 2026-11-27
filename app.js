@@ -16,7 +16,7 @@ const HOUR = 3600e3;
 const S = {
   man: null, product: 't2m', mode: 'blend', method: 'mean', w: 0.5, ti: 0, times: [], idx: { hrrr: null, rrfs: null },
   opacity: 0.85, smooth: true, accum: '6', ratio: 'kuchera', thr: 0.003,
-  base: 'light', theme: 'light', states: true, counties: false, labels: true, self: true, lines: {},
+  base: 'light', theme: 'light', states: true, counties: false, labels: true, relief: false, grat: false, scale: true, self: true, lines: {},
   playing: false, cur: null, view: null, point: null,
 };
 
@@ -39,15 +39,30 @@ const RAMPS = {
   Lapse: ['#f7fbff', '#c6dbef', '#9ecae1', '#fee391', '#fec44f', '#fe9929', '#ec7014', '#cc4c02', '#8c2d04'],
   Terrain: ['#f7fcf5', '#d9f0d3', '#a6dba0', '#fee391', '#d9a05b', '#a6611a', '#7f3b08'],
   Snow: ['#c6dbef', '#9ecae1', '#6baed6', '#3182bd', '#08519c', '#6a51a3', '#54278f', '#3f007d', '#c51b8a', '#7a0177'],
+  // NWS/WPC style QPF steps (0.01 0.10 0.25 0.50 0.75 1.00 1.25 1.50 1.75 2.00 2.50 3.00 4.00 5.00 7.00 10.00 in): greens, blues, purples, reds, oranges, yellow
+  QPF: ['#7fff00', '#00cd00', '#008b00', '#104e8b', '#1e90ff', '#00b2ee', '#00eeee', '#8968cd', '#912cee', '#8b008b', '#8b0000', '#cd0000', '#ee4000', '#ff7f00', '#ffd700', '#ffff00'],
+  // frozen liquid equivalent: cool, light blue to deep purple, so it reads apart from the rain ramp
+  Frozen: ['#deebf7', '#9ecae1', '#4292c6', '#2171b5', '#08519c', '#6a51a3', '#54278f', '#3f007d', '#49006a'],
+  Drizzle: ['#f4a6c8', '#a4126e'],
+  Spread: ['#ffffcc', '#ffeda0', '#fed976', '#feb24c', '#fd8d3c', '#fc4e2a', '#e31a1c', '#bd0026', '#800026'],
   Reflectivity: ['#04e9e7', '#019ff4', '#0300f4', '#02fd02', '#01c501', '#008e00', '#fdf802', '#e5bc00', '#fd9500', '#fd0000', '#d40000', '#bc0000', '#f800fd', '#9854c6'],
 };
 const STEPPED = new Set(['Reflectivity']);
+// reflectivity colored by precipitation type: one ramp of 14 five-dBZ steps (5-10 ... 70+) per type. Rain is the usual radar scale; frozen types are cooler or pinker
+const REFL_BY_TYPE = {
+  rain: RAMPS.Reflectivity,
+  snow: ['#b9d6ee', '#9cc5e8', '#7fb2e0', '#639dd6', '#4a8ecb', '#2f76bb', '#1f5fa6', '#154a90', '#1a3a7a', '#2a2f78', '#3d2a7d', '#52247f', '#6d1f80', '#8a1a80'],
+  sleet: ['#fbc4dc', '#f9a6cb', '#f77fb6', '#f05aa0', '#e7449a', '#d12a8a', '#b01577', '#8f0a63', '#7a0177', '#68006b', '#560060', '#450055', '#35004a', '#27003e'],
+  zr: ['#cfc8e6', '#b8afdb', '#a196cf', '#8c7ec3', '#7a6bb8', '#6a58ad', '#5b46a0', '#4d3693', '#3f2685', '#33196f', '#2a0f5c', '#22084c', '#1a043c', '#12022d'],
+};
 // diverging ramps: [from the low end up to the neutral value, from the neutral value up to the high end]
 const DIVERGING = {
   Temp: [['#313695', '#4575b4', '#74add1', '#abd9e9', '#e0f3f8'], ['#ffffbf', '#fee090', '#fdae61', '#f46d43', '#d73027', '#a50026']],
   Thickness: [['#313695', '#4575b4', '#74add1', '#abd9e9', '#e0f3f8'], ['#ffffbf', '#fee090', '#fdae61', '#f46d43', '#d73027', '#a50026']],
   Fgen: [['#2166ac', '#67a9cf', '#d1e5f0'], ['#fddbc7', '#fdae61', '#f46d43', '#d73027', '#a50026', '#67001f']],
   ThetaE: [['#a50026', '#f46d43', '#fee090'], ['#e0f3f8', '#74add1', '#4575b4']],
+  // moist PV: purple where the layer is unstable to slantwise motion (negative), blue where it is stable
+  MPV: [['#49006a', '#7a0177', '#c51b8a', '#f768a1', '#fcc5c0'], ['#f0f0f0', '#c6dbef', '#6baed6', '#2171b5', '#08306b']],
   Diff: [['#8c510a', '#bf812d', '#dfc27d', '#f6e8c3'], ['#c7eae5', '#80cdc1', '#35978f', '#01665e']],
 };
 const TYPE_COLORS = {          // order: rain, snow, sleet, freezing rain
@@ -98,18 +113,51 @@ function makeLut(spec, vmin, vmax) {
 }
 
 // ================================================================================== virtual products (built in the browser from stored ones)
+const SNOW_BREAKS = [0.1, 0.5, 1, 2, 3, 4, 6, 8, 10, 12, 18, 24, 36];
+const LE_SNOW = { key: 'snow_le', mult: 1 };
+const snowBy = (mult) => [{ key: 'snow_le', mult }];
+const SNOW_METHODS = [snowBy(12), snowBy(13), snowBy('slr'), snowBy('slr_cobb'), snowBy('slr_kakq'), [{ key: 'asnow', mult: 1 }]];
+// contour levels follow the thresholds forecasters were asked to outline in the WPC-HMT Winter Weather Experiment: 1, 4, 8 and 12 in of snow; 0.01, 0.10 and 0.25 in of freezing rain
+const SNOW_LINES = [[1, '1"'], [4, '4"'], [8, '8"'], [12, '12"']], ZR_LINES = [[0.01, '0.01'], [0.1, '0.10'], [0.25, '0.25']];
+const NOTE_SETTLE = ' None of the ratio methods account for melting or settling of wet snow on warm ground, which the WPC-HMT experiment found inflated early-season totals.';
+const mSnow = (key, label, parts, why, after) => ({ key, label, group: 'snowm', after, first: !after, kind: 'precip', unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, parts, why: why + NOTE_SETTLE, contours: SNOW_LINES });
+const mRatio = (key, label, num, why, after) => ({ key, label, group: 'slr', after, first: !after, kind: 'ratio', unit: ':1', ramp: 'YlGnBu', vmin: 5, vmax: 25, decimals: 1, num, den: [LE_SNOW], why });
 const VIRTUAL = [
   { key: 'v_rb', label: 'Bourgouin precipitation type', group: 'ptype', after: 'ptype', kind: 'type', unit: 'type', source: 'rb',
     why: 'Revised Bourgouin (Birk et al. 2021): melting and refreezing energy of the wet-bulb profile plus an ice-nuclei check, run on each model and blended.' },
-  { key: 'v_snow', label: 'Snowfall', group: 'precip', first: true, kind: 'precip', unit: 'in', ramp: 'Snow', breaks: [0.1, 0.5, 1, 2, 3, 4, 6, 8, 10, 12, 18, 24, 36], decimals: 1,
-    why: 'Liquid that fell as snow times the snow-to-liquid ratio chosen under Precipitation totals, summed over the window.' },
-  { key: 'v_zr', label: 'Freezing rain (liquid equivalent)', group: 'precip', after: 'v_snow', kind: 'precip', unit: 'in', ramp: 'Purples', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1], decimals: 2,
-    parts: [{ key: 'zr_le', mult: 1 }], why: 'Liquid that fell as freezing rain. Ice on surfaces is less than this; about 0.25 in of liquid is a damaging ice storm.' },
+  { key: 'v_ptrefl', label: 'Reflectivity by precipitation type', group: 'ptype', after: 'v_rb', kind: 'ptrefl', unit: 'dBZ',
+    why: 'Simulated composite reflectivity, colored by the most likely type (Revised Bourgouin): the usual radar colors for rain, blues for snow, pinks for sleet, purples for freezing rain. Shade deepens with dBZ. Mimics what a radar mosaic with a type overlay would show; it is model output, not radar.' },
+  { key: 'v_snow', label: 'Snowfall (ratio chosen below)', group: 'precip', first: true, kind: 'precip', unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES,
+    why: 'Liquid that fell as snow times the snow-to-liquid ratio chosen under Precipitation totals, summed over the window. The same snowfall for each method has its own entry under Snowfall by method. Ratios amplify QPF errors, so check QPF too.' + NOTE_SETTLE },
+  { key: 'v_frozen', label: 'Frozen precipitation (liquid equivalent)', group: 'precip', after: 'v_snow', kind: 'precip', unit: 'in', ramp: 'Frozen', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2], decimals: 2,
+    parts: [{ key: 'snow_le', mult: 1 }, { key: 'sleet_le', mult: 1 }, { key: 'zr_le', mult: 1 }],
+    why: 'Water equivalent of everything that fell as snow, sleet or freezing rain. Compare with QPF to see how much of the total is not rain. Cool colors on purpose.' },
+  { key: 'v_zr', label: 'Freezing rain (liquid equivalent)', group: 'precip', after: 'v_frozen', kind: 'precip', unit: 'in', ramp: 'Purples', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1], decimals: 2,
+    parts: [{ key: 'zr_le', mult: 1 }], contours: ZR_LINES, why: 'Liquid that fell as freezing rain, not flat ice: radial and flat ice accretion depend on wind, rate and surface, and the NWS FRAM/FRANA flat-ice products are a different calculation. About 0.25 in of ice is a damaging ice storm.' },
   { key: 'v_pl', label: 'Sleet (liquid equivalent)', group: 'precip', after: 'v_zr', kind: 'precip', unit: 'in', ramp: 'RdPu', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 1], decimals: 2,
     parts: [{ key: 'sleet_le', mult: 1 }], why: 'Liquid that fell as ice pellets.' },
+  // snowfall by method
+  mSnow('v_s12', 'Snowfall at 12:1', snowBy(12), 'Liquid that fell as snow times a fixed 12:1.'),
+  mSnow('v_s13', 'Snowfall at 13:1', snowBy(13), 'Liquid that fell as snow times a fixed 13:1.', 'v_s12'),
+  mSnow('v_skuch', 'Snowfall, Kuchera ratio', snowBy('slr'), 'Hourly Kuchera ratio (warmest temperature from the surface to 500 hPa) times the snow liquid equivalent, summed.', 'v_s13'),
+  mSnow('v_scobb', 'Snowfall, Cobb ratio', snowBy('slr_cobb'), 'Hourly Cobb-style ratio (saturated, rising layers weighted by omega and depth) times the snow liquid equivalent, summed. Uses 25 hPa model levels, so it approximates the operational Cobb algorithm.', 'v_skuch'),
+  mSnow('v_skakq', 'Snowfall, KAKQ thickness ratio', snowBy('slr_kakq'), 'Hourly ratio from the 850-700 hPa thickness (linear fit from the NWS Wakefield study) times the snow liquid equivalent. Where 850 hPa is below ground the Kuchera ratio is used.', 'v_scobb'),
+  mSnow('v_sasnow', 'Snowfall, model ASNOW (lowest-level temperature ratio)', [{ key: 'asnow', mult: 1 }], 'The model\'s own variable-density snowfall (grib ASNOW), differenced to hourly and summed. Its ratio comes from the temperature of the lowest model level only (the LLT method, which started in the HRRR). The WPC-HMT experiment found LLT tends to overforecast when a surface inversion sits under near-freezing air in the snow-growth layer, and in marginal, near-freezing events.', 'v_skakq'),
+  { key: 'v_smax', label: 'Snowfall, high end of methods', group: 'snowm', after: 'v_sasnow', kind: 'spread', stat: 'max', unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES, methods: SNOW_METHODS,
+    why: 'The largest snowfall among 12:1, 13:1, Kuchera, Cobb, KAKQ and ASNOW at each point: a worst-case style scenario for impact messaging. Not a probability. Forecasters in the WPC-HMT experiment found such high-end guidance useful for decision support, with the caution that it can overstate the area of heavy snow.' + NOTE_SETTLE },
+  { key: 'v_smin', label: 'Snowfall, low end of methods', group: 'snowm', after: 'v_smax', kind: 'spread', stat: 'min', unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES, methods: SNOW_METHODS,
+    why: 'The smallest snowfall among the same six methods: the low-end scenario.' },
+  { key: 'v_sspread', label: 'Snowfall spread across methods', group: 'snowm', after: 'v_smin', kind: 'spread', unit: 'in', ramp: 'Spread', breaks: [0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6], decimals: 1, methods: SNOW_METHODS,
+    why: 'Largest minus smallest snowfall among 12:1, 13:1, Kuchera, Cobb, KAKQ and the model\'s own. Big values mark where the ratio assumption matters most. Shown only where at least 0.1 in falls.' },
+  // snow-to-liquid ratio over the window (snow-weighted, so it is the ratio of the snow that fell)
+  mRatio('v_rkuch', 'Kuchera ratio (window, snow-weighted)', snowBy('slr'), 'Total Kuchera snowfall divided by total snow liquid equivalent in the window: the ratio the snow actually fell with. Blank where under 0.01 in fell as snow.'),
+  mRatio('v_rcobb', 'Cobb ratio (window, snow-weighted)', snowBy('slr_cobb'), 'Same for the Cobb-style ratio. Higher where lift and saturation sit in the dendritic growth zone.', 'v_rkuch'),
+  mRatio('v_rkakq', 'KAKQ ratio (window, snow-weighted)', snowBy('slr_kakq'), 'Same for the 850-700 hPa thickness relation. Warm thickness gives low ratios, and it bottoms out at 3.', 'v_rcobb'),
+  mRatio('v_rmodel', 'Model-implied ratio (ASNOW / snow LE)', [{ key: 'asnow', mult: 1 }], 'The model\'s own ASNOW snowfall divided by the liquid it reports as snow: the lowest-level-temperature ratio in effect. Noisy for light snow because the model rounds its accumulations.', 'v_rkakq'),
   { key: 'v_blizz', label: 'Blizzard criteria met (model)', group: 'wind', after: 'vis', kind: 'vfield', unit: '%', ramp: 'Purples', vmin: 0, vmax: 100, decimals: 0, clear_below: 1,
     why: 'Visibility at or below a quarter mile with gusts of 35 mph or more in the model. A real blizzard warning needs this to last three hours; this shows one instant.' },
 ];
+const CAT_KINDS = new Set(['type', 'cat', 'ptrefl']);          // maps that are not a single number per cell
 
 // ================================================================================== grid and projection
 const G = {};
@@ -229,9 +277,9 @@ async function accumulate(model, parts, ti) {
   for (const f of win.frames) {
     for (const p of parts) {
       const a = await getFrame(model, p.key, f);
-      if (p.mult === 'slr') {
-        const r = await getFrame(model, 'slr', f);
-        for (let i = 0; i < G.N; i++) { const v = a[i]; if (v === v) out[i] += v * r[i]; }
+      if (typeof p.mult === 'string') {              // a ratio frame by name ('slr', 'slr_cobb', 'slr_kakq'); where it is missing the Kuchera ratio stands in
+        const r = await getFrame(model, p.mult, f), k = p.mult === 'slr' ? null : await getFrame(model, 'slr', f);
+        for (let i = 0; i < G.N; i++) { const v = a[i]; let rr = r[i]; if (rr !== rr && k) rr = k[i]; if (v === v && rr === rr) out[i] += v * rr; }
       } else {
         const m = p.mult;
         for (let i = 0; i < G.N; i++) { const v = a[i]; if (v === v) out[i] += v * m; }
@@ -243,8 +291,10 @@ async function accumulate(model, parts, ti) {
 }
 function snowParts() {
   if (S.ratio === 'model') return [{ key: 'asnow', mult: 1 }];
-  if (S.ratio === 'kuchera') return [{ key: 'snow_le', mult: 'slr' }];
-  return [{ key: 'snow_le', mult: +S.ratio }];
+  if (S.ratio === 'kuchera') return snowBy('slr');
+  if (S.ratio === 'cobb') return snowBy('slr_cobb');
+  if (S.ratio === 'kakq') return snowBy('slr_kakq');
+  return snowBy(+S.ratio);
 }
 async function precipMask(model, fi) {
   const q = await getFrame(model, 'qpf', fi), m = new Uint8Array(G.N), t = S.thr - 1e-6;
@@ -255,6 +305,24 @@ async function modelField(spec, model, ti) {
   const fi = frameAt(model, ti);
   if (fi === undefined) return null;
   if (spec.kind === 'precip') return accumulate(model, spec.parts || (spec.key === 'v_snow' ? snowParts() : [{ key: spec.key, mult: 1 }]), ti);
+  if (spec.kind === 'ratio') {
+    const [n, d] = [await accumulate(model, spec.num, ti), await accumulate(model, spec.den, ti)], o = new Float32Array(G.N);
+    for (let i = 0; i < G.N; i++) o[i] = d[i] >= 0.01 ? n[i] / d[i] : NaN;
+    o.truncated = n.truncated;
+    return o;
+  }
+  if (spec.kind === 'spread') {
+    const mx = new Float32Array(G.N).fill(-Infinity), mn = new Float32Array(G.N).fill(Infinity), o = new Float32Array(G.N);
+    let trunc = false;
+    for (const parts of spec.methods) {
+      const a = await accumulate(model, parts, ti);
+      trunc = trunc || !!a.truncated;
+      for (let i = 0; i < G.N; i++) { const v = a[i]; if (v > mx[i]) mx[i] = v; if (v < mn[i]) mn[i] = v; }
+    }
+    for (let i = 0; i < G.N; i++) o[i] = mx[i] < 0.1 ? NaN : spec.stat === 'max' ? mx[i] : spec.stat === 'min' ? mn[i] : mx[i] - mn[i];
+    o.truncated = trunc;
+    return o;
+  }
   if (spec.kind === 'vfield') {
     const v = await getFrame(model, 'vis', fi), g = await getFrame(model, 'gust', fi), o = new Float32Array(G.N);
     for (let i = 0; i < G.N; i++) o[i] = (v[i] !== v[i] || g[i] !== g[i]) ? NaN : (v[i] <= 0.25 && g[i] >= 35 ? 100 : 0);
@@ -299,6 +367,10 @@ async function compose(key, ti, opts = {}) {
   let res;
   if (spec.kind === 'type' || spec.kind === 'cat') {
     res = await composeType(spec, ti);
+  } else if (spec.kind === 'ptrefl') {
+    const T = await composeType({ source: 'rb' }, ti);
+    const [zh, zr] = await Promise.all(MODELS.map((m) => modelField({ key: 'refc' }, m, ti).catch(() => null)));
+    res = { kind: 'ptrefl', spec, P: T.P, Z: combine(zh, zr, mode === 'diff' ? 'blend' : mode, S.method, S.w), avail: T.avail };
   } else {
     const [H, R] = await Promise.all(MODELS.map((m) => modelField(spec, m, ti).catch(() => null)));
     const B = combine(H, R, mode, S.method, S.w);
@@ -435,6 +507,32 @@ function createWxLayer() {
     ctx.putImageData(img, 0, 0);
   };
 
+  // reflectivity colored by the most likely type: each pixel takes the nearest cell, picks its type, then the shade for its dBZ
+  L2.paintTypeRefl = function (P, Z) {
+    const g = L2.geom, ctx = raster.getContext('2d'), img = ctx.createImageData(g.W, g.H), buf = new Uint32Array(img.data.buffer);
+    const nx = G.nx, ny = G.ny, dx = G.dx, x0 = G.x0, y0 = G.y0, rho0 = G.rho0;
+    const names = ['rain', 'snow', 'sleet', 'zr'];
+    const cols = names.map((n) => REFL_BY_TYPE[n].map((c) => hex(c)));
+    for (let cy = 0; cy < g.H; cy++) {
+      const rho = g.rowRho[cy];
+      let o = cy * g.W;
+      for (let cx = 0; cx < g.W; cx++, o++) {
+        const fi = (rho * g.colSin[cx] - x0) / dx, fj = (rho0 - rho * g.colCos[cx] - y0) / dx;
+        if (fi < -0.5 || fj < -0.5 || fi > nx - 0.5 || fj > ny - 0.5) continue;
+        let i = (fi + 0.5) | 0, j = (fj + 0.5) | 0;
+        if (i > nx - 1) i = nx - 1; if (j > ny - 1) j = ny - 1;
+        const k = j * nx + i, z = Z ? Z[k] : NaN;
+        if (z !== z || z < 5) continue;
+        let a = 0, pa = P[0][k];
+        for (let c = 1; c < 4; c++) if (P[c][k] > pa) { a = c; pa = P[c][k]; }
+        if (pa < 0.1) continue;
+        const idx = Math.min(13, Math.floor((z - 5) / 5)), c = cols[a][idx];
+        buf[o] = pack(c[0], c[1], c[2], 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  };
+
   // marching squares on the (lightly smoothed) field; draws straight into the lines canvas
   L2.drawContours = function (field, levels, style) {
     const ctx = lines.getContext('2d'), { X, Y } = L2.nodes(), nx = G.nx, ny = G.ny, g = L2.geom;
@@ -509,61 +607,49 @@ function smooth3(f) {
   return o;
 }
 
-// ================================================================================== basemaps and vector overlays
+// ================================================================================== basemaps
+// Two vector looks drawn by basemap.js (no tiles, so nothing to expire) and two optional Esri tile sets that need no key.
 const BASES = {
-  light: { name: 'Light (CARTO)', url: 'https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png', labels: 'https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png', subs: 'abcd',
-    attr: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>', dark: false },
-  dark: { name: 'Dark (CARTO)', url: 'https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png', labels: 'https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png', subs: 'abcd',
-    attr: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>', dark: true },
-  topo: { name: 'Topographic (Esri)', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', labels: null, attr: 'Tiles &copy; Esri', dark: false },
-  shade: { name: 'Hillshade (Esri)', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}',
-    labels: 'https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png', subs: 'abcd', attr: 'Tiles &copy; Esri; labels &copy; OpenStreetMap contributors &copy; CARTO', dark: false, maxNativeZoom: 13 },
-  imagery: { name: 'Imagery (Esri)', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    labels: 'https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png', subs: 'abcd', attr: 'Tiles &copy; Esri; labels &copy; OpenStreetMap contributors &copy; CARTO', dark: true },
+  light: { name: 'Light (vector)', dark: false, vector: true },
+  dark: { name: 'Dark (vector)', dark: true, vector: true },
+  topo: { name: 'Topographic (Esri tiles)', dark: false, url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', attr: 'Tiles &copy; Esri' },
+  imagery: { name: 'Imagery (Esri tiles)', dark: true, url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', attr: 'Tiles &copy; Esri' },
 };
-let baseLayer = null, labelLayer = null, bounds = { states: null, counties: null, border: null };
+const VECTOR_ATTR = '<a href="https://www.naturalearthdata.com/">Natural Earth</a>, US Census Bureau';
+let baseLayer = null;
 function setBase(key) {
   if (!BASES[key]) key = 'light';
   S.base = key;
   const b = BASES[key];
-  if (baseLayer) map.removeLayer(baseLayer);
-  if (labelLayer) { map.removeLayer(labelLayer); labelLayer = null; }
-  baseLayer = L.tileLayer(b.url, { pane: 'base', subdomains: b.subs || 'abc', attribution: b.attr, maxZoom: 14, maxNativeZoom: b.maxNativeZoom || 18, detectRetina: false, crossOrigin: true }).addTo(map);
-  if (b.labels && S.labels) labelLayer = L.tileLayer(b.labels, { pane: 'lbl', subdomains: b.subs || 'abc', maxZoom: 14, detectRetina: false, crossOrigin: true }).addTo(map);
-  restyleBounds();
+  if (baseLayer) { map.removeLayer(baseLayer); baseLayer = null; }
+  map.attributionControl.removeAttribution(VECTOR_ATTR);
+  if (b.vector) map.attributionControl.addAttribution(VECTOR_ATTR);
+  else baseLayer = L.tileLayer(b.url, { pane: 'base', attribution: b.attr, maxZoom: 14, maxNativeZoom: 13, detectRetina: false, crossOrigin: true }).addTo(map);
+  BM.set({ theme: b.dark ? 'dark' : 'light', vector: !!b.vector });
   $('#selBase').value = key;
+  const rl = $('#chkRelief'); if (rl) rl.disabled = !b.vector;
 }
-function setLabels(on) {
-  S.labels = on;
-  if (labelLayer) { map.removeLayer(labelLayer); labelLayer = null; }
-  const b = BASES[S.base];
-  if (on && b.labels) labelLayer = L.tileLayer(b.labels, { pane: 'lbl', subdomains: b.subs || 'abc', maxZoom: 14, detectRetina: false, crossOrigin: true }).addTo(map);
+// shaded relief from the model's own terrain grid (about 3 km), lit from the north-west; the grid is rotated against north by n * (lon - LoV), about 16 degrees here
+function buildShade() {
+  if (S.shade || !S.terrain || !G.nx) return;
+  const nx = G.nx, ny = G.ny, t = S.terrain, out = new Float32Array(G.N), ex = 7, zen = 45 * Math.PI / 180;
+  const az = (315 - 16.5) * Math.PI / 180, azm = Math.PI / 2 - az, cz = Math.cos(zen), sz = Math.sin(zen);
+  for (let j = 1; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) {
+    const k = j * nx + i;
+    const dzdx = ((t[k + 1] - t[k - 1]) * 0.3048) / (2 * G.dx), dzdy = ((t[k + nx] - t[k - nx]) * 0.3048) / (2 * G.dx);
+    const slope = Math.atan(ex * Math.hypot(dzdx, dzdy)), asp = Math.atan2(dzdy, -dzdx);
+    out[k] = cz * Math.cos(slope) + sz * Math.sin(slope) * Math.cos(azm - asp) - cz;     // 0 on flat ground, negative in shade, positive facing the light
+  }
+  S.shade = out;
+  BM.setRelief(out, G);
 }
-function boundStyle(kind) {
-  const dark = BASES[S.base].dark;
-  if (kind === 'counties') return { color: dark ? '#cfd8dc' : '#37474f', weight: 0.6, opacity: dark ? 0.35 : 0.4 };
-  if (kind === 'border') return { color: dark ? '#ffffff' : '#111111', weight: 2.2, opacity: 0.9 };
-  return { color: dark ? '#f2f2f2' : '#222222', weight: 1.3, opacity: 0.85 };
+let scaleCtl = null;
+function setScale(on) {
+  S.scale = on;
+  if (on && !scaleCtl) scaleCtl = L.control.scale({ metric: false, imperial: true, position: 'bottomright', maxWidth: 110 }).addTo(map);
+  else if (!on && scaleCtl) { map.removeControl(scaleCtl); scaleCtl = null; }
 }
-function restyleBounds() { for (const k of ['states', 'counties', 'border']) if (bounds[k]) bounds[k].setStyle(boundStyle(k)); }
-async function loadBounds() {
-  try {
-    const r = await fetch('bounds.json?v=' + window.BUILD);
-    if (!r.ok) return;
-    const d = await r.json(), renderer = L.canvas({ pane: 'bnd', padding: 0.3 });
-    const mk = (lines, kind) => L.layerGroup(lines.map((ln) => L.polyline(ln.map((p) => [p[1], p[0]]), Object.assign({ pane: 'bnd', renderer, interactive: false, smoothFactor: 1 }, boundStyle(kind)))));
-    const grp = (lines, kind) => { const g = mk(lines, kind); g.setStyle = (st) => g.eachLayer((l) => l.setStyle(st)); return g; };
-    bounds.counties = grp(d.counties.map((ring) => ring), 'counties');
-    bounds.states = grp(d.states, 'states');
-    bounds.border = grp(d.border, 'border');
-    if (S.counties) bounds.counties.addTo(map);
-    if (S.states) { bounds.states.addTo(map); bounds.border.addTo(map); }
-  } catch (e) { console.warn('bounds.json', e); }
-}
-function toggleBounds(kind, on) {
-  const g = bounds[kind]; if (!g) return;
-  if (on) g.addTo(map); else map.removeLayer(g);
-}
+function setRelief(on) { S.relief = on; if (on) buildShade(); BM.set({ relief: on }); }
 
 // ================================================================================== lines over the map
 const LINE_STYLE = {
@@ -580,7 +666,7 @@ function mapDark() { return BASES[S.base].dark; }
 
 function specView(spec, res) {
   // the legend and color scale for this product in the current mode
-  const diff = S.mode === 'diff' && spec.kind !== 'type' && spec.kind !== 'cat';
+  const diff = S.mode === 'diff' && !CAT_KINDS.has(spec.kind);
   if (diff) {
     const span = spec.breaks ? spec.breaks[spec.breaks.length - 1] : (spec.vmax - spec.vmin);
     const d = niceNum(span * 0.25, spec.key);
@@ -598,7 +684,7 @@ function niceNum(x, key) {
   return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p;
 }
 function windowLabel() { return S.accum === 'run' ? 'run total' : S.accum + (S.accum === '1' ? ' h' : ' h total'); }
-function productTitle(spec) { return spec.label + (spec.kind === 'precip' ? ` – ${windowLabel()}` : ''); }
+function productTitle(spec) { return spec.label + (spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread' ? ` – ${windowLabel()}` : ''); }
 
 async function render() {
   if (!S.man || !S.times.length) return;
@@ -613,6 +699,9 @@ async function render() {
     if (res.kind === 'type') {
       wx.paintType(res.P);
       drawLegend(spec, null, res);
+    } else if (res.kind === 'ptrefl') {
+      wx.paintTypeRefl(res.P, res.Z);
+      drawLegend(spec, null, res);
     } else {
       const sv = specView(spec, res);
       if (res.B) wx.paintScalar(res.B, sv.info, S.smooth, sv.clo, sv.chi);
@@ -623,7 +712,7 @@ async function render() {
     }
     // overlay lines
     for (const k of Object.keys(S.lines)) {
-      if (!S.lines[k] || (S.self && k === S.product && res.kind !== 'type')) continue;
+      if (!S.lines[k] || (S.self && k === S.product && !CAT_KINDS.has(res.kind))) continue;
       const ls = productSpec(k);
       if (!ls || !ls.contours) continue;
       const r2 = await compose(k, ti, { mode: S.mode === 'diff' ? 'blend' : S.mode });
@@ -660,9 +749,14 @@ function drawLegend(spec, sv, res) {
   if (res.kind === 'type') {
     const items = [['rain', 'Rain'], ['snow', 'Snow'], ['sleet', 'Sleet'], ['zr', 'Freezing rain'], ['rain+snow', 'Rain/snow'], ['snow+sleet', 'Snow/sleet'], ['sleet+zr', 'Sleet/frz rain']];
     body = '<div class="sw">' + items.map((it) => `<span><i style="background:${TYPE_COLORS[it[0]]}"></i>${it[1]}</span>`).join('') + '</div>';
+  } else if (res.kind === 'ptrefl') {
+    const dbz = [5, 15, 25, 35, 45, 55, 65], ix = [0, 2, 4, 6, 8, 10, 12];
+    body = '<div class="rl">' + [['rain', 'Rain'], ['snow', 'Snow'], ['sleet', 'Sleet'], ['zr', 'Frz rain']].map((t) => `<div class="rr"><b>${t[1]}</b><span class="rbar">` + ix.map((k) => `<i style="background:${REFL_BY_TYPE[t[0]][k]}"></i>`).join('') + '</span></div>').join('') +
+      `<div class="rr"><b></b><span class="rtk">${dbz.map((v) => `<span>${v}</span>`).join('')}</span></div></div>`;
   } else if (sv.info.discrete) {
     const br = spec.breaks, list = RAMPS[spec.ramp] || RAMPS.Blues;
-    body = '<div class="bk">' + br.map((b, k) => { const c = lerpList(list, k / (br.length - 1)); return `<div><i style="background:rgb(${c.map(Math.round)})"></i>${b}</div>`; }).join('') + '</div>';
+    const sparse = br.length > 10;                 // long ramps (QPF, snowfall) label every other step so the bar fits a phone
+    body = `<div class="bk${sparse ? ' dense' : ''}">` + br.map((b, k) => { const c = lerpList(list, k / (br.length - 1)); return `<div><i style="background:rgb(${c.map(Math.round)})"></i>${sparse && k % 2 ? '&nbsp;' : b}</div>`; }).join('') + '</div>';
   } else {
     const cv = document.createElement('canvas'); cv.width = 256; cv.height = 1;
     const cx = cv.getContext('2d'), im = cx.createImageData(256, 1), b32 = new Uint32Array(im.data.buffer);
@@ -680,13 +774,13 @@ function drawLegend(spec, sv, res) {
 function coverageNote(res, spec) {
   const notes = [];
   if (S.mode === 'diff') notes.push('Positive: RRFS higher than HRRR');
-  if ((S.mode === 'diff') && res.kind === 'type') notes.push('Difference not defined for type maps; showing the blend');
+  if ((S.mode === 'diff') && CAT_KINDS.has(res.kind)) notes.push('Difference not defined for type maps; showing the blend');
   const av = res.avail || {};
   if (S.mode === 'blend' || S.mode === 'diff') {
     if (!av.hrrr && av.rrfs) notes.push('HRRR has no data at this time: showing RRFS only');
     if (!av.rrfs && av.hrrr) notes.push('RRFS has no data at this time: showing HRRR only');
   } else if (!av[S.mode]) notes.push(MLABEL[S.mode] + ' has no data at this time');
-  if (res.kind === 'scalar' && spec.kind === 'precip') {
+  if (res.kind === 'scalar' && (spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread')) {
     const tr = [];
     for (const m of MODELS) if (res[m === 'hrrr' ? 'H' : 'R'] && res[m === 'hrrr' ? 'H' : 'R'].truncated) tr.push(MLABEL[m]);
     if (tr.length) notes.push(tr.join(' and ') + ' started later than the window: total covers the hours it has');
@@ -698,6 +792,9 @@ function updateAbout(spec) {
     precip: 'Totals are the sum of hourly model output over the window set under Precipitation totals.',
     type: 'Each model votes with its own precipitation type; the blend weights the votes. Drawn only where a model has precipitation.',
     cat: 'Each model votes with its own precipitation flags; the blend weights the votes. Drawn only where a model has precipitation.',
+    ratio: 'Computed over the window set under Precipitation totals, then blended. Blank where less than 0.01 in fell as snow.',
+    spread: 'Computed over the window set under Precipitation totals, from each method separately, then blended.',
+    ptrefl: 'Reflectivity is blended like any scalar; the type is the blended Revised Bourgouin vote. Drawn at 5 dBZ and above.',
   }[spec.kind] || '';
   $('#about').innerHTML = `<p class="why"><b>${spec.label}</b>${spec.unit && spec.unit !== 'type' ? ' (' + spec.unit + ')' : ''}</p>` +
     (spec.why ? `<p class="why">${spec.why}</p>` : '') + (kindNote ? `<p class="note">${kindNote}</p>` : '');
@@ -758,10 +855,11 @@ function readoutHTML(lat, lon, idx) {
   const spec = productSpec(S.product), res = S.cur, pos = `${lat.toFixed(2)}°N ${Math.abs(lon).toFixed(2)}°W`;
   let txt = '';
   if (idx >= 0 && res) {
-    if (res.kind === 'type') {
+    if (res.kind === 'type' || res.kind === 'ptrefl') {
       const names = ['rain', 'snow', 'sleet', 'frz rain'], P = res.P;
       const parts = names.map((n, k) => [n, P[k][idx]]).filter((p) => p[1] >= 0.05).sort((a, b) => b[1] - a[1]).map((p) => `${p[0]} ${Math.round(p[1] * 100)}%`);
-      txt = `<b>${spec.label}</b>: ${parts.length ? parts.join(', ') : 'no precipitation'}`;
+      const zz = res.kind === 'ptrefl' && res.Z && res.Z[idx] === res.Z[idx] ? ` · ${Math.round(res.Z[idx])} dBZ` : '';
+      txt = `<b>${spec.label}</b>: ${parts.length ? parts.join(', ') : 'no precipitation'}${zz}`;
     } else {
       const h = res.H ? res.H[idx] : NaN, r = res.R ? res.R[idx] : NaN, b = res.B ? res.B[idx] : NaN;
       if (S.mode === 'diff') txt = `<b>${spec.label}</b>: <span class="c-hrrr">HRRR ${fmtVal(spec, h)}</span> · <span class="c-rrfs">RRFS ${fmtVal(spec, r)}</span> · diff ${fmtVal(spec, b)}`;
@@ -792,7 +890,12 @@ async function pointSeries(spec, idx) {
     if (spec.kind === 'precip') {
       const parts = spec.parts || (spec.key === 'v_snow' ? snowParts() : [{ key: spec.key, mult: 1 }]);
       let s = 0;
-      for (const p of parts) { const v = await cellValue(m, p.key, fi, idx); const mult = p.mult === 'slr' ? await cellValue(m, 'slr', fi, idx) : p.mult; if (v === v) s += v * mult; }
+      for (const p of parts) {
+        const v = await cellValue(m, p.key, fi, idx);
+        let mult = p.mult;
+        if (typeof mult === 'string') { mult = await cellValue(m, mult, fi, idx); if (mult !== mult) mult = await cellValue(m, 'slr', fi, idx); }
+        if (v === v && mult === mult) s += v * mult;
+      }
       return s;
     }
     if (spec.kind === 'vfield') { const v = await cellValue(m, 'vis', fi, idx), g = await cellValue(m, 'gust', fi, idx); return v !== v || g !== g ? NaN : (v <= 0.25 && g >= 35 ? 100 : 0); }
@@ -825,7 +928,7 @@ async function drawPoint() {
   cv.width = W * dpr; cv.height = H * dpr;
   const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
   const dark = document.body.classList.contains('dark'), fg = dark ? '#e6e6e6' : '#1d1d1d', grid = dark ? '#555' : '#ccc';
-  if (spec.kind === 'type' || spec.kind === 'cat') {
+  if (CAT_KINDS.has(spec.kind) || spec.kind === 'ratio' || spec.kind === 'spread') {
     ctx.fillStyle = fg; ctx.font = '12px sans-serif'; ctx.fillText('Pick a numeric product to see a time series here.', 10, 24);
     $('#pointInfo').innerHTML = ''; return;
   }
@@ -938,6 +1041,7 @@ function saveHash() {
     const l = Object.keys(S.lines).filter((k) => S.lines[k]); if (l.length) p.set('l', l.join(','));
     if (S.times[S.ti] != null) p.set('t', new Date(S.times[S.ti]).toISOString().slice(0, 13));
     if (S.theme === 'dark') p.set('d', '1');
+    p.set('ov', (S.states ? 's' : '') + (S.counties ? 'c' : '') + (S.labels ? 'n' : '') + (S.relief ? 'r' : '') + (S.grat ? 'g' : '') + (S.scale ? 'k' : '') + '-');
     try { history.replaceState(null, '', '#' + p.toString()); } catch (e) { /* ignore */ }
   }, 500);
 }
@@ -949,12 +1053,13 @@ function loadHash() {
   if (p.get('w') != null && p.get('w') !== '') h.w = clamp(+p.get('w') / 100, 0, 1);
   if (p.get('b')) h.base = p.get('b');
   if (p.get('a')) h.accum = p.get('a');
-  if (p.get('r')) h.ratio = p.get('r');
+  if (p.get('r') && ['12', '13', 'kuchera', 'cobb', 'kakq', 'model'].includes(p.get('r'))) h.ratio = p.get('r');
   if (p.get('o')) h.opacity = clamp(+p.get('o') / 100, 0.2, 1);
   if (p.get('l')) h.lines = p.get('l').split(',');
   if (p.get('t')) h.t = p.get('t');
   if (p.get('ll')) { const a = p.get('ll').split(',').map(Number); if (a.length === 3 && a.every((x) => isFinite(x))) h.view = a; }
   if (p.get('d')) h.dark = true;
+  if (p.get('ov')) h.ov = p.get('ov');
   return h;
 }
 
@@ -978,9 +1083,11 @@ async function pollManifest() {
 // ================================================================================== startup
 function initMap(h) {
   map = L.map('map', { zoomControl: true, zoomSnap: 0.5, zoomDelta: 0.5, wheelPxPerZoomLevel: 90, zoomAnimation: false, fadeAnimation: false, markerZoomAnimation: false,
-    minZoom: 5, maxZoom: 12, preferCanvas: true, attributionControl: true, worldCopyJump: false });
-  for (const [n, z] of [['base', 200], ['wx', 250], ['bnd', 300], ['lbl', 350]]) { const p = map.createPane(n); p.style.zIndex = z; if (n !== 'base') p.style.pointerEvents = 'none'; }
+    minZoom: 5, maxZoom: 10, preferCanvas: true, attributionControl: true, worldCopyJump: false });
+  for (const [n, z] of [['base', 200], ['wx', 250], ['bnd', 300]]) { const p = map.createPane(n); p.style.zIndex = z; if (n !== 'base') p.style.pointerEvents = 'none'; }
   map.attributionControl.setPrefix(false);
+  BM.init(map);
+  setScale(S.scale);
   const v = h.view || [43.4, -71.0, 7];
   map.setView([v[0], v[1]], v[2]);
   map.setMaxBounds([[36.0, -83.0], [50.5, -60.0]]);
@@ -1008,6 +1115,7 @@ async function boot() {
   S.theme = theme; $('#btnTheme').textContent = theme === 'dark' ? 'Light' : 'Dark';
   if (h.mode) S.mode = h.mode; if (h.w != null) S.w = h.w; if (h.accum) S.accum = h.accum; if (h.ratio) S.ratio = h.ratio; if (h.opacity) S.opacity = h.opacity;
   if (h.lines) h.lines.forEach((k) => { S.lines[k] = true; });
+  if (h.ov) { const o = h.ov; S.states = o.includes('s'); S.counties = o.includes('c'); S.labels = o.includes('n'); S.relief = o.includes('r'); S.grat = o.includes('g'); S.scale = o.includes('k'); }
   if (h.product) S.product = h.product;
   // selects that do not depend on data
   const sb = $('#selBase');
@@ -1015,7 +1123,8 @@ async function boot() {
   initMap(h);
   S.base = BASES[h.base] ? h.base : (theme === 'dark' ? 'dark' : 'light');
   setBase(S.base);
-  loadBounds();
+  BM.set({ states: S.states, counties: S.counties, labels: S.labels, relief: S.relief, grat: S.grat });
+  BM.load('basemap.json?v=' + window.BUILD);
 
   let man;
   try {
@@ -1040,10 +1149,11 @@ async function boot() {
   document.querySelectorAll('#segMode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === S.mode));
   $('#wBox').style.visibility = S.mode === 'blend' ? 'visible' : 'hidden';
   wx.raster.style.opacity = S.opacity;
+  for (const [id, v] of [['chkStates', S.states], ['chkCounties', S.counties], ['chkLabels', S.labels], ['chkRelief', S.relief], ['chkGrat', S.grat], ['chkScale', S.scale]]) $('#' + id).checked = v;
   S.ti = pickStartTime();
   if (h.t) { const want = Date.parse(h.t + ':00:00Z'); const k = S.times.findIndex((t) => t === want); if (k >= 0) S.ti = k; }
   wire();
-  getStack('hrrr', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); refreshReadout(); }).catch(() => getStack('rrfs', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); }).catch(() => {}));
+  getStack('hrrr', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); refreshReadout(); if (S.relief) buildShade(); }).catch(() => getStack('rrfs', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); }).catch(() => {}));
   await render();
   setInterval(pollManifest, 5 * 60e3);
   setInterval(updateRunInfo, 60e3);
@@ -1064,9 +1174,12 @@ function wire() {
   $('#selAccum').addEventListener('change', (e) => { S.accum = e.target.value; render(); saveHash(); });
   $('#selRatio').addEventListener('change', (e) => { S.ratio = e.target.value; render(); saveHash(); });
   $('#chkSelf').addEventListener('change', (e) => { S.self = e.target.checked; render(); });
-  $('#chkStates').addEventListener('change', (e) => { S.states = e.target.checked; toggleBounds('states', e.target.checked); toggleBounds('border', e.target.checked); });
-  $('#chkCounties').addEventListener('change', (e) => { S.counties = e.target.checked; toggleBounds('counties', e.target.checked); });
-  $('#chkLabels').addEventListener('change', (e) => setLabels(e.target.checked));
+  $('#chkStates').addEventListener('change', (e) => { S.states = e.target.checked; BM.set({ states: S.states }); saveHash(); });
+  $('#chkCounties').addEventListener('change', (e) => { S.counties = e.target.checked; BM.set({ counties: S.counties }); saveHash(); });
+  $('#chkLabels').addEventListener('change', (e) => { S.labels = e.target.checked; BM.set({ labels: S.labels }); saveHash(); });
+  $('#chkRelief').addEventListener('change', (e) => { setRelief(e.target.checked); saveHash(); });
+  $('#chkGrat').addEventListener('change', (e) => { S.grat = e.target.checked; BM.set({ grat: S.grat }); saveHash(); });
+  $('#chkScale').addEventListener('change', (e) => { setScale(e.target.checked); saveHash(); });
   $('#btnPrev').addEventListener('click', () => setTime(S.ti - 1, true));
   $('#btnNext').addEventListener('click', () => setTime(S.ti + 1, true));
   $('#btnPlay').addEventListener('click', () => (S.playing ? stopPlay() : startPlay()));
