@@ -517,3 +517,48 @@ console.log(JSON.stringify([
     assert out[0]["key"] == "zr" and out[0]["pct"] == "78%"
     assert out[1]["key"] == "snow+sleet" and out[1]["label"] == "Snow/sleet" and out[1]["pct"] == "50/40%"
     assert out[2]["key"] == "rain" and out[3]["key"] == "rain" and out[4] is None and out[5] is None
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_thundersnow_index_behaves():
+    js = _js()
+    fn = re.search(r"const TSNOW_KEYS = .*?\nfunction tsLike\(.*?\n}\n", js, re.S).group(0)
+    prog = "const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));const ramp01=(x,lo,hi)=>clamp((x-lo)/(hi-lo),0,1);" + fn + """
+const r=(...a)=>{const v=tsLike(...a);return v!==v?null:Math.round(v*10)/10};
+// args: P(snow)%, CAPE J/kg, d theta-e K, updraft m/s, dBZ at -10C, cloud top degF, lightning
+console.log(JSON.stringify({
+  plain: r(100, 0, 28, 1, 19, 12, 0.04),          // an ordinary stable snowstorm: this month's case
+  conv: r(100, 60, -4, 2.5, 30, -10, 0),          // elevated CAPE, falling theta-e, strong updraft, cold top
+  rain: r(0, 60, -4, 2.5, 30, -10, 0),            // same column but rain at the surface: gate closed
+  half: r(50, 60, -4, 2.5, 30, -10, 0),           // half-open gate
+  ltng: r(100, 0, 28, 1, 19, 12, 1.0),            // the model produces lightning: at least 90
+  nodata: r(100, NaN, NaN, NaN, NaN, NaN, NaN),   // no ingredients at all
+  norb: r(NaN, 60, -4, 2.5, 30, -10, 0),
+  partial: r(100, 100, NaN, NaN, NaN, NaN, NaN)   // only CAPE available: score from what exists
+}));"""
+    out = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
+    assert out["plain"] < 10                                       # not drawn: the first break is 10
+    assert out["conv"] > 60 and out["rain"] == 0.0
+    assert 0 < out["half"] < out["conv"]
+    assert out["ltng"] >= 90 and out["nodata"] is None and out["norb"] is None and out["partial"] == 100.0
+
+
+def test_pick_finds_instantaneous_and_hourly_max_messages():
+    rows = [dict(var="LTNG", level="entire atmosphere", ftype="3 hour fcst", start=0, end=9),
+            dict(var="LTNG", level="entire atmosphere", ftype="2-3 hour max fcst", start=10, end=19),
+            dict(var="MAXUVV", level="100-1000 mb above ground", ftype="2-3 hour max fcst", start=20, end=29),
+            dict(var="MAXUVV", level="100-1000 mb", ftype="5-6 hour max fcst", start=30, end=39)]
+    assert build.pick(rows[:1], "LTNG", "entire atmosphere", "instmax", 3)["start"] == 0      # HRRR style
+    assert build.pick(rows[1:2], "LTNG", "entire atmosphere", "instmax", 3)["start"] == 10     # RRFS style
+    assert build.pick([dict(var="LTNG", level="entire atmosphere", ftype="0 hour fcst", start=5, end=9)], "LTNG", "entire atmosphere", "instmax", 0)["start"] == 5
+    assert build.pick(rows[1:2], "LTNG", "entire atmosphere", "instmax", 0) is None            # no hourly max at hour 0: left out, not an error
+    assert build.pick(rows, "MAXUVV", "100-1000 mb*", "max1", 3)["start"] == 20
+    assert build.pick(rows, "MAXUVV", "100-1000 mb*", "max1", 6)["start"] == 30
+    assert build.pick(rows, "MAXUVV", "100-1000 mb*", "max1", 0) is None
+
+
+def test_thundersnow_products_registered():
+    keys = {p.key for p in products.PRODUCTS}
+    assert {"mucape", "ltng", "maxuvv", "refd263"} <= keys and "thunder" in [g[0] for g in products.GROUPS]
+    assert {"mucape", "ltng", "maxuvv", "refd263"} <= {f[0] for f in build.SFC_FIELDS}
+    assert "key: 'v_tsnow'" in _js()

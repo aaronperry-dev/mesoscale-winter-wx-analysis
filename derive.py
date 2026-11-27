@@ -2,7 +2,7 @@
 
 Input arrays are 2-D (ny, nx) float32 on the model grid, with these keys (units as delivered by the GRIB files):
 
-  surface:  t2 K, d2 K (or rh2 %), ps Pa, zs m, u10 v10 gust m/s, mslp Pa, vis m, refc dBZ, pwat mm, snod m, fz m (0 degC isotherm),
+  surface:  mucape J/kg, ltng flashes/km2/5min, maxuvv m/s, refd263 dBZ (all optional), t2 K, d2 K (or rh2 %), ps Pa, zs m, u10 v10 gust m/s, mslp Pa, vis m, refc dBZ, pwat mm, snod m, fz m (0 degC isotherm),
             crain csnow cicep cfrzr (0/1 flags), apcp1 mm (last hour), asnow m (accumulated since the start of the run)
   levels:   T[p] K, RH[p] %, OM[p] microbar/s  for p in LEVELS;  Z[p] m for p in Z_LEVELS;  U[p], V[p] m/s (grid-relative) for p in UV_LEVELS
   lat:      latitude (deg) of every cell, needed for moist PV (optional: without it the MPV products are NaN)
@@ -172,6 +172,10 @@ def derive(inp: dict, dx: float = 3000.0) -> dict:
     for k in ("ra", "sn", "pl", "zr"):
         out[f"snd_rb_{k}"] = out[f"rb_{k}"]
     out["snd_qpf"] = qpf
+    out["mucape"] = _get(inp, "mucape", t2)
+    out["ltng"] = _get(inp, "ltng", t2)
+    out["maxuvv"] = _get(inp, "maxuvv", t2)
+    out["refd263"] = np.maximum(_get(inp, "refd263", t2), -20.0)
     out["zr_ice"] = th.ice_flat(t2c, d2c, out["wind10"] / MS_TO_MPH, ps, out["zr_le"])
     out["slr"] = th.kuchera_slr(prof["t"])
     out["slr_cobb"] = th.cobb_slr(prof["t"], prof["rh"], prof["om"], prof["dz"])

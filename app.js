@@ -83,6 +83,8 @@ const RAMPS = {
   Frozen: ['#deebf7', '#9ecae1', '#4292c6', '#2171b5', '#08519c', '#6a51a3', '#54278f', '#3f007d', '#49006a'],
   // flat ice accretion (in): 0.01 0.05 0.10 0.25 0.50 0.75 1.00; cool cyan to deep violet, apart from the Purples used for freezing-rain liquid
   Ice: ['#d9f0f7', '#a9d3ec', '#7fb0e4', '#6f8bd6', '#6a5fc4', '#522ea4', '#37096f'],
+  // thundersnow potential index 10 / 25 / 40 / 60 / 75 / 90: pale violet to deep violet
+  Thunder: ['#efe6f7', '#d3b8ec', '#b387df', '#8f58c9', '#6a2fa8', '#3b0f78'],
   Drizzle: ['#f4a6c8', '#a4126e'],
   // snow likelihood index 10 / 25 / 40 / 60 / 75 / 90: pale lavender (marginal) through blue to deep purple (snow, good growth support)
   SnowLik: ['#e4e0f0', '#bcc9e8', '#7fa9dc', '#3b78c4', '#1b4b9b', '#3f0f7a'],
@@ -206,6 +208,9 @@ const VIRTUAL = [
   { key: 'v_snowsup', label: 'Snow growth support index (0-100)', group: 'growth', after: 'dgz_oprh', kind: 'snowlik', part: 'support', unit: '', ramp: 'YlGnBu', breaks: [10, 25, 40, 60, 75, 90], decimals: 0, mask_precip: true,
     legendNote: 'Higher means better odds of efficient, fluffy snow growth',
     why: 'The growth half of the snow likelihood index on its own: how well the column supports efficient snow growth. It averages cloud top colder than -10°C, saturated DGZ depth (3000 ft is full marks), DGZ upward motion (-10 µb/s is full marks) and 850-700 hPa frontogenesis (5 is full marks). Shown where precipitation is falling and the phase score is 25 or more. Same caveat: judgment calls, not fitted.' },
+  { key: 'v_tsnow', label: 'Thundersnow potential index (0-100)', group: 'thunder', first: true, kind: 'tsnow', unit: '', ramp: 'Thunder', breaks: [10, 25, 40, 60, 75, 90], decimals: 0, mask_precip: true,
+    legendNote: 'Under 25 unlikely · 25-60 elevated instability or strong lift present · 60+ several ingredients together',
+    why: 'Screening index for lightning in snow. It needs snow at the surface (Revised Bourgouin P(snow) from 30% to 70% opens the gate), then averages what the literature says thundersnow needs: elevated CAPE up to 100 J/kg, theta-e falling with height (850-500 hPa) up to 10 K, a strong updraft (0.5 to 3 m/s hourly maximum), reflectivity at the -10°C level of 15 to 35 dBZ, and a saturated cloud top from -15°C down to -30°C. If the model itself produces lightning (0.1 to 1 on its threat scale) the index is at least 90% of that, since the model has seen the lightning. The weights are my judgment, not fitted, and I have not tested the index on an observed thundersnow case. Most winter storms score under 10 and draw nothing; read it alongside the instability and updraft maps in the same group.' },
   { key: 'v_blizz', label: 'Blizzard criteria met (model)', group: 'wind', after: 'vis', kind: 'vfield', unit: '%', ramp: 'Purples', vmin: 0, vmax: 100, decimals: 0, clear_below: 1,
     why: 'Visibility at or below a quarter mile with gusts of 35 mph or more in the model. A real blizzard warning needs this to last three hours; this shows one instant.' },
 ];
@@ -377,6 +382,23 @@ function snowLike(rb, tw, ctt, ds, om, fg) {
   const sup = n ? s / n : 0;
   return [100 * phase * (0.6 + 0.4 * sup), 100 * sup, 100 * phase];
 }
+// Thundersnow potential: needs snow at the surface (gate), then elevated instability, strong lift, ice in the charging layer and a cold cloud top.
+// A judgment-call index like the snow likelihood one: the weights are mine, not fitted to lightning observations.
+const TSNOW_KEYS = ['qpf', 'rb_sn', 'mucape', 'dthe', 'maxuvv', 'refd263', 'ctt', 'ltng'];
+function tsLike(rb, cape, dthe, uvv, refd, ctt, lt) {
+  if (rb !== rb) return NaN;
+  const gate = ramp01(rb, 30, 70);
+  let n = 0, s = 0;
+  const add = (w, v) => { if (v === v) { s += w * v; n += w; } };
+  add(0.30, ramp01(cape, 0, 100));              // elevated CAPE, J/kg
+  add(0.15, ramp01(-dthe, 0, 10));              // theta-e falling with height, K
+  add(0.25, ramp01(uvv, 0.5, 3));               // hourly max updraft, m/s
+  add(0.15, ramp01(refd, 15, 35));              // dBZ at the -10 C level
+  add(0.15, ramp01(5 - ctt, 0, 27));            // saturated cloud top (degF): 5 F = -15 C scores 0, -22 F = -30 C scores 1
+  if (!n) return NaN;
+  const base = s / n, light = lt === lt ? 0.9 * ramp01(lt, 0.1, 1) : 0;
+  return 100 * gate * Math.max(base, light);
+}
 const partsOf = (spec) => spec.parts || (spec.chosen ? snowParts() : [{ key: spec.key, mult: 1 }]);
 function snowParts() {
   if (S.ratio === 'model') return [{ key: 'asnow', mult: 1 }];
@@ -419,6 +441,11 @@ async function modelField(spec, model, ti) {
       const r = snowLike(F[1][i], F[2][i], F[3][i], F[4][i], F[5][i], F[6][i]);
       o[i] = spec.part === 'support' ? (r[2] >= 25 ? r[1] : NaN) : r[0];
     }
+    return o;
+  }
+  if (spec.kind === 'tsnow') {
+    const F = await Promise.all(TSNOW_KEYS.map((k) => getFrame(model, k, fi))), o = new Float32Array(G.N), thr = S.thr - 1e-6;
+    for (let i = 0; i < G.N; i++) o[i] = F[0][i] >= thr ? tsLike(F[1][i], F[2][i], F[3][i], F[4][i], F[5][i], F[6][i], F[7][i]) : NaN;
     return o;
   }
   if (spec.kind === 'vfield') {
@@ -898,6 +925,7 @@ function coverageNote(res, spec) {
 function updateAbout(spec) {
   const kindNote = {
     precip: spec.hrs ? `Sum of the hourly model output for the ${spec.hrs} hours ending at the valid time. The window set under Precipitation totals does not apply to this product.` : 'Totals are the sum of hourly model output over the window set under Precipitation totals.',
+    tsnow: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the precipitation cutoff under Options and the type is snow. An uncalibrated screening index: it ranks where thundersnow is more or less plausible and is not a probability.',
     snowlik: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the precipitation cutoff under Options.',
     type: 'Each model votes with its own precipitation type; the blend weights the votes. Drawn only where a model has precipitation.',
     cat: 'Each model votes with its own precipitation flags; the blend weights the votes. Drawn only where a model has precipitation.',
@@ -1013,6 +1041,12 @@ async function pointSeries(spec, idx) {
       const g = (k) => cellValue(m, k, fi, idx), r = snowLike(await g('rb_sn'), await g('tw2m'), await g('ctt'), await g('dgz_sat'), await g('dgz_om'), await g('fgen'));
       const v = spec.part === 'support' ? (r[2] >= 25 ? r[1] : 0) : r[0];
       return v !== v ? 0 : v;
+    }
+    if (spec.kind === 'tsnow') {
+      const q = await cellValue(m, 'qpf', fi, idx);
+      if (!(q >= S.thr - 1e-6)) return 0;
+      const g = (k) => cellValue(m, k, fi, idx), r = tsLike(await g('rb_sn'), await g('mucape'), await g('dthe'), await g('maxuvv'), await g('refd263'), await g('ctt'), await g('ltng'));
+      return r !== r ? 0 : r;
     }
     if (spec.kind === 'vfield') { const v = await cellValue(m, 'vis', fi, idx), g = await cellValue(m, 'gust', fi, idx); return v !== v || g !== g ? NaN : (v <= 0.25 && g >= 35 ? 100 : 0); }
     return cellValue(m, spec.key, fi, idx);
@@ -1233,7 +1267,7 @@ async function drawPoint() {
   let lo = Math.min(...all), hi = Math.max(...all);
   if (spec.center != null) { lo = Math.min(lo, spec.center); hi = Math.max(hi, spec.center); }
   if (spec.kind === 'precip') lo = 0;
-  if (spec.kind === 'snowlik') { lo = 0; hi = Math.max(hi, 100); }
+  if (spec.kind === 'snowlik' || spec.kind === 'tsnow') { lo = 0; hi = Math.max(hi, 100); }
   if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
   const padv = (hi - lo) * 0.08; hi += padv; if (spec.kind !== 'precip') lo -= padv;
   const L0 = 40, R0 = 8, T0 = 14, B0 = 28, w = W - L0 - R0, h = H - T0 - B0;
@@ -1265,7 +1299,8 @@ function buildProductMenu() {
   sel.innerHTML = '';
   const items = S.man.products.filter((p) => !p.hidden).map((p) => Object.assign({}, p));
   for (const v of VIRTUAL) {
-    if (v.parts && !v.parts.every((q) => S.pby[q.key])) continue;          // data from before this product existed: leave it out rather than fail
+    if (v.parts && !v.parts.every((q) => S.pby[q.key])) continue;
+    if (v.kind === 'tsnow' && !TSNOW_KEYS.every((k) => S.pby[k])) continue;          // data from before this product existed: leave it out rather than fail
     const k = items.findIndex((p) => p.key === v.after);
     if (v.first) { const g = items.findIndex((p) => p.group === v.group); items.splice(g < 0 ? 0 : g, 0, v); }
     else if (k >= 0) items.splice(k + 1, 0, v);

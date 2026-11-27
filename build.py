@@ -126,6 +126,10 @@ SFC_FIELDS = [
     ("snod", "SNOD", "surface", "inst"), ("fz", "HGT", "0C isotherm", "inst"),
     ("csnow", "CSNOW", "surface", "inst"), ("cicep", "CICEP", "surface", "inst"), ("cfrzr", "CFRZR", "surface", "inst"), ("crain", "CRAIN", "surface", "inst"),
     ("apcp1", "APCP", "surface", "acc1"), ("asnow", "ASNOW", "surface", "accN"),
+    # thundersnow ingredients: elevated (most unstable, lowest 255 mb) CAPE, the model's lightning threat (HRRR: instantaneous, RRFS: maximum over the last hour),
+    # the hour's strongest updraft, and reflectivity at the -10 degC level (the mixed-phase charging region)
+    ("mucape", "CAPE", "255-0 mb above ground", "inst"), ("ltng", "LTNG", "entire atmosphere", "instmax"),
+    ("maxuvv", "MAXUVV", "100-1000 mb*", "max1"), ("refd263", "REFD", "263 K level", "inst"),
 ]
 # fields without which a frame is useless; everything else may be missing and then shows as no data
 ESSENTIAL = {"t2", "ps", "zs"}
@@ -192,6 +196,10 @@ def pick(rows, var, level, kind, fh):
         if kind == "inst" and (ft == f"{fh} hour fcst" or ft == "anl"):
             return r
         if kind == "acc1" and fh >= 1 and ft == f"{fh - 1}-{fh} hour acc fcst":
+            return r
+        if kind == "max1" and fh >= 1 and ft == f"{fh - 1}-{fh} hour max fcst":
+            return r
+        if kind == "instmax" and (ft == f"{fh} hour fcst" or (fh >= 1 and ft == f"{fh - 1}-{fh} hour max fcst")):
             return r
         if kind == "accN" and fh >= 1 and ft == f"0-{fh} hour acc fcst":
             return r
