@@ -169,6 +169,9 @@ def derive(inp: dict, dx: float = 3000.0) -> dict:
     out["snow_le"] = np.where(flags[1], qpf / nb, 0.0).astype(np.float32)
     out["sleet_le"] = np.where(flags[2], qpf / nb, 0.0).astype(np.float32)
     out["zr_le"] = np.where(flags[3], qpf / nb, 0.0).astype(np.float32)
+    for k in ("ra", "sn", "pl", "zr"):
+        out[f"snd_rb_{k}"] = out[f"rb_{k}"]
+    out["snd_qpf"] = qpf
     out["zr_ice"] = th.ice_flat(t2c, d2c, out["wind10"] / MS_TO_MPH, ps, out["zr_le"])
     out["slr"] = th.kuchera_slr(prof["t"])
     out["slr_cobb"] = th.cobb_slr(prof["t"], prof["rh"], prof["om"], prof["dz"])

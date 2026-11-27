@@ -95,7 +95,7 @@ const DIVERGING = {
   Temp: [['#313695', '#4575b4', '#74add1', '#abd9e9', '#e0f3f8'], ['#ffffbf', '#fee090', '#fdae61', '#f46d43', '#d73027', '#a50026']],
   Thickness: [['#313695', '#4575b4', '#74add1', '#abd9e9', '#e0f3f8'], ['#ffffbf', '#fee090', '#fdae61', '#f46d43', '#d73027', '#a50026']],
   // temperature advection: blue cold, white zero, red warm
-  TAdv: [['#08519c', '#3182bd', '#6baed6', '#c6dbef'], ['#fdd0a2', '#fd8d3c', '#e6550d', '#a63603']],
+  TAdv: [['#08306b', '#08519c', '#3182bd', '#6baed6', '#c6dbef', '#f4f4f4'], ['#f4f4f4', '#fdd0a2', '#fd8d3c', '#e6550d', '#a63603', '#5a1a02']],
   Fgen: [['#2166ac', '#67a9cf', '#d1e5f0'], ['#fddbc7', '#fdae61', '#f46d43', '#d73027', '#a50026', '#67001f']],
   ThetaE: [['#a50026', '#f46d43', '#fee090'], ['#e0f3f8', '#74add1', '#4575b4']],
   // moist PV: purple where the layer is unstable to slantwise motion (negative), blue where it is stable
@@ -844,6 +844,7 @@ const T10 = (a, b) => { const r = []; for (let v = a; v <= b; v += 10) r.push(v)
 const LEGEND_TICKS = {
   refc: [10, 20, 30, 40, 50, 60, 70],
   t2m: T10(-20, 70), td2m: T10(-20, 70), tw2m: T10(-20, 70), wchill: T10(-30, 40), ctt: T10(-40, 40),
+  tadv925: [-16, -8, 0, 8, 16], tadv850: [-16, -8, 0, 8, 16], tadv_925_850: [-16, -8, 0, 8, 16],
   t925: [-25, -20, -15, -10, -5, 0, 5, 10], t850: [-25, -20, -15, -10, -5, 0, 5, 10], t700: [-30, -25, -20, -15, -10, -5, 0, 5],
 };      // products whose legend labels sit at round values rather than evenly spaced fractions
 function drawLegend(spec, sv, res) {
@@ -1068,7 +1069,8 @@ function sndProfile(st, idx) {
   for (const p of sm.levels) { const t = v('t' + p); if (t === t) pts.push({ p, t, td: Math.min(v('d' + p), t) }); }
   const winds = [{ p: ps, u: v('us'), v: v('vs') }];
   for (const p of sm.wind_levels) { const u = v('u' + p); if (u === u) winds.push({ p, u, v: v('v' + p) }); }
-  return { pts, winds, ps };
+  const rb = ['ra', 'sn', 'pl', 'zr'].map((k) => v('rb_' + k) / 100);
+  return { pts, winds, ps, rb, qpf: v('qpf') };
 }
 const esw = (t) => 6.112 * Math.exp(17.67 * t / (t + 243.5));
 function wetbulbC(t, td, p) {            // psychrometric equation solved by bisection
@@ -1090,6 +1092,25 @@ function sndSummary(pr) {
   return `sfc ${Math.round(c2f(s.t))}°F, Td ${Math.round(c2f(s.td))}°F, Tw ${Math.round(c2f(tw))}°F` + (cross.length ? `; 0°C at ${cross.map((p) => Math.round(p)).join(', ')} hPa` : '; no 0°C crossing') +
     (mx && mx !== s ? `; warmest aloft ${c2f(mx.t).toFixed(0)}°F (${mx.t.toFixed(1)}°C) at ${mx.p} hPa` : '');
 }
+const SND_TYPES = ['rain', 'snow', 'sleet', 'zr'], SND_NAMES = ['Rain', 'Snow', 'Sleet', 'Freezing rain'];
+const SND_PAIR = { 'rain+snow': 'Rain/snow', 'snow+sleet': 'Snow/sleet', 'rain+sleet': 'Rain/sleet', 'sleet+zr': 'Sleet/frz rain', 'rain+zr': 'Rain/frz rain', 'snow+zr': 'Snow/frz rain' };
+function sndClassify(rb) {         // the same rule the type maps use: the leading type, or a mix when the runner-up is at least 35 % and half the leader
+  if (!rb || rb.some((x) => !(x === x))) return null;
+  let a = 0; for (let c = 1; c < 4; c++) if (rb[c] > rb[a]) a = c;
+  if (rb[a] < 0.1) return null;
+  let b = -1; for (let c = 0; c < 4; c++) if (c !== a && (b < 0 || rb[c] > rb[b])) b = c;
+  const pct = (x) => Math.round(x * 100);
+  if (b >= 0 && rb[b] >= 0.35 && rb[b] >= 0.5 * rb[a]) {
+    const key = SND_TYPES[Math.min(a, b)] + '+' + SND_TYPES[Math.max(a, b)];
+    return { key, label: SND_PAIR[key], pct: `${pct(rb[Math.min(a, b)])}/${pct(rb[Math.max(a, b)])}%`.replace(/%(?=\/)/, '') };
+  }
+  return { key: SND_TYPES[a], label: SND_NAMES[a], pct: pct(rb[a]) + '%' };
+}
+const sndBreak = (rb) => {
+  if (!rb) return '';
+  const l = SND_NAMES.map((n, k) => [n, rb[k]]).filter((x) => x[1] >= 0.03).sort((p, q) => q[1] - p[1]);
+  return l.length < 2 ? '' : l.map((x) => `${x[0].replace('Freezing rain', 'Frz rain')} ${Math.round(x[1] * 100)}`).join(' · ');
+};
 function windBarb(ctx, x, y, u, v) {
   const kt = Math.hypot(u, v) * 1.94384;
   if (!(kt === kt)) return;
@@ -1124,13 +1145,37 @@ async function drawSounding() {
   }
   if (S.point !== pt) return;
   if (!profs.length) { msg('No model sounding at this point and time.'); return; }
-  const pbot = 1050, ptop = 500, SK = 45, TX0 = -32, TX1 = 28, L0 = 30, R0 = profs.length > 1 ? 58 : 34, T0 = 8, B0 = 28, w = W - L0 - R0, h = H - T0 - B0;
+  const pbot = 1050, ptop = 500, SK = 45, TX0 = -32, TX1 = 28, L0 = 30, R0 = profs.length > 1 ? 58 : 34, BH = 25, T0 = 10 + profs.length * (BH + 3), B0 = 28, w = W - L0 - R0, h = H - T0 - B0;
   const Y = (p) => T0 + h * (Math.log(p) - Math.log(ptop)) / (Math.log(pbot) - Math.log(ptop));
   const X = (t, p) => L0 + w * ((t + SK * Math.log(pbot / p)) - TX0) / (TX1 - TX0);
+  // precipitation type at the surface estimated from this profile (Revised Bourgouin), one banner per model
+  profs.forEach((o, k) => {
+    const y = 4 + k * (BH + 3), cls = sndClassify(o.pr.rb), dry = !(o.pr.qpf >= S.thr);
+    const col = cls ? TYPE_COLORS[cls.key] : '#808080', h3 = hex(col), light = (0.299 * h3[0] + 0.587 * h3[1] + 0.114 * h3[2]) > 170;
+    ctx.save();
+    ctx.globalAlpha = dry ? 0.45 : 1; ctx.fillStyle = col; ctx.fillRect(2, y, W - 4, BH);
+    ctx.restore();
+    if (dry) { ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]); ctx.strokeRect(2.5, y + 0.5, W - 5, BH - 1); ctx.setLineDash([]); }
+    ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    ctx.fillStyle = dry ? fg : (light ? '#111' : '#fff');
+    const head = `${MLABEL[o.m]}  ` + (cls ? `${cls.label} ${cls.pct}` : 'type unclear');
+    ctx.font = (dry ? 'bold 12px' : 'bold 14px') + ' "DejaVu Sans", Arial, sans-serif';
+    let txt = head + (dry ? '  (no precip this hour; profile type)' : '');
+    ctx.fillText(txt, 8, y + BH / 2 + 1);
+    const wHead = ctx.measureText(txt).width, br = sndBreak(o.pr.rb);
+    ctx.font = '10px "DejaVu Sans", Arial, sans-serif'; ctx.textAlign = 'right';
+    if (br && wHead + ctx.measureText(br).width + 22 < W) ctx.fillText(br, W - 7, y + BH / 2 + 1);
+  });
   ctx.save(); ctx.beginPath(); ctx.rect(L0, T0, w, h); ctx.clip();
   // dendritic growth zone, -12 to -18 degC
   ctx.fillStyle = dark ? 'rgba(130,160,255,0.20)' : 'rgba(90,120,230,0.15)';
   ctx.beginPath(); ctx.moveTo(X(-18, pbot), Y(pbot)); ctx.lineTo(X(-12, pbot), Y(pbot)); ctx.lineTo(X(-12, ptop), Y(ptop)); ctx.lineTo(X(-18, ptop), Y(ptop)); ctx.closePath(); ctx.fill();
+  // melting and refreezing energy of the first model: wet-bulb curve against 0 C (red = above, melts; blue = below, freezes)
+  { const q = profs[0].pr.pts, tw = q.map((z) => wetbulbC(z.t, z.td, z.p));
+    for (let k = 0; k + 1 < q.length; k++) {
+      ctx.fillStyle = (tw[k] + tw[k + 1]) / 2 > 0 ? 'rgba(230,70,50,0.17)' : 'rgba(50,110,230,0.14)';
+      ctx.beginPath(); ctx.moveTo(X(tw[k], q[k].p), Y(q[k].p)); ctx.lineTo(X(tw[k + 1], q[k + 1].p), Y(q[k + 1].p)); ctx.lineTo(X(0, q[k + 1].p), Y(q[k + 1].p)); ctx.lineTo(X(0, q[k].p), Y(q[k].p)); ctx.closePath(); ctx.fill();
+    } }
   ctx.lineWidth = 1; ctx.strokeStyle = grid;
   for (let t = -120; t <= 40; t += 10) { ctx.beginPath(); ctx.moveTo(X(t, pbot), Y(pbot)); ctx.lineTo(X(t, ptop), Y(ptop)); ctx.stroke(); }
   for (const p of [1000, 925, 850, 700, 600]) { ctx.beginPath(); ctx.moveTo(L0, Y(p)); ctx.lineTo(L0 + w, Y(p)); ctx.stroke(); }
@@ -1161,7 +1206,7 @@ async function drawSounding() {
   const lab = (c, t, x) => { ctx.fillStyle = c; ctx.fillText(t, x, H - 12); };
   lab(COL.t, 'T', L0 + 4); lab(COL.td, 'Td', L0 + 22); lab(COL.tw, 'Tw', L0 + 46); lab(dark ? '#8fb4ff' : '#2f5fbf', '0°C', L0 + 70); lab(fg, 'shade: DGZ', L0 + 98);
   info.innerHTML = profs.map((o, k) => `<div><span class="c-${o.m}"><b>${MLABEL[o.m]}</b></span>${profs.length > 1 ? (k ? ' (dashed)' : ' (solid)') : ''} ${sndSummary(o.pr)}</div>`).join('') +
-    `<div class="snote">Model profile at the nearest 12 km point, valid ${new Date(S.times[S.ti]).toLocaleString([], { weekday: 'short', hour: 'numeric' })}. Barbs: sfc (10 m), 925, 850, 700, 500 hPa in knots.</div>`;
+    `<div class="snote">Model profile at the nearest 12 km point, valid ${new Date(S.times[S.ti]).toLocaleString([], { weekday: 'short', hour: 'numeric' })}. Banner: Revised Bourgouin surface type from this profile (dashed: no model precipitation this hour). Shading: red = wet-bulb above 0°C (melts), blue = below (refreezes). Barbs in knots at sfc, 925, 850, 700, 500 hPa.</div>`;
 }
 async function drawPoint() {
   const pt = S.point; if (!pt) return;

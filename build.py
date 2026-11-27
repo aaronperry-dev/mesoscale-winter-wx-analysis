@@ -32,7 +32,7 @@ from products import BY_KEY, GROUPS, PRODUCTS, catalog
 HRRR_BASE = "https://noaa-hrrr-bdp-pds.s3.amazonaws.com"
 RRFS_BASE = "https://noaa-rrfs-ops-pds.s3.amazonaws.com"
 DOMAIN = dict(lon0=-75.5, lon1=-66.5, lat0=40.3, lat1=47.6)      # northeastern US
-MARGIN = 10                                                      # extra cells read around the domain so derivatives are right at its edge
+MARGIN = 30                                                      # extra cells read around the domain so the smoothed fields (advection uses a 10-cell Gaussian) are right at its edge
 SHORT_FHR, LONG_FHR = 18, 36                                     # every cycle runs to 18 h; 00/06/12/18Z cycles go on to 36 h
 FORMAT_VERSION = 1
 SND_STEP = 4                                                     # model soundings are stored on every 4th grid point (12 km) to keep the files small
@@ -362,7 +362,8 @@ def encode_stack(stack: np.ndarray, prod) -> bytes:
 def sounding_vars():
     """(name, offset, scale) of every plane in a sounding file, in file order.  Temperatures degC, pressure hPa, winds m/s (east, north)."""
     T = lambda name: (name, -100.0, 0.01)
-    v = [("snd_ps", 0.0, 0.02), T("snd_t2"), T("snd_d2")]
+    v = [("snd_ps", 0.0, 0.02), T("snd_t2"), T("snd_d2"), ("snd_qpf", 0.0, 0.001)]
+    v += [(f"snd_rb_{k}", 0.0, 0.01) for k in ("ra", "sn", "pl", "zr")]
     v += [T(f"snd_t{p}") for p in dv.LEVELS] + [T(f"snd_d{p}") for p in dv.LEVELS]
     for tag in ["s"] + [str(p) for p in dv.UV_LEVELS]:
         v += [(f"snd_u{tag}", -150.0, 0.01), (f"snd_v{tag}", -150.0, 0.01)]

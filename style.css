@@ -94,7 +94,7 @@ input[type=range] { accent-color: var(--accent); vertical-align: middle; }
 #toast button { margin-left: 8px; }
 #nodata { position: absolute; inset: 0; z-index: 850; display: none; align-items: center; justify-content: center; text-align: center; padding: 20px; pointer-events: none; }
 #nodata div { background: var(--legend-bg); border: 1px solid var(--border); padding: 14px 18px; border-radius: 4px; max-width: 420px; }
-#point { position: absolute; right: 8px; bottom: 26px; z-index: 850; width: 340px; max-width: calc(100% - 16px); background: var(--legend-bg); border: 1px solid var(--border);
+#point { position: absolute; right: 8px; bottom: 26px; z-index: 1100; width: 340px; max-width: calc(100% - 16px); background: var(--legend-bg); border: 1px solid var(--border);
   border-radius: 3px; box-shadow: 0 1px 6px var(--shadow); display: none; }
 #point .ph { display: flex; justify-content: space-between; align-items: center; padding: 3px 8px; background: linear-gradient(var(--chrome), var(--chrome-2)); border-bottom: 1px solid var(--border); font-weight: bold; font-size: 12px; }
 #point .ph button { min-height: 20px; padding: 0 6px; }

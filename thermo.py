@@ -431,8 +431,8 @@ def ice_flat(t_c, td_c, wind_ms, p_hpa, zr_in):
     return (frac * np.maximum(np.asarray(zr_in, np.float64), 0.0) * RHO_ICE_RATIO).astype(np.float32)
 
 
-def temp_advection(t_c, u, v, dx=3000.0, sigma=4.0):
-    """Horizontal temperature advection, -V.grad(T), in degF per 3 h (negative = cold advection).  Smoothed over sigma = 4 cells (12 km): at 3 km the raw gradients at low levels are noisy and give advections several times too large.  u, v are grid-relative m/s on a y-up grid."""
+def temp_advection(t_c, u, v, dx=3000.0, sigma=10.0):
+    """Horizontal temperature advection, -V.grad(T), in degF per 3 h (negative = cold advection).  Advection is a regional (synoptic and mesoalpha) quantity, so the temperature and wind are smoothed over sigma = 10 cells (30 km, features of about 100 km survive): at 3 km the low-level gradients are terrain noise and give advections several times too large.  u, v are grid-relative m/s on a y-up grid."""
     t, u, v = (ndimage.gaussian_filter(np.asarray(x, np.float64), sigma, mode="nearest") for x in (t_c, u, v))
     dty, dtx = np.gradient(t, dx)
     return (-(u * dtx + v * dty) * 1.8 * 10800.0).astype(np.float32)

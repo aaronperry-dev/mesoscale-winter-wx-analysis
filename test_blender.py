@@ -374,14 +374,14 @@ def test_ice_accretion_is_zero_when_warm_or_dry_and_falls_with_rate():
 
 
 def test_temperature_advection_sign_and_size():
-    nx = 60
+    nx = 160
     x = np.arange(nx) * 3000.0
     t = np.tile(x * 1e-5, (nx, 1))                        # 1 K per 100 km, warmer toward +x (east)
     u = np.full((nx, nx), 10.0)                           # wind from the west blows the colder air east: cold advection
-    a = th.temp_advection(t, u, np.zeros_like(u))[30, 30]
+    a = th.temp_advection(t, u, np.zeros_like(u))[80, 80]
     assert a == pytest.approx(-10.0 * 1e-5 * 1.8 * 10800.0, rel=0.02)          # about -19.4 degF / 3 h
-    assert th.temp_advection(t, -u, np.zeros_like(u))[30, 30] > 0              # wind from the east: warm advection
-    assert abs(th.temp_advection(t, np.zeros_like(u), u)[30, 30]) < 0.5        # wind along the isotherms: none
+    assert th.temp_advection(t, -u, np.zeros_like(u))[80, 80] > 0              # wind from the east: warm advection
+    assert abs(th.temp_advection(t, np.zeros_like(u), u)[80, 80]) < 0.5        # wind along the isotherms: none
 
 
 def test_grid_winds_rotate_to_earth_winds_east_of_the_central_meridian():
@@ -421,6 +421,9 @@ def _derive_inputs(ny=24, nx=24):
 
 def test_derive_makes_the_v4_products_and_sounding_fields():
     out = dv.derive(_derive_inputs())
+    for k in ("snd_rb_ra", "snd_rb_sn", "snd_rb_pl", "snd_rb_zr", "snd_qpf"):
+        assert k in out, k
+    assert np.allclose(out["snd_rb_zr"], out["rb_zr"]) and np.allclose(out["snd_qpf"], 2.0 / 25.4)
     for k in ("tadv925", "tadv850", "tadv_925_850", "zr_ice", "snd_ps", "snd_t2", "snd_t925", "snd_d500", "snd_u850", "snd_vs"):
         assert k in out, k
     assert (out["tadv925"][12, 12] < 0) and np.isfinite(out["tadv_925_850"][12, 12])          # warmer to the east, wind from the west: cold advection
@@ -481,3 +484,36 @@ def test_v4_products_and_groups_are_registered():
     for pair in ("rain+zr", "snow+zr", "rain+sleet"):
         assert f"['{pair}'," in js                                           # all three missing legend entries are there
     assert re.search(r"'rain\+zr': '#e6550d'", js) and re.search(r"'snow\+sleet': '#9e9ac8'", js)             # rain/frz rain no longer looks like snow/sleet
+
+
+def test_temperature_advection_ignores_small_scale_noise():
+    """The advection is a regional quantity: 12 km checkerboard noise in temperature must not survive the smoothing."""
+    n = 160
+    rng = np.random.default_rng(1)
+    base = np.tile(np.arange(n) * 3000.0 * 1e-5, (n, 1))
+    noisy = base + rng.normal(0.0, 1.5, (n, n))
+    u = np.full((n, n), 15.0)
+    clean = th.temp_advection(base, u, np.zeros_like(u))[80, 80]
+    rough = th.temp_advection(noisy, u, np.zeros_like(u))[80, 80]
+    assert abs(rough - clean) < 0.25 * abs(clean)
+    fine = th.temp_advection(noisy, u, np.zeros_like(u), sigma=4.0)[80, 80] - th.temp_advection(base, u, np.zeros_like(u), sigma=4.0)[80, 80]
+    assert abs(rough - clean) < 0.5 * abs(fine)                       # much quieter than the 12 km smoothing of v4
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_sounding_surface_type_banner_rule():
+    js = _js()
+    fn = re.search(r"const SND_TYPES = .*?\nfunction sndClassify\(.*?\n}\n", js, re.S).group(0)
+    prog = fn + """
+console.log(JSON.stringify([
+  sndClassify([0.02, 0.05, 0.15, 0.78]),      // freezing rain
+  sndClassify([0.05, 0.50, 0.40, 0.02]),      // snow and sleet both strong: mix
+  sndClassify([0.90, 0.05, 0.03, 0.0]),       // rain
+  sndClassify([0.60, 0.30, 0.0, 0.0]),        // runner-up under 35 %: rain
+  sndClassify([0.05, 0.04, 0.02, 0.0]),       // nothing reaches 10 %
+  sndClassify([NaN, 0.5, 0.2, 0.1])           // missing values
+]));"""
+    out = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
+    assert out[0]["key"] == "zr" and out[0]["pct"] == "78%"
+    assert out[1]["key"] == "snow+sleet" and out[1]["label"] == "Snow/sleet" and out[1]["pct"] == "50/40%"
+    assert out[2]["key"] == "rain" and out[3]["key"] == "rain" and out[4] is None and out[5] is None
