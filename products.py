@@ -43,22 +43,27 @@ class Product:
 
 
 GROUPS = [
+    # what falls and how much
     ("ptype", "Precipitation type"),
     ("precip", "Precipitation and snowfall"),
-    ("qpfw", "QPF by period (1-48 h)"),
-    ("snoww", "Snowfall by period (1-48 h)"),
-    ("zrw", "Freezing rain and ice by period (1-48 h)"),
+    ("moist", "Reflectivity and moisture"),
+    ("qpfw", "Totals: QPF (1-48 h)"),
+    ("snoww", "Totals: snowfall (1-48 h)"),
+    ("zrw", "Totals: freezing rain and ice (1-48 h)"),
     ("snowm", "Snowfall by method"),
     ("slr", "Snow-to-liquid ratio"),
-    ("sfc", "Surface temperature"),
-    ("aloft", "Temperatures aloft and thickness"),
-    ("layers", "Melting layer and freezing level"),
-    ("growth", "Snow growth (DGZ)"),
-    ("dyn", "Lift and banding"),
+    # hazards
+    ("squall", "Snow squalls"),
     ("thunder", "Lightning and thundersnow"),
-    ("stab", "Lapse rates and stability"),
-    ("wind", "Wind and visibility"),
-    ("misc", "Other"),
+    ("wind", "Surface wind, pressure and visibility"),
+    ("sfc", "Surface temperature"),
+    # ingredients aloft
+    ("growth", "Snow growth (DGZ) and cloud top"),
+    ("dyn", "Lift, forcing and banding"),
+    ("stab", "Stability: lapse rates, CAPE, theta-e"),
+    ("layers", "Melting layer and freezing level"),
+    ("aloft", "Temperatures, thickness and winds aloft"),
+    ("misc", "Terrain"),
 ]
 
 P = Product
@@ -188,6 +193,19 @@ PRODUCTS: list[Product] = [
     P("dthe", "Theta-e change 850-500 hPa", "stab", "K", "u8", 0.25, -30, "ThetaE", -15, 15, contours=[[0, "0"]], decimals=1, diverging=True,
       why="Theta-e at 500 hPa minus theta-e at 850 hPa. Theta-e is the temperature a parcel would have if all its moisture condensed and it were brought to 1000 hPa, so it measures heat plus moisture. When it falls with height (negative, red) the 850-500 hPa layer is potentially unstable: if something lifts the layer to saturation, the lower air becomes buoyant and ascent is released in embedded convective cells, which is how heavy snow bursts, snow squalls with thunder and narrow high-rate bands arise. Near zero is neutral; positive is stable and snow is steady and layered. It compares two levels only, needs lift to act, and says nothing about shallow surface-based instability; the moist PV product covers instability to slanted motion."),
 
+    # ------------------------------------------------------------------------------------------- snow squalls
+    P("sq_rh", "0-2 km mean relative humidity", "squall", "%", "u8", 0.4, 0, "BuGn", 50, 100, decimals=0,
+      why="Mean relative humidity from the surface to 2 km above ground. First term of the snow squall parameter: (RH - 60%) / 15%, so it is zero at 60% and 1 at 75%. In the NWS Burlington study squall days were only slightly moister than ordinary days, so this term mostly screens out dry air."),
+    P("sq_dthe", "Theta-e change, surface to 2 km AGL", "squall", "K", "u8", 0.25, -32, "ThetaE", -15, 15, contours=[[0, "0"]], decimals=1, diverging=True,
+      why="Theta-e at 2 km above ground minus theta-e at the surface. Negative (red) means low-level potential instability, which is what lets shallow convective squalls form once a front lifts the air. Second term of the snow squall parameter: (4 - change) / 4, so it is 1 at zero, 2 at -4 K and zero at +4 K. Squall cases in the Burlington study had a median of about -1 K; ordinary days had +4 to +15 K."),
+    P("sq_wind", "0-2 km mean wind speed", "squall", "mph", "u8", 0.5, 0, "Wind", 0, 141, decimals=0,
+      why="Mean wind speed from the surface to 2 km above ground, made from the 10 m wind and the 925, 850 and 700 hPa winds. Third term of the snow squall parameter: speed / 9 m/s (20 mph). Strong low-level flow makes the squall line move fast and brings gusts to the surface; squall cases had a median of about 26 mph."),
+    P("sbcape", "Surface-based CAPE", "squall", "J/kg", "u8", 2, 0, "YlOrRd", 0, 150, decimals=0, clear_below=5,
+      why="CAPE of a parcel lifted from the surface. Values are tiny by summer standards, but in the NWS Burlington study it was the best single discriminator between snow squall days and ordinary winter days (median 36 J/kg in squall cases, under 50 for most). Hidden under 5 J/kg."),
+    P("fgen925", "925 hPa frontogenesis", "squall", "K/100km/3h", "u8", 0.25, -32, "Fgen", -10, 20, decimals=1, diverging=True,
+      contours=[[2, "2"], [5, "5"], [10, "10"]],
+      why="Petterssen frontogenesis at 925 hPa. Snow squalls form along sharp low-level fronts and troughs, so narrow strips of strong frontogenesis in the lowest kilometer or so show where the lift is. This is the low-level partner of the 850-700 hPa product under Lift, forcing and banding. 3 km frontogenesis is noisy; trust long continuous strips."),
+
     # ------------------------------------------------------------------------------------------- wind
     P("wchill", "Wind chill", "sfc", "°F", "u8", 0.5, -60, "Temp", -30, 40, contours=[[0, "0°F"], [-20, "-20°F"]], decimals=0,
       why="NWS wind chill from the 2 m temperature and 10 m wind. Only defined at 50°F and below with winds of 3 mph or more."),
@@ -213,19 +231,32 @@ SNOW_BREAKS = [0.1, 1, 2, 3, 4, 6, 8, 12, 18, 24, 30, 36]
 # lower edge (mph) of each class of the NWS Portland/Gray maximum wind gust legend: 0-5, 6-10, 11-15, 16-20, 21-25, 26-30, 31-35, 36-40, 41-45, 46-50, 51-60, 61-70, 71-80, 81-100, 101-120, 121-140, 141-150
 WIND_BREAKS = [0, 6, 11, 16, 21, 26, 31, 36, 41, 46, 51, 61, 71, 81, 101, 121, 141]
 QPF_BREAKS = [0.01, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 10, 15, 20, 30]
+# menu regrouping: where a product lives in the menu, independent of where it is defined above
+_REGROUP = {
+    "metw": "layers", "retw": "layers",                     # melting and refreezing energy belong with the melting layer
+    "pwat": "moist", "refc": "moist", "rh700": "moist",     # radar and moisture together
+    "mslp": "wind",                                         # surface pressure sits with surface wind
+    "ws850": "aloft",                                       # an upper-air wind
+    "mucape": "stab",                                       # CAPE is stability
+    "ctt": "growth",                                        # cloud-top temperature is about ice nucleation and snow growth
+}
+for _k, _g in _REGROUP.items():
+    BY_KEY[_k].group = _g
+
+
 _TWEAKS = {
     "snod": dict(ramp="Snow", breaks=SNOW_BREAKS),
     "slr": dict(mask_precip=True, hidden=True, group="slr", label="Kuchera snow-to-liquid ratio"),
     "asnow": dict(hidden=True, ramp="Snow", breaks=SNOW_BREAKS),
     "qpf": dict(label="Total liquid precipitation (QPF)", ramp="QPF", breaks=QPF_BREAKS),
-    "wind10": dict(ramp="Wind", breaks=WIND_BREAKS), "gust": dict(ramp="Wind", breaks=WIND_BREAKS), "ws850": dict(ramp="Wind", breaks=WIND_BREAKS),
+    "wind10": dict(ramp="Wind", breaks=WIND_BREAKS), "gust": dict(ramp="Wind", breaks=WIND_BREAKS), "ws850": dict(ramp="Wind", breaks=WIND_BREAKS), "sq_wind": dict(ramp="Wind", breaks=WIND_BREAKS),
     "band_n": dict(ramp="YlOrRd", breaks=[1, 2, 3, 4]),
     "mpv75": dict(center=0), "mpv87": dict(center=0),
     "refc": dict(clear_below=9),
     "t2m": dict(vmin=-20, vmax=70), "td2m": dict(vmin=-20, vmax=70), "tw2m": dict(vmin=-20, vmax=70),
 
     "thk1000500": dict(center=540), "thk1000850": dict(center=1300), "thk850700": dict(center=1540, contours=[[1500, "1500"], [1520, "1520"], [1540, "1540"], [1560, "1560"]]),
-    "fgen": dict(center=0), "dthe": dict(center=0),
+    "fgen": dict(center=0), "dthe": dict(center=0), "sq_dthe": dict(center=0), "fgen925": dict(center=0),
     "tadv925": dict(center=0), "tadv850": dict(center=0), "tadv_925_850": dict(center=0),
     "rb_sn": dict(mask_precip=True, clear_below=1), "rb_pl": dict(mask_precip=True, clear_below=1),
     "rb_zr": dict(mask_precip=True, clear_below=1), "rb_ra": dict(mask_precip=True, clear_below=1),

@@ -2,7 +2,7 @@
 
 Input arrays are 2-D (ny, nx) float32 on the model grid, with these keys (units as delivered by the GRIB files):
 
-  surface:  mucape J/kg, ltng flashes/km2/5min, maxuvv m/s, refd263 dBZ and refmx263 dBZ (hourly maximum) (all optional), t2 K, d2 K (or rh2 %), ps Pa, zs m, u10 v10 gust m/s, mslp Pa, vis m, refc dBZ, pwat mm, snod m, fz m (0 degC isotherm),
+  surface:  sbcape J/kg (surface-based CAPE), mucape J/kg, ltng flashes/km2/5min, maxuvv m/s, refd263 dBZ and refmx263 dBZ (hourly maximum) (all optional), t2 K, d2 K (or rh2 %), ps Pa, zs m, u10 v10 gust m/s, mslp Pa, vis m, refc dBZ, pwat mm, snod m, fz m (0 degC isotherm),
             crain csnow cicep cfrzr (0/1 flags), apcp1 mm (last hour), asnow m (accumulated since the start of the run)
   levels:   T[p] K, RH[p] %, OM[p] microbar/s  for p in LEVELS;  Z[p] m for p in Z_LEVELS;  U[p], V[p] m/s (grid-relative) for p in UV_LEVELS
   HYD:      {"cw","sn","gr","ci"} -> {p: kg/kg} for p in HYD_LEVELS: cloud water, snow, graupel, cloud ice mixing ratios (optional; the lightning ingredients are NaN without all four)
@@ -195,6 +195,26 @@ def derive(inp: dict, dx: float = 3000.0) -> dict:
                 ok = above(int(tag))
                 ue, ve = np.where(ok, ue, np.nan), np.where(ok, ve, np.nan)
         out[f"snd_u{tag}"], out[f"snd_v{tag}"] = np.asarray(ue, np.float32), np.asarray(ve, np.float32)
+
+    # snow squall ingredients (Banacos, Loconto and DeVoir 2014): 0-2 km AGL mean relative humidity, change of theta-e from the surface to 2 km AGL (negative = potentially unstable)
+    # and 0-2 km AGL mean wind speed; the parameter itself is formed in the browser (app.js, snsqValue) so each model keeps its own terms
+    z_agl_top = zs + 2000.0
+    the_prof = th.theta_e(prof["t"], prof["rh"], prof["p"])
+    out["sq_rh"] = th.layer_mean(prof["z"], prof["rh"], zs, 2000.0)
+    out["sq_dthe"] = (th.value_at_height(prof["z"], the_prof, z_agl_top) - the_prof[0]).astype(np.float32)
+    out["sq_wind"] = _nan(t2)
+    out["fgen925"] = _nan(t2)
+    if all(p in U and p in V for p in (925, 850, 700)):
+        zw, sw = [zs + 10.0], [np.hypot(_get(inp, "u10", t2), _get(inp, "v10", t2))]
+        for p in (925, 850, 700):
+            ok = above(p)
+            zw.append(np.where(ok, prof["z"][li[p] + 1], zs + 10.0))
+            sw.append(np.where(ok, np.hypot(np.asarray(U[p], np.float32), np.asarray(V[p], np.float32)), sw[0]))
+        zw = np.maximum.accumulate(np.stack(zw), axis=0)
+        out["sq_wind"] = th.layer_mean(zw, np.stack(sw), zs, 2000.0) * MS_TO_MPH
+        fg925 = th.frontogenesis(th.theta(T[li[925]], 925.0), np.asarray(U[925], np.float32), np.asarray(V[925], np.float32), dx)
+        out["fgen925"] = np.where(above(925), fg925, np.nan).astype(np.float32)
+    out["sbcape"] = _get(inp, "sbcape", t2)
 
     # wind, visibility, radar, snow depth
     u10, v10 = _get(inp, "u10", t2), _get(inp, "v10", t2)

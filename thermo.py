@@ -448,3 +448,36 @@ def dewpoint_from_rh(tc, rh):
     e = np.maximum(np.asarray(rh, np.float64), 0.5) / 100.0 * es_water(np.asarray(tc, np.float64))
     x = np.log(e / 6.112)
     return (243.5 * x / (17.67 - x)).astype(np.float32)
+
+
+# ----------------------------------------------------------------------------------------------- layers above ground
+def layer_mean(z, x, z_base, depth):
+    """Height-weighted mean of x over [z_base, z_base + depth] (m) for each column.  z and x have shape (L, ny, nx) with z rising along axis 0 (equal z on repeated levels is fine:
+    those segments have no thickness); x is interpolated linearly in height inside each segment.  Columns whose profile ends before the top are averaged over what exists."""
+    top = z_base + depth
+    num = np.zeros(z_base.shape, np.float64)
+    den = np.zeros(z_base.shape, np.float64)
+    for i in range(1, z.shape[0]):
+        z0, z1 = z[i - 1].astype(np.float64), z[i].astype(np.float64)
+        lo, hi = np.maximum(z0, z_base), np.minimum(z1, top)
+        w = np.clip(hi - lo, 0.0, None)
+        span = np.where(z1 - z0 > 0, z1 - z0, 1.0)
+        xa = x[i - 1] + (x[i] - x[i - 1]) * (lo - z0) / span
+        xb = x[i - 1] + (x[i] - x[i - 1]) * (hi - z0) / span
+        use = w > 0
+        num += np.where(use, w * 0.5 * (xa + xb), 0.0)
+        den += w
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(den > 0, num / den, np.nan).astype(np.float32)
+
+
+def value_at_height(z, x, z_target):
+    """x linearly interpolated to the height z_target (m, per column); NaN where the profile does not reach it."""
+    out = np.full(z_target.shape, np.nan, np.float64)
+    for i in range(1, z.shape[0]):
+        z0, z1 = z[i - 1].astype(np.float64), z[i].astype(np.float64)
+        hit = (z_target >= z0) & (z_target <= z1) & (z1 > z0)
+        f = np.where(hit, (z_target - z0) / np.where(z1 > z0, z1 - z0, 1.0), 0.0)
+        out = np.where(hit, x[i - 1] + (x[i] - x[i - 1]) * f, out)
+    return out.astype(np.float32)
+

@@ -85,6 +85,8 @@ const RAMPS = {
   Ice: ['#d9f0f7', '#a9d3ec', '#7fb0e4', '#6f8bd6', '#6a5fc4', '#522ea4', '#37096f'],
   // wind speed, mph: the 17 classes of the NWS Portland/Gray maximum wind gust legend (0-5 ... 141-150), colors sampled from it
   Wind: ['#103f78', '#225ea8', '#1d91c0', '#41b6c4', '#7fcdbb', '#b4d79e', '#dfff9e', '#ffffa6', '#ffe873', '#ffc400', '#ffaa00', '#ff5900', '#ff0000', '#a80000', '#6e0000', '#ffbee8', '#ff73df'],
+  // snow squall parameter 0.1 / 0.5 / 1 / 2 / 3 / 4: pale cyan through blue and indigo to deep magenta
+  Squall: ['#d8f1f7', '#92d0e8', '#4aa3d8', '#2e63b8', '#5a3a9e', '#8c1c7a'],
   // lightning / thundersnow indices 10 / 25 / 40 / 60 / 75 / 90: pale violet to deep violet
   Thunder: ['#efe6f7', '#d3b8ec', '#b387df', '#8f58c9', '#6a2fa8', '#3b0f78'],
   Drizzle: ['#f4a6c8', '#a4126e'],
@@ -213,6 +215,9 @@ const VIRTUAL = [
   { key: 'v_lpidx', label: 'Lightning production index (0-100)', group: 'thunder', first: true, kind: 'ltgidx', unit: '', ramp: 'Thunder', breaks: [10, 25, 40, 60, 75, 90], decimals: 0, mask_precip: true,
     legendNote: 'Under 25 unlikely · 25-60 some charging ingredients · 60+ ingredients together',
     why: 'Screening index for lightning in any precipitation, built from what the literature says mixed-phase charging needs. Weighted ingredients: charging-layer potential (eps times updraft squared between -10 and -20°C, 22%), upward graupel flux (12%), supercooled cloud water (8%), depth of ice and liquid together (8%), hourly maximum updraft (14%), hourly maximum reflectivity at the -10°C level (14%), elevated CAPE (12%), theta-e falling with height (6%) and a cold cloud top (4%). Ingredients are averaged over those the model provides, then multiplied by a gate that needs an echo at -10°C (10 to 20 dBZ). If the model itself makes lightning (0.1 to 1 on its threat scale) the index is at least 90% of that. Weights and cutoffs are my judgment from published studies. One check against satellite lightning (HRRR, the January 29, 2022 nor\'easter, 19 lightning blocks, all offshore convection, none in snow) gave AUC about 0.9 after I removed a depth gate and cut the cloud-top weight, so those two choices are fitted to that case. It has not been verified on thundersnow. Needs the -10 to -20°C layer to lie between 900 and 500 hPa, so it suits the cool season.' },
+  { key: 'v_snsq', label: 'Snow squall parameter (SNSQ)', group: 'squall', first: true, kind: 'snsq', unit: '', ramp: 'Squall', breaks: [0.1, 0.5, 1, 2, 3, 4], decimals: 1, clear_below: 0.1,
+    legendNote: 'Under 0.1 unlikely · about 1 a typical squall day · 2+ strong signal. Needs lift (a front or trough) to act on it',
+    why: 'The NWS Burlington snow squall parameter (Banacos, Loconto and DeVoir 2014): (0-2 km mean RH - 60%) / 15%, times (4 - theta-e change from the surface to 2 km AGL) / 4, times (0-2 km mean wind / 9 m/s). Moist air, low-level potential instability and strong low-level wind together. Zero where either of the first two terms is negative or the 2 m wet-bulb is above 1°C (33.8°F). In their 36-case study nearly every squall had a value of 0.1 or more, but many non-squall days do too: false alarms ran 40-50% for values under 1, so treat it as where squalls are possible, not where they are. It does not measure lift; check the 925 hPa frontogenesis and the wind gust and visibility products for a boundary. Not drawn where the parameter is under 0.1. Computed here with 3 km HRRR or RRFS fields; the authors note that finer-resolution input gives larger values, so do not compare with NWS Burlington maps value-for-value, and it has not been checked here against observed squalls.' },
   { key: 'v_tsnow', label: 'Thundersnow potential index (0-100)', group: 'thunder', after: 'v_lpidx', kind: 'tsnow', unit: '', ramp: 'Thunder', breaks: [10, 25, 40, 60, 75, 90], decimals: 0, mask_precip: true,
     legendNote: 'Under 25 unlikely · 25-60 some charging ingredients · 60+ ingredients together',
     why: 'The lightning production index, drawn only where the model has snow at the surface: Revised Bourgouin P(snow) from 30% to 70% opens the gate. Everything about the ingredients and weights is in the lightning production index description. Most winter storms score under 10 and draw nothing; read it alongside the ingredient maps in the same group.' },
@@ -225,7 +230,7 @@ const QPF_BREAKS = [0.01, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 10, 15, 20, 30]
 const ICE_BREAKS = [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1];
 const ICE_NOTE = ' The ice estimate is an approximation of my own, not the operational NWS FRAM: a surface at 0°C loses heat to the air by convection and evaporation (10 m model wind, model surface pressure, dew point), and the fraction of the freezing rain that can freeze with that heat is turned into flat-surface ice at 0.917 density. It ignores radiation, runoff, the heat the drops carry, and the extra ice that wires and branches collect, and it uses the model 10 m wind, which is stronger than the wind at the surface.';
 PERIODS.forEach((h, n) => {
-  const pz = n ? 'v_zi' + PERIODS[n - 1] : null, pi = n ? 'v_ice' + PERIODS[n - 1] : null;
+  const pz = n ? 'v_ice' + PERIODS[n - 1] : null;
   VIRTUAL.push({ key: 'v_zi' + h, label: `${h}-hour freezing rain (liquid)`, group: 'zrw', first: !pz, after: pz, kind: 'precip', hrs: h, unit: 'in', ramp: 'Purples', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1], decimals: 2, parts: [{ key: 'zr_le', mult: 1 }], contours: ZR_LINES,
     why: `Liquid that fell as freezing rain over the ${h} hour${h > 1 ? 's' : ''} ending at the valid time. This is water, not ice on the ground; the next product in each pair estimates the ice.` + (h >= 24 ? ' Later hours depend on the run: HRRR reaches 18 h in most cycles and RRFS about 36 h.' : '') });
   VIRTUAL.push({ key: 'v_ice' + h, label: `${h}-hour flat ice accretion (estimate)`, group: 'zrw', after: 'v_zi' + h, kind: 'precip', hrs: h, unit: 'in', ramp: 'Ice', breaks: ICE_BREAKS, decimals: 2, parts: [{ key: 'zr_ice', mult: 1 }], contours: ZR_LINES,
@@ -409,6 +414,16 @@ function ltgIdx(lpi, scw, gfx, depth, refd, cape, dthe, uvv, ctt, lt) {
   const base = gate * s / n, light = lt === lt ? 0.9 * ramp01(lt, 0.1, 1) : 0;
   return 100 * Math.max(base, light);
 }
+// Snow squall parameter (Banacos, Loconto and DeVoir 2014, NWS Burlington): moisture x low-level potential instability x low-level wind, each term scaled so a typical squall day is about 1.
+// rh = 0-2 km mean relative humidity (%), dthe = theta-e at 2 km AGL minus surface theta-e (K), wind = 0-2 km mean wind (mph), tw = 2 m wet-bulb (degF).  Zero if either of the first two
+// terms is negative (dry air, or stable low levels), and zero where the 2 m wet-bulb is above 1 C (33.8 F), too warm for snow.
+const SNSQ_KEYS = ['sq_rh', 'sq_dthe', 'sq_wind', 'tw2m'];
+function snsqValue(rh, dthe, wind, tw) {
+  if (rh !== rh || dthe !== dthe || wind !== wind) return NaN;
+  if (tw === tw && tw > 33.8) return 0;
+  const a = (rh - 60) / 15, b = (4 - dthe) / 4, c = wind / 20.13;     // 9 m/s = 20.13 mph
+  return a < 0 || b < 0 ? 0 : a * b * c;
+}
 // thundersnow: the same index, only where the model has snow at the surface (Revised Bourgouin P(snow) 30% opens the gate, 70% fully)
 const TSNOW_KEYS = ['qpf', 'rb_sn'].concat(LTG_KEYS);
 function tsLike(rb, ...a) {
@@ -458,6 +473,11 @@ async function modelField(spec, model, ti) {
       const r = snowLike(F[1][i], F[2][i], F[3][i], F[4][i], F[5][i], F[6][i]);
       o[i] = spec.part === 'support' ? (r[2] >= 25 ? r[1] : NaN) : r[0];
     }
+    return o;
+  }
+  if (spec.kind === 'snsq') {
+    const F = await Promise.all(SNSQ_KEYS.map((k) => getFrame(model, k, fi))), o = new Float32Array(G.N);
+    for (let i = 0; i < G.N; i++) o[i] = snsqValue(F[0][i], F[1][i], F[2][i], F[3][i]);
     return o;
   }
   if (spec.kind === 'tsnow' || spec.kind === 'ltgidx') {
@@ -943,6 +963,7 @@ function coverageNote(res, spec) {
 function updateAbout(spec) {
   const kindNote = {
     precip: spec.hrs ? `Sum of the hourly model output for the ${spec.hrs} hours ending at the valid time. The window set under Precipitation totals does not apply to this product.` : 'Totals are the sum of hourly model output over the window set under Precipitation totals.',
+    snsq: 'Computed for each model at the valid time from its 0-2 km humidity, theta-e and wind, then blended. Not limited to precipitation, as in the NWS Burlington maps, and hidden below 0.1.',
     ltgidx: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the precipitation cutoff under Options. An uncalibrated screening index: it ranks where lightning is more or less plausible and is not a probability or a flash rate.',
     tsnow: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the precipitation cutoff under Options and the type is snow. An uncalibrated screening index: it ranks where thundersnow is more or less plausible and is not a probability.',
     snowlik: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the precipitation cutoff under Options.',
@@ -1060,6 +1081,10 @@ async function pointSeries(spec, idx) {
       const g = (k) => cellValue(m, k, fi, idx), r = snowLike(await g('rb_sn'), await g('tw2m'), await g('ctt'), await g('dgz_sat'), await g('dgz_om'), await g('fgen'));
       const v = spec.part === 'support' ? (r[2] >= 25 ? r[1] : 0) : r[0];
       return v !== v ? 0 : v;
+    }
+    if (spec.kind === 'snsq') {
+      const L = await Promise.all(SNSQ_KEYS.map((k) => cellValue(m, k, fi, idx)));
+      return snsqValue(...L);
     }
     if (spec.kind === 'tsnow' || spec.kind === 'ltgidx') {
       const q = await cellValue(m, 'qpf', fi, idx);
@@ -1320,6 +1345,7 @@ function buildProductMenu() {
   const items = S.man.products.filter((p) => !p.hidden).map((p) => Object.assign({}, p));
   for (const v of VIRTUAL) {
     if (v.parts && !v.parts.every((q) => S.pby[q.key])) continue;
+    if (v.kind === 'snsq' && !SNSQ_KEYS.every((k) => S.pby[k])) continue;
     if ((v.kind === 'tsnow' || v.kind === 'ltgidx') && !TSNOW_KEYS.every((k) => S.pby[k])) continue;          // data from before this product existed: leave it out rather than fail
     const k = items.findIndex((p) => p.key === v.after);
     if (v.first) { const g = items.findIndex((p) => p.group === v.group); items.splice(g < 0 ? 0 : g, 0, v); }

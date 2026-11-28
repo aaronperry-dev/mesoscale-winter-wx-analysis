@@ -128,6 +128,8 @@ SFC_FIELDS = [
     ("apcp1", "APCP", "surface", "acc1"), ("asnow", "ASNOW", "surface", "accN"),
     # thundersnow ingredients: elevated (most unstable, lowest 255 mb) CAPE, the model's lightning threat (HRRR: instantaneous, RRFS: maximum over the last hour),
     # the hour's strongest updraft, and reflectivity at the -10 degC level (the mixed-phase charging region)
+    # snow squalls: surface-based CAPE, the best discriminator between squall days and ordinary winter days in the NWS Burlington study
+    ("sbcape", "CAPE", "surface", "inst"),
     ("mucape", "CAPE", "255-0 mb above ground", "inst"), ("ltng", "LTNG", "entire atmosphere", "instmax"),
     ("maxuvv", "MAXUVV", "100-1000 mb*", "max1"), ("refd263", "REFD", "263 K level", "inst"),
     # the hour's largest reflectivity at the -10 degC level (HRRR calls it REFD, RRFS MAXREF; "A|B" accepts either name)

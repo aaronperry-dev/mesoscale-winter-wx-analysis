@@ -624,3 +624,66 @@ def test_thundersnow_products_registered():
     # every key the browser index reads is a stored product
     keys_js = re.search(r"const LTG_KEYS = \[(.*?)\]", js).group(1)
     assert set(re.findall(r"'(\w+)'", keys_js)) <= keys
+
+
+def test_snow_squall_parameter_follows_banacos_2014():
+    js = _js()
+    fn = re.search(r"const SNSQ_KEYS = .*?\nfunction snsqValue\(.*?\n}\n", js, re.S).group(0)
+    prog = fn + """
+const r=(...a)=>{const v=snsqValue(...a);return v!==v?null:Math.round(v*1000)/1000};
+console.log(JSON.stringify({
+  // 75% RH -> 1, theta-e change 0 K -> 1, 9 m/s (20.13 mph) -> 1
+  unit: r(75,0,20.13,25),
+  // 90% RH -> 2, -4 K -> 2, 18 m/s -> 2
+  big: r(90,-4,40.26,25),
+  dry: r(55,-2,30,25),            // RH under 60%: zero
+  stable: r(80,4.5,30,25),        // theta-e rising by more than 4 K: zero
+  warm: r(80,-2,30,36),           // wet-bulb above 1 C: zero
+  edge: r(80,-2,30,33.8),         // exactly at the limit still counts
+  nodata: r(NaN,-2,30,25), nowb: r(80,-2,30,NaN)
+}));"""
+    out = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
+    assert out["unit"] == 1.0 and out["big"] == 8.0
+    assert out["dry"] == 0 and out["stable"] == 0 and out["warm"] == 0
+    assert out["edge"] > 0 and out["nodata"] is None and out["nowb"] > 0
+
+
+def test_layer_helpers_average_above_ground_levels():
+    z = np.stack([np.full((2, 2), v, np.float32) for v in (100, 600, 1100, 2100, 3100)])
+    x = z * 0.01
+    # linear profile: mean over 100..2100 m is the value at 1100 m
+    assert np.allclose(th.layer_mean(z, x, np.full((2, 2), 100.0), 2000.0), 11.0)
+    assert np.allclose(th.value_at_height(z, x, np.full((2, 2), 1600.0)), 16.0)
+    assert np.isnan(th.value_at_height(z, x, np.full((2, 2), 5000.0))).all()
+
+
+def test_snow_squall_products_registered_and_menu_groups_are_complete():
+    keys = {p.key: p for p in products.PRODUCTS}
+    for k in ("sq_rh", "sq_dthe", "sq_wind", "sbcape", "fgen925"):
+        assert keys[k].group == "squall"
+    groups = [g for g, _ in products.GROUPS]
+    assert len(groups) == len(set(groups))
+    assert all(p.group in groups for p in products.PRODUCTS)
+    assert keys["metw"].group == "layers" and keys["ctt"].group == "growth" and keys["mucape"].group == "stab"
+    assert ("sbcape", "CAPE", "surface", "inst") in build.SFC_FIELDS
+
+
+def test_derive_makes_the_snow_squall_ingredients():
+    inp = _derive_inputs()
+    inp["sbcape"] = np.full(inp["t2"].shape, 20.0, np.float32)
+    out = dv.derive(inp)
+    for k in ("sq_rh", "sq_dthe", "sq_wind", "fgen925", "sbcape"):
+        assert k in out and out[k].shape == inp["t2"].shape, k
+    assert out["sq_rh"][12, 12] == pytest.approx(95.0, abs=1.5)                        # the synthetic column is 95% everywhere aloft, a little drier at the surface
+    # winds: 10 m is about 5.4 m/s, 925-700 hPa are 12 m/s, so the 0-2 km mean is between them (about 11 m/s = 25 mph)
+    assert 5.4 * 2.2369 < out["sq_wind"][12, 12] < 12 * 2.2369
+    assert np.allclose(out["sbcape"], 20.0)
+    # below-ground 925 hPa: no frontogenesis there
+    inp["ps"] = inp["ps"] * 0 + 90000.0
+    assert np.isnan(dv.derive(inp)["fgen925"]).all()
+
+
+def test_every_diverging_product_has_a_center():
+    for p in products.PRODUCTS:
+        if p.diverging:
+            assert p.center is not None, p.key
