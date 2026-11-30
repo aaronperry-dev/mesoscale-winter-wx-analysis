@@ -11,6 +11,8 @@ from __future__ import annotations
 import numpy as np
 from scipy import ndimage
 
+from products import CRYSTAL_CODE as CC
+
 G = 9.80665
 RD = 287.04
 T0 = 273.15
@@ -448,6 +450,143 @@ def dewpoint_from_rh(tc, rh):
     e = np.maximum(np.asarray(rh, np.float64), 0.5) / 100.0 * es_water(np.asarray(tc, np.float64))
     x = np.log(e / 6.112)
     return (243.5 * x / (17.67 - x)).astype(np.float32)
+
+
+# ----------------------------------------------------------------------------------------------- snow crystal habit
+# The habit of an ice crystal growing from vapor depends mainly on the temperature it grows at, and on how supersaturated the air is: temperature picks plate-like or columnar
+# growth, supersaturation adds structure (Nakaya 1954; Kobayashi 1961; Magono and Lee 1966; Libbrecht 2005).  The zones below follow the cloud-tunnel results of Takahashi et al.
+# (1991, at water saturation): plates warmer than -4.0 degC, columns -4.0 to -8.1, plates -8.1 to about -22, with the most developed branching at -14.2 (Takahashi 2014).
+# Colder than -22 degC the laboratory papers disagree.  Takahashi (1991) and Libbrecht (2005) report columns, but Bailey and Hallett (2004, 2009), working in air at atmospheric pressure
+# and checking against aircraft and ground observations, find plate-like crystals, plates and plate-like polycrystals from -20 to about -40 degC with columns only a small
+# fraction, and a shift to columns and bullet rosettes just colder than -40; Hueholt et al. (2022) adopt that.  I follow Bailey and Hallett: plate-like to -40, columnar beyond.
+# Their polycrystals are not a class here, so the plate-like polycrystals of -22 to -40 show up as plates (low supersaturation) and sector plates (higher), the closest classes.
+#
+# The vertical axis here is s, the fraction of the way from ice saturation (0) to water saturation (1) at the layer's temperature.  The laboratory diagrams run on past water
+# saturation, and the real dendrites and fernlike crystals need that (Hueholt et al.: roughly 101.5 % relative to water, or the tunnel's ventilated crystals at about 0.15 g/m3 over ice),
+# but air that holds cloud droplets sits at about water saturation, so s = 1 is as far as a model column goes and the high-s thresholds are a proxy for "at or near water saturation".
+# The boundaries in s are my reading of the published diagrams, not a fit to observations.
+HABIT_T = (-4.0, -6.0, -8.1, -22.4, -40.0)      # zone edges, degC: warm plates | needles and columns | hollow columns | plates | plate-like polycrystals | cold columns
+DENDRITE_T = (-18.0, -12.0)                    # branched growth, side-branched in Hueholt et al.: -12 to -18 (Takahashi: sectors outside -12.5 to -16.3 at water saturation)
+FERN_T = (-15.0, -13.5)                        # fernlike, dense side-branches: -13.8 to -14.5 at water saturation, best developed at -14.2 (Takahashi 2014)
+# relative mass growth rate at a fixed supersaturation (two peaks, near -6 for needles and columns and near -15 for plates and dendrites, a dip near -10, slow when very cold).
+# Shaped after the mass-growth-versus-temperature curves of Takahashi et al. (1991); the numbers are my approximation.
+GROWTH_T = np.array([-60, -40, -30, -26, -22, -20, -18, -16, -14, -12, -10, -8, -6, -4, -2, 0], np.float32)
+GROWTH_R = np.array([0.15, 0.3, 0.5, 0.7, 1.0, 1.3, 1.9, 2.8, 2.8, 1.8, 0.9, 1.2, 1.6, 1.2, 0.7, 0.2], np.float32)
+RV = 461.5                                     # J/kg/K, water vapor
+
+
+def ice_supersaturation(tc, rh):
+    """(s, excess): s is the fraction of the way from ice saturation (0) to water saturation (1) for air at tc (degC) with relative humidity rh (% with respect to water),
+    clipped to 0..1; excess is the vapor density above ice saturation in g/m3 (0 where the air is not supersaturated).  Only meaningful below 0 degC."""
+    tc = np.asarray(tc, np.float64)
+    esw = es_water(tc)
+    esi = es_ice(np.minimum(tc, 0.0))
+    de = np.clip(np.asarray(rh, np.float64), 0.0, 100.0) / 100.0 * esw - esi         # hPa
+    s = np.clip(de / np.maximum(esw - esi, 1e-3), 0.0, 1.0)
+    excess = np.maximum(de, 0.0) * 100.0 / (RV * (tc + T0)) * 1000.0
+    return s.astype(np.float32), excess.astype(np.float32)
+
+
+def habit_class(tc, s):
+    """Crystal habit class code (products.CRYSTAL_CODE, 1-12) for growth at temperature tc (degC) and ice supersaturation fraction s (0 = ice saturated, 1 = water saturated).
+
+    Capped columns are not here: they are a growth-history class (see snow_crystal)."""
+    tc, s = np.broadcast_arrays(np.asarray(tc, np.float32), np.asarray(s, np.float32))
+    pick = lambda edges, codes: np.select([s < e for e in edges], [CC[k] for k in codes[:-1]], CC[codes[-1]])
+    e0, e1, e2, e3, e4 = HABIT_T
+    in_d = (tc >= DENDRITE_T[0]) & (tc <= DENDRITE_T[1])
+    in_f = (tc >= FERN_T[0]) & (tc <= FERN_T[1])
+    plate_hi = np.where(in_f & (s >= 0.93), CC["fern_dendrite"], np.where(in_d, CC["stellar_dendrite"], CC["stellar_plate"]))
+    plate = np.where(s >= 0.80, plate_hi, pick((0.40, 0.60, 0.80), ("hex_plate", "sector_plate", "stellar_plate", "stellar_plate")))
+    out = np.where(tc > e0, pick((0.35, 0.75), ("hex_plate", "simple_star", "stellar_dendrite")),
+          np.where(tc > e1, pick((0.30, 0.55), ("simple_prism", "solid_column", "needle")),
+          np.where(tc > e2, pick((0.30, 0.65), ("simple_prism", "solid_column", "hollow_column")),
+          np.where(tc > e3, plate,
+          np.where(tc > e4, pick((0.50,), ("hex_plate", "sector_plate")),                                       # plate-like polycrystals, Bailey and Hallett
+                   pick((0.30, 0.65, 0.90), ("simple_prism", "solid_column", "hollow_column", "bullet_rosette")))))))
+    return out.astype(np.uint8)
+
+
+def snow_crystal(t, rh, dz, rhi_min=90.0, share_min=0.35, gr_path=None, sn_path=None, gr_share=0.30, gr_min=0.02):
+    """Dominant snow crystal habit of each column of a padded profile (L, ny, nx), surface at index 0 (see build_profile).
+
+    Every layer below 0 degC is given a habit from its mean temperature and ice supersaturation (habit_class).  Layers are weighted by the vapor they have to give: the excess
+    vapor density over ice saturation, times the layer depth, times a relative growth rate that peaks in the two classic growth zones (GROWTH_R), so a saturated dendritic
+    growth zone outweighs a deeper but slower layer.  The class with the largest total weight wins.  Where no layer is supersaturated, layers that are nearly saturated with
+    respect to ice (RHi at or above rhi_min) are weighted by depth alone, so a cloud at ice saturation still reports plates or prisms.  The weight is spread over the layers of
+    the whole column up to the top of the profile (500 hPa).
+
+    Capped columns record a growth history, a column that grows in one layer and gets plates on its ends in another (Magono and Lee 1966; Libbrecht 2005).  They replace the
+    winner when columnar growth in the -4 to -8 degC column zone (solid columns, hollow columns or needles, not plain prisms) and growth in the -8 to -22 degC plate zone each hold at
+    least share_min of the total weight, i.e. when neither history clearly wins.  It is a heuristic: a column profile carries no parcel trajectory.
+
+    Graupel is a rimed class, not a place on the diagram (Magono and Lee 1966, class R, graupel-like snow): a crystal that collects enough supercooled droplets stops looking like
+    its habit.  Habit diagrams cannot say that, but the model's own hydrometeors can: when gr_path (the column graupel, kg/m2) is at least gr_min and at least gr_share of
+    gr_path + sn_path (graupel plus snow), the column is called graupel and keeps the growth temperature and supersaturation of the habit it would otherwise have had.  Without
+    those two fields (older data, or a model run without graupel output) no cell is called graupel.  Lightly rimed crystals keep their habit.
+
+    Returns dict(cry, cry_t, cry_s): the class code (0 where the column has no layer to grow crystals), the weighted mean temperature (degC) and the weighted mean ice
+    supersaturation fraction (0-1, returned as percent of the way to water saturation) of the layers that grew the winning habit.
+    """
+    L = t.shape[0]
+    shape = t.shape[1:]
+    nc = len(CC)
+    J, I = np.indices(shape)
+    acc = {k: (np.zeros((nc + 1,) + shape, np.float32), np.zeros((nc + 1,) + shape, np.float32), np.zeros((nc + 1,) + shape, np.float32)) for k in ("main", "fall")}
+    plate_w = np.zeros(shape, np.float32)
+    col_w = np.zeros(shape, np.float32)
+    cols = np.array([CC["solid_column"], CC["hollow_column"], CC["needle"]])    # columnar habits that need real supersaturation, not the plain prism of a weak one
+    for i in range(1, L):
+        d = dz[i]
+        tm = 0.5 * (t[i - 1] + t[i])
+        rm = np.clip(0.5 * (rh[i - 1] + rh[i]), 0.0, 100.0)
+        ok = (d > 1.0) & (tm < 0.0)
+        s, excess = ice_supersaturation(tm, rm)
+        rate = np.interp(tm, GROWTH_T, GROWTH_R).astype(np.float32)
+        w_main = np.where(ok, excess * d * rate, 0.0).astype(np.float32)
+        rhi = rh_ice(np.minimum(tm, 0.0), rm)
+        w_fall = np.where(ok & (rhi >= rhi_min), d * rate * 1e-3, 0.0).astype(np.float32)
+        cls = habit_class(tm, s).astype(np.intp)
+        cls_f = habit_class(tm, np.zeros_like(s)).astype(np.intp)
+        for name, w, c, sv in (("main", w_main, cls, s), ("fall", w_fall, cls_f, np.zeros_like(s))):
+            W, WT, WS = acc[name]
+            W[c, J, I] += w
+            WT[c, J, I] += w * tm
+            WS[c, J, I] += w * sv
+        plate_w += np.where((tm <= HABIT_T[2]) & (tm > HABIT_T[3]), w_main, 0.0)
+        col_w += np.where((tm <= HABIT_T[0]) & (tm > HABIT_T[2]) & np.isin(cls, cols), w_main, 0.0)
+    W, WT, WS = acc["main"]
+    tot = W.sum(axis=0)
+    use_main = tot > 0.05                                                  # g/m2 x relative rate: any real supersaturation at all
+    Wf, WTf, WSf = acc["fall"]
+    W, WT, WS = (np.where(use_main[None], a, b) for a, b in ((W, Wf), (WT, WTf), (WS, WSf)))
+    tot = W.sum(axis=0)
+    has = tot > 0
+    # the two dendrite classes only differ by where in the growth zone the weight sits, so they compete as one family and the larger share names the winner
+    sd, fd = CC["stellar_dendrite"], CC["fern_dendrite"]
+    G, GT, GS = W.copy(), WT.copy(), WS.copy()
+    for A in (G, GT, GS):
+        A[sd] += A[fd]
+        A[fd] = 0.0
+    best = np.argmax(G, axis=0)
+    pick = lambda A: np.take_along_axis(A, best[None], axis=0)[0]
+    wb = np.maximum(pick(G), 1e-12)
+    cry = np.where((best == sd) & (W[fd] >= W[sd]), fd, best)
+    cry = np.where(has, cry, 0)
+    cry_t = pick(GT) / wb
+    cry_s = pick(GS) / wb
+    capped = use_main & (plate_w >= share_min * tot) & (col_w >= share_min * tot)
+    if capped.any():
+        tt = np.maximum(tot, 1e-12)
+        cry = np.where(capped, CC["capped_column"], cry)
+        cry_t = np.where(capped, WT.sum(axis=0) / tt, cry_t)
+        cry_s = np.where(capped, WS.sum(axis=0) / tt, cry_s)
+    if gr_path is not None and sn_path is not None:
+        gp, sp = np.nan_to_num(np.asarray(gr_path, np.float32)), np.nan_to_num(np.asarray(sn_path, np.float32))
+        graupel = has & (gp >= gr_min) & (gp >= gr_share * (gp + sp))
+        cry = np.where(graupel, CC["graupel"], cry)
+    nan = np.float32(np.nan)
+    return dict(cry=cry.astype(np.float32), cry_t=np.where(has, cry_t, nan).astype(np.float32), cry_s=np.where(has, 100.0 * cry_s, nan).astype(np.float32))
 
 
 # ----------------------------------------------------------------------------------------------- layers above ground

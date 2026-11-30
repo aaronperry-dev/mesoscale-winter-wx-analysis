@@ -77,6 +77,19 @@ def lightning_ingredients(HYD, T, OM, ps, shape) -> dict:
     return {k: np.asarray(v, np.float32) for k, v in out.items()}
 
 
+def graupel_paths(HYD, ps, shape):
+    """(graupel, snow) column paths in kg/m2 over the 900-500 hPa hydrometeor levels (only where the level is above ground), or (None, None) without model hydrometeors."""
+    if not HYD or any(n not in HYD for n in ("sn", "gr")):
+        return None, None
+    gr, sn = np.zeros(shape, np.float32), np.zeros(shape, np.float32)
+    for p in HYD_LEVELS:
+        ok = ps > (p + 1.0)
+        g, s = (np.nan_to_num(np.asarray(HYD[n][p], np.float32)) for n in ("gr", "sn"))
+        gr += np.where(ok, g * 2500.0 / th.G, 0.0)
+        sn += np.where(ok, s * 2500.0 / th.G, 0.0)
+    return gr, sn
+
+
 def derive(inp: dict, dx: float = 3000.0) -> dict:
     """Compute every product in products.PRODUCTS (except hourly asnow, which needs the previous frame) on the full input window."""
     t2 = np.asarray(inp["t2"], np.float32)
@@ -144,6 +157,8 @@ def derive(inp: dict, dx: float = 3000.0) -> dict:
     out["dgz_om"] = d["dgz_omega"]
     out["dgz_oprh"] = d["dgz_oprh"]
     out["pwat"] = pw_in
+    gr_path, sn_path = graupel_paths(inp.get("HYD"), ps, t2.shape)
+    out.update(th.snow_crystal(prof["t"], prof["rh"], prof["dz"], gr_path=gr_path, sn_path=sn_path))          # dominant crystal habit (graupel where the model rimes heavily), and the temperature and supersaturation it grew at
 
     # dynamics
     out["om700"] = np.where(above(700), OM[li[700]], np.nan).astype(np.float32)

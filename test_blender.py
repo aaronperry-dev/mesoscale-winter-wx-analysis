@@ -687,3 +687,224 @@ def test_every_diverging_product_has_a_center():
     for p in products.PRODUCTS:
         if p.diverging:
             assert p.center is not None, p.key
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------- snow crystal habit
+def _rh_for_fraction(f, tfun):
+    """Profile RH (% over water) that sits a fraction f of the way from ice saturation to water saturation at every level below 0 C."""
+    def g(pp):
+        t = tfun(pp)
+        if t >= 0:
+            return 95.0
+        esw, esi = float(th.es_water(t)), float(th.es_ice(t))
+        return 100.0 * (esi + f * (esw - esi)) / esw
+    return g
+
+
+def _cry_profile(tfun, rhfun, psfc=1000.0):
+    p = np.arange(1000, 499, -25, dtype=np.float32)
+    t = np.array([tfun(pp) for pp in p], np.float32).reshape(-1, 1, 1)
+    r = np.array([rhfun(pp) for pp in p], np.float32).reshape(-1, 1, 1)
+    return th.build_profile(p, t, r, np.zeros_like(t), np.full((1, 1), psfc, np.float32), np.zeros((1, 1), np.float32),
+                            np.full((1, 1), tfun(psfc), np.float32), np.full((1, 1), rhfun(psfc), np.float32))
+
+
+def _cry(tfun, rhfun):
+    pf = _cry_profile(tfun, rhfun)
+    return th.snow_crystal(pf["t"], pf["rh"], pf["dz"])
+
+
+def test_crystal_classes_are_twelve_paired_colors_plus_gray_graupel_with_codes_one_to_thirteen():
+    cl = products.CRYSTAL_CLASSES
+    assert len(cl) == 13 and sorted(products.CRYSTAL_CODE.values()) == list(range(1, 14)) and cl[-1]["key"] == "graupel"
+    paired = ["#a6cee3", "#1f78b4", "#b2df8a", "#33a02c", "#fb9a99", "#e31a1c", "#fdbf6f", "#ff7f00", "#cab2d6", "#6a3d9a", "#ffff99", "#b15928"]       # ColorBrewer Paired, n = 12
+    assert sorted(c["color"].lower() for c in cl[:12]) == sorted(paired) and cl[12]["color"] not in paired
+    assert len({c["key"] for c in cl}) == 13
+
+
+def test_ice_supersaturation_limits():
+    s, ex = th.ice_supersaturation(np.float32(-15.0), np.float32(100.0))
+    assert float(s) == pytest.approx(1.0, abs=1e-4) and 0.05 < float(ex) < 0.5            # water saturation at -15 C holds about 0.17 g/m3 over ice saturation
+    esw, esi = float(th.es_water(-15.0)), float(th.es_ice(-15.0))
+    s, ex = th.ice_supersaturation(np.float32(-15.0), np.float32(100.0 * esi / esw))
+    assert float(s) == pytest.approx(0.0, abs=1e-3) and float(ex) == pytest.approx(0.0, abs=1e-3)
+    s, ex = th.ice_supersaturation(np.float32(-15.0), np.float32(40.0))
+    assert float(s) == 0.0 and float(ex) == 0.0                                            # below ice saturation: nothing to deposit
+
+
+@pytest.mark.parametrize("tc,s,name", [
+    (-1.5, 0.1, "hex_plate"), (-2.5, 0.5, "simple_star"), (-2.0, 0.95, "stellar_dendrite"),
+    (-5.0, 0.1, "simple_prism"), (-5.0, 0.4, "solid_column"), (-5.0, 0.8, "needle"),
+    (-8.0, 0.1, "simple_prism"), (-8.0, 0.5, "solid_column"), (-8.0, 0.9, "hollow_column"),
+    (-12.0, 0.2, "hex_plate"), (-12.0, 0.5, "sector_plate"), (-12.0, 0.7, "stellar_plate"), (-15.0, 0.85, "stellar_dendrite"), (-15.0, 0.97, "fern_dendrite"),
+    (-20.0, 0.9, "stellar_plate"), (-25.0, 0.3, "hex_plate"), (-25.0, 0.6, "sector_plate"), (-35.0, 0.97, "sector_plate"),
+    (-45.0, 0.1, "simple_prism"), (-45.0, 0.5, "solid_column"), (-45.0, 0.8, "hollow_column"), (-45.0, 0.97, "bullet_rosette"),
+    (-3.9, 0.1, "hex_plate"), (-4.1, 0.1, "simple_prism"), (-8.0, 0.5, "solid_column"), (-8.2, 0.2, "hex_plate"),
+])
+def test_habit_diagram_regions(tc, s, name):
+    assert int(th.habit_class(np.float32(tc), np.float32(s))) == products.CRYSTAL_CODE[name]
+
+
+def test_snow_crystal_columns_follow_the_diagram():
+    # a deep, saturated cloud through the dendritic growth zone: dendrites; the same cloud at only 40% of the way to water saturation: plates
+    lin = lambda t0, rate: (lambda pp: t0 - (1000 - pp) * rate)
+    sat = _cry(lin(-4, 0.05), _rh_for_fraction(1.0, lin(-4, 0.05)))
+    assert int(sat["cry"][0, 0]) in (products.CRYSTAL_CODE["stellar_dendrite"], products.CRYSTAL_CODE["fern_dendrite"])
+    assert -18 <= float(sat["cry_t"][0, 0]) <= -10 and float(sat["cry_s"][0, 0]) > 80
+    weak = _cry(lin(-4, 0.05), _rh_for_fraction(0.4, lin(-4, 0.05)))
+    assert int(weak["cry"][0, 0]) in (products.CRYSTAL_CODE["hex_plate"], products.CRYSTAL_CODE["sector_plate"], products.CRYSTAL_CODE["solid_column"], products.CRYSTAL_CODE["simple_prism"])
+    # a shallow cloud confined to -4 to -6 C, near water saturation: needles
+    shallow = lambda pp: 99.0 if pp >= 900 else 15.0
+    nd = _cry(lin(-3, 0.02), shallow)
+    assert int(nd["cry"][0, 0]) in (products.CRYSTAL_CODE["needle"], products.CRYSTAL_CODE["solid_column"], products.CRYSTAL_CODE["hollow_column"], products.CRYSTAL_CODE["simple_prism"])
+    # nothing to grow: dry, or above freezing everywhere
+    assert int(_cry(lin(-8, 0.04), lambda pp: 30.0)["cry"][0, 0]) == 0
+    assert int(_cry(lin(15, 0.02), lambda pp: 95.0)["cry"][0, 0]) == 0                        # +5 C even at 500 hPa
+
+
+def test_snow_crystal_outputs_are_finite_and_in_range_on_a_grid():
+    out = dv.derive(_derive_inputs())
+    for k in ("cry", "cry_t", "cry_s"):
+        assert k in out and np.isfinite(out[k]).all(), k
+    assert out["cry"].min() >= 0 and out["cry"].max() <= 12 and np.allclose(out["cry"], np.round(out["cry"]))
+    assert out["cry_s"].min() >= 0 and out["cry_s"].max() <= 100 + 1e-3
+    assert (out["cry_t"][out["cry"] > 0] < 0).all()                      # crystals only grow below freezing
+
+
+def test_crystal_products_registered_and_survive_the_u8_round_trip():
+    keys = {p.key for p in products.PRODUCTS}
+    assert {"cry", "cry_t", "cry_s"} <= keys and "crystal" in [g[0] for g in products.GROUPS]
+    p = products.BY_KEY["cry"]
+    assert p.hidden and p.dtype == "u8" and p.scale == 1 and p.offset == 0
+    codes = np.arange(0, 13, dtype=np.float32).reshape(1, 1, 13)
+    raw = np.frombuffer(zlib.decompress(build.encode_stack(codes, p)), np.uint8).copy()
+    raw = np.cumsum(raw, dtype=np.uint8)                                                      # undo the delta along x, as the browser does
+    assert np.array_equal(raw.astype(np.float32) * p.scale + p.offset, codes.ravel())
+
+
+def test_js_crystal_table_matches_python():
+    js = _js()
+    block = re.search(r"const CRYSTALS = \[(.*?)\n\];", js, re.S).group(1)
+    rows = re.findall(r"key: '(\w+)', label: '([^']+)', color: '(#[0-9a-f]{6})'", block)
+    assert [(k, lab, col) for k, lab, col in rows] == [(c["key"], c["label"], c["color"]) for c in products.CRYSTAL_CLASSES]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_crystal_icons_and_vote_in_the_browser_code():
+    js = _js()
+    block = re.search(r"// <crystal-block>(.*?)// </crystal-block>", js, re.S).group(1)
+    prog = block + """
+const out = { vote: [crystalVote(3, 5, .5, .5, 0), crystalVote(3, 5, .5, .5, 1), crystalVote(3, 5, .7, .3, 1), crystalVote(3, 0, .5, .5, 0), crystalVote(0, 4, .5, .5, 0),
+  crystalVote(3, 5, 0, 1, 0), crystalVote(0, 0, .5, .5, 0), crystalVote(3, 5, 1, 0, 1)], svg: {} };
+for (const c of CRYSTALS) { const s = iconSvg(c.key, c.color, 24); out.svg[c.key] = [s.startsWith('<svg'), (s.match(/<polygon|<path/g) || []).length, /NaN|undefined/.test(s)]; }
+console.log(JSON.stringify(out));
+"""
+    out = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
+    assert out["vote"] == [3, 5, 3, 3, 4, 5, 0, 3]
+    for k, (is_svg, n, bad) in out["svg"].items():
+        assert is_svg and n >= 2 and not bad, k
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------- loading and caching
+def test_stamp_gives_every_asset_url_its_own_content_hash(tmp_path):
+    import stamp
+    for name in ("index.html", "style.css", "app.js", "leaflet.js", "leaflet.css", "basemap.js", "basemap.json", "sw.js"):
+        src = HERE / name
+        (tmp_path / name).write_bytes(src.read_bytes())
+    first = stamp.stamp(tmp_path)
+    html = (tmp_path / "index.html").read_text()
+    assert "__V:" not in html and "__BUILD__" not in html
+    for name in ("style.css", "app.js", "leaflet.js", "leaflet.css", "basemap.js"):
+        assert f'{name}?v={first[name]}"' in html, name
+    assert f'window.BUILD = "{first["basemap.json"]}"' in html
+    # the same files hash the same, and changing one file changes only its own hash
+    (tmp_path / "index.html").write_text((HERE / "index.html").read_text())
+    assert stamp.stamp(tmp_path) == first
+    (tmp_path / "app.js").write_text((HERE / "app.js").read_text() + "\n// edit\n")
+    (tmp_path / "index.html").write_text((HERE / "index.html").read_text())
+    second = stamp.stamp(tmp_path)
+    assert second["app.js"] != first["app.js"] and all(second[k] == first[k] for k in first if k != "app.js")
+
+
+def test_stamp_complains_about_a_missing_file(tmp_path):
+    import stamp
+    (tmp_path / "index.html").write_text('<script src="nothing.js?v=__V:nothing.js__"></script>')
+    with pytest.raises(FileNotFoundError):
+        stamp.stamp(tmp_path)
+
+
+def test_workflow_stamps_assets_and_ships_the_service_worker():
+    y = (HERE / ".github" / "workflows" / "update.yml").read_text()
+    assert "python stamp.py site" in y and "sw.js" in y and "__BUILD__" not in y
+    assert "cache: pip" in y
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_service_worker_parses_and_the_page_registers_it():
+    subprocess.run(["node", "--check", str(HERE / "sw.js")], check=True)
+    assert "register('sw.js')" in _js()
+    sw = (HERE / "sw.js").read_text()
+    assert "data/" in sw and "manifest.json" in sw                 # data files cache-first by run, the manifest network-first
+
+
+def test_index_html_has_the_hooks_app_js_needs():
+    html = (HERE / "index.html").read_text()
+    js = _js()
+    ids = set(re.findall(r"\$\('#([A-Za-z][\w-]*)'\)", js))
+    have = set(re.findall(r'id="([^"]+)"', html))
+    created = {"toastBtn", "lgCanvas", "lgMin"}                    # made by the script itself
+    missing = sorted(i for i in ids if i not in have and i not in created)
+    assert not missing, missing
+
+
+def test_capped_column_needs_both_a_column_layer_and_a_plate_layer():
+    lin = lambda t0, rate: (lambda pp: t0 - (1000 - pp) * rate)
+    t = lin(-3, 0.04)
+    near_water = lambda pp: tb_rh(t, 1.0, pp) if t(pp) > -12 else 20.0                  # column zone moist, plate zone cut off at -12 C
+    out = _cry(t, near_water)
+    assert int(out["cry"][0, 0]) == products.CRYSTAL_CODE["capped_column"]
+    deep = _cry(t, _rh_for_fraction(1.0, t))                                            # saturated through the whole plate and dendrite zone: plates and dendrites win
+    assert int(deep["cry"][0, 0]) != products.CRYSTAL_CODE["capped_column"]
+
+
+def tb_rh(t, f, pp):
+    return _rh_for_fraction(f, t)(pp)
+
+
+def test_cold_habits_follow_bailey_and_hallett_plate_like_to_minus_forty_then_columns():
+    for tc in (-25.0, -30.0, -38.0):
+        assert int(th.habit_class(np.float32(tc), np.float32(0.9))) in (products.CRYSTAL_CODE["hex_plate"], products.CRYSTAL_CODE["sector_plate"])
+    for tc in (-42.0, -55.0):
+        assert int(th.habit_class(np.float32(tc), np.float32(0.9))) in (products.CRYSTAL_CODE["hollow_column"], products.CRYSTAL_CODE["bullet_rosette"])
+
+
+def test_graupel_is_called_from_the_models_graupel_to_snow_ratio_and_keeps_the_growth_conditions():
+    lin = lambda t0, rate: (lambda pp: t0 - (1000 - pp) * rate)
+    t = lin(-3, 0.05)
+    pf = _cry_profile(t, _rh_for_fraction(1.0, t))
+    base = th.snow_crystal(pf["t"], pf["rh"], pf["dz"])
+    one = lambda v: np.full((1, 1), v, np.float32)
+    gr = th.snow_crystal(pf["t"], pf["rh"], pf["dz"], gr_path=one(0.05), sn_path=one(0.10))                     # a third of the frozen mass is graupel
+    assert int(gr["cry"][0, 0]) == products.CRYSTAL_CODE["graupel"]
+    assert float(gr["cry_t"][0, 0]) == pytest.approx(float(base["cry_t"][0, 0]))
+    few = th.snow_crystal(pf["t"], pf["rh"], pf["dz"], gr_path=one(0.05), sn_path=one(0.40))                    # graupel is a small share: the habit stays
+    assert int(few["cry"][0, 0]) == int(base["cry"][0, 0]) != products.CRYSTAL_CODE["graupel"]
+    tiny = th.snow_crystal(pf["t"], pf["rh"], pf["dz"], gr_path=one(0.005), sn_path=one(0.0))                   # a share of 100% but almost no mass
+    assert int(tiny["cry"][0, 0]) == int(base["cry"][0, 0])
+    dry = th.snow_crystal(pf["t"], pf["rh"] * 0 + 20.0, pf["dz"], gr_path=one(0.5), sn_path=one(0.0))           # no cloud, no class
+    assert int(dry["cry"][0, 0]) == 0
+
+
+def test_graupel_paths_integrate_the_pressure_level_hydrometeors():
+    ps = np.full((1, 1), 1000.0, np.float32)
+    HYD = {"gr": {p: np.full((1, 1), 1e-4, np.float32) for p in dv.HYD_LEVELS}, "sn": {p: np.full((1, 1), 3e-4, np.float32) for p in dv.HYD_LEVELS}}
+    g, s = dv.graupel_paths(HYD, ps, (1, 1))
+    n = len(dv.HYD_LEVELS)
+    assert float(g[0, 0]) == pytest.approx(n * 1e-4 * 2500.0 / th.G, rel=1e-4) and float(s[0, 0]) == pytest.approx(3 * float(g[0, 0]), rel=1e-4)
+    assert dv.graupel_paths(None, ps, (1, 1)) == (None, None)
+
+
+def test_snow_only_crystal_products_are_gated_in_the_browser_code():
+    js = _js()
+    assert "const snowOK = (sn, pl) => sn >= S.cryP" in js and "spec.mask_snow ? snowGate" in js and "snowOK(s, l)" in js
+    assert {p.key for p in products.PRODUCTS if p.mask_snow} == {"cry_t", "cry_s"}

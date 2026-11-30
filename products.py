@@ -8,7 +8,8 @@ Storage:  value = raw * scale + offset, clipped to the representable range.  dty
 Display:  ramp is the name of a ColorBrewer ramp defined in app.js; vmin/vmax are the legend ends; contours are (level, label) pairs drawn as
           lines when the product is shown, or when it is ticked in the "Lines" list.
 kind:     'field' (blended as a weighted mean), 'precip' (hourly liquid-equivalent grids that the page sums over a window), 'cat' (bitmask of
-          precipitation types, blended as probabilities), 'prob' (four 0-100 probabilities drawn as a type map).
+          precipitation types, blended as probabilities), 'prob' (four 0-100 probabilities drawn as a type map), 'crystal' (class code 1-12 of the
+          dominant snow crystal habit, see CRYSTAL_CLASSES; blended as a weighted vote).
 """
 from __future__ import annotations
 
@@ -40,11 +41,37 @@ class Product:
     clear_below: float | None = None                   # values under this are transparent
     clear_above: float | None = None                   # values over this are transparent
     mask_precip: bool = False                          # draw only where the model has precipitation
+    mask_snow: bool = False                            # draw only where the model has precipitation and snow is the likely type (Revised Bourgouin; see the snow crystal options)
+
+
+# ------------------------------------------------------------------------------------------------------ snow crystal habits
+# The twelve habit classes of the temperature / ice-supersaturation ("Nakaya") diagram plus graupel, in the order of their class codes (1-13, 0 = none).  The order groups the
+# plate-like habits first (cool colors) and the columnar ones second (warm colors), and runs from low to high supersaturation inside each group.  Colors are the 12
+# classes of ColorBrewer's qualitative "Paired" scheme (colorbrewer2.org, type=qualitative, scheme=Paired, n=12), which is built from six light/dark pairs.
+# Graupel (13) is the one class that is not on the diagram and not in Paired: it comes from the model's graupel field, see thermo.snow_crystal.
+# app.js repeats key, label and color (and draws the icons); test_blender.py checks that the two lists agree.
+CRYSTAL_CLASSES = [
+    dict(key="hex_plate",        label="Hexagonal plates",          color="#a6cee3"),
+    dict(key="sector_plate",     label="Sectored plates",           color="#1f78b4"),
+    dict(key="stellar_plate",    label="Stellar plates",            color="#b2df8a"),
+    dict(key="simple_star",      label="Simple stars",              color="#33a02c"),
+    dict(key="stellar_dendrite", label="Stellar dendrites",         color="#cab2d6"),
+    dict(key="fern_dendrite",    label="Fernlike stellar dendrites", color="#6a3d9a"),
+    dict(key="simple_prism",     label="Simple prisms",             color="#fdbf6f"),
+    dict(key="solid_column",     label="Solid columns",             color="#ff7f00"),
+    dict(key="hollow_column",    label="Hollow columns",            color="#fb9a99"),
+    dict(key="needle",           label="Needle clusters",           color="#e31a1c"),
+    dict(key="capped_column",    label="Capped columns",            color="#ffff99"),
+    dict(key="bullet_rosette",   label="Bullet rosettes",           color="#b15928"),
+    dict(key="graupel",          label="Graupel (heavily rimed)",   color="#6b6b6b"),      # not in the Paired scheme: neutral gray for the rimed, non-diagram class
+]
+CRYSTAL_CODE = {c["key"]: i + 1 for i, c in enumerate(CRYSTAL_CLASSES)}
 
 
 GROUPS = [
     # what falls and how much
     ("ptype", "Precipitation type"),
+    ("crystal", "Snow crystal type"),
     ("precip", "Precipitation and snowfall"),
     ("moist", "Reflectivity and moisture"),
     ("qpfw", "Totals: QPF (1-48 h)"),
@@ -80,6 +107,18 @@ PRODUCTS: list[Product] = [
       why="Positive wet-bulb area the falling snow passes through. About 15 J/kg or more and snow melts; above 30 J/kg it is mostly rain."),
     P("retw", "Refreezing energy (wet-bulb)", "ptype", "J/kg", "u8", 1, 0, "PuBu", 0, 250, decimals=0,
       why="Sub-freezing wet-bulb area beneath a warm layer. Below about 40 J/kg favors freezing rain; above about 170 J/kg favors sleet."),
+
+    # ------------------------------------------------------------------------------------------------------- snow crystal habit
+    # derive.py runs thermo.snow_crystal on each model's profile.  The map itself (class colors, icons, the gate that keeps it to falling snow) is built in the browser from
+    # 'cry' and the Bourgouin/precipitation fields, so the gate can follow the controls without a rebuild.
+    P("cry", "Snow crystal type (dominant habit)", "crystal", "type", "u8", 1, 0, kind="crystal", hidden=True,
+      why="Class code 1-13 of the crystal habit that most of the vapor excess in the cloud column would grow, from the temperature / ice-supersaturation habit diagram."),
+    P("cry_t", "Crystal growth temperature", "crystal", "°C", "u8", 0.2, -45, "Spectral", -25, 0, mask_snow=True, decimals=1, reverse=True,
+      why="Temperature at which the cloud column's excess vapor is mostly found (mean over the layers that grew the winning habit, weighted by vapor excess over ice saturation). "
+          "-4 to -8°C favors columns and needles, -8 to -22°C plates and dendrites (branching at -12 to -18°C), plate-like forms continue to about -40°C. Drawn only where snow is the likely precipitation type."),
+    P("cry_s", "Crystal growth supersaturation (% of the way to water saturation)", "crystal", "%", "u8", 0.4, 0, "YlGnBu", 0, 100, mask_snow=True, decimals=0,
+      why="How far the growth layers sit between ice saturation (0) and water saturation (100): the vertical axis of the habit diagram, scaled so that 100 is the most a cloud with liquid droplets can hold. "
+          "Low values grow simple plates and prisms; values near 100 grow stellar plates, dendrites and needles. Drawn only where snow is the likely precipitation type."),
 
     # ------------------------------------------------------------------------------------------- precipitation
     P("qpf", "Liquid precipitation", "precip", "in", "u8", 0.004, 0, "GnBu", 0.0, 2.0, kind="precip", decimals=2,

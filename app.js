@@ -23,6 +23,7 @@ const S = {
   opacity: 0.85, smooth: true, accum: '6', ratio: 'kuchera', thr: 0.003,
   base: 'light', theme: 'light', states: true, counties: false, labels: true, relief: false, grat: false, scale: true, shore: true, self: true, lines: {},
   playing: false, cur: null, view: null, point: null,
+  cryP: 50, cryMix: false, cryIcons: true, cryOnly: 0, legendMin: !!(window.matchMedia && matchMedia('(max-width: 760px)').matches),          // snow crystal map: P(snow) needed, icons on the map, isolated class code (0 = all), legend collapsed
 };
 
 // ================================================================================== color ramps (ColorBrewer)
@@ -212,6 +213,9 @@ const VIRTUAL = [
   { key: 'v_snowsup', label: 'Snow growth support index (0-100)', group: 'growth', after: 'dgz_oprh', kind: 'snowlik', part: 'support', unit: '', ramp: 'YlGnBu', breaks: [10, 25, 40, 60, 75, 90], decimals: 0, mask_precip: true,
     legendNote: 'Higher means better odds of efficient, fluffy snow growth',
     why: 'The growth half of the snow likelihood index on its own: how well the column supports efficient snow growth. It averages cloud top colder than -10°C, saturated DGZ depth (3000 ft is full marks), DGZ upward motion (-10 µb/s is full marks) and 850-700 hPa frontogenesis (5 is full marks). Shown where precipitation is falling and the phase score is 25 or more. Same caveat: judgment calls, not fitted.' },
+  { key: 'v_crystal', label: 'Snow crystal type (dominant habit)', group: 'crystal', first: true, kind: 'crystal', unit: 'type',
+    legendNote: 'Where snow is falling. Habit grown in the cloud, not the flake on the ground: crystals often clump and rime on the way down',
+    why: 'Which of twelve crystal shapes the cloud column would grow (or graupel, where the model rimes heavily), from the temperature and ice supersaturation of every layer on the habit diagram (Nakaya; Kobayashi; Magono and Lee; Libbrecht; Bailey and Hallett). Layers are weighted by the excess vapor they hold over ice saturation, their depth and how fast crystals grow at that temperature, which is why a saturated dendritic growth zone (-12 to -18°C) outweighs deeper but slower layers. Plates grow warmer than -4°C and from -8 to -40°C (the Takahashi cloud-tunnel and Bailey and Hallett chamber and field results; the polycrystals of -22 to -40°C are shown as plates), side-branched dendrites in the -12 to -18°C range need air near water saturation, columns and needles grow at -4 to -8°C, and columns, hollow columns and rosettes take over only colder than -40°C. Some laboratory diagrams (Takahashi 1991; Libbrecht) put columns below -22 to -30°C instead; that is contested, and I followed Bailey and Hallett and Hueholt et al. (2022). Drawn only where snow is falling or nearly so: a model has precipitation at the cutoff under Options and the Revised Bourgouin P(snow) reaches the level chosen under Snow crystal options (50% unless changed), or, if you tick the box, snow and sleet make up most of a mix. Rain and freezing rain are left blank. The class boundaries are my reading of the published diagrams and have not been checked against observed crystals; the true dendrite requirement is slightly above water saturation, which a model column cannot show, so high supersaturation here means at or near water saturation; capped columns are a history class and the rarest call; graupel comes from the model graupel field, not the diagram. Aggregation and riming change what lands on the ground.' },
   { key: 'v_lpidx', label: 'Lightning production index (0-100)', group: 'thunder', first: true, kind: 'ltgidx', unit: '', ramp: 'Thunder', breaks: [10, 25, 40, 60, 75, 90], decimals: 0, mask_precip: true,
     legendNote: 'Under 25 unlikely · 25-60 some charging ingredients · 60+ ingredients together',
     why: 'Screening index for lightning in any precipitation, built from what the literature says mixed-phase charging needs. Weighted ingredients: charging-layer potential (eps times updraft squared between -10 and -20°C, 22%), upward graupel flux (12%), supercooled cloud water (8%), depth of ice and liquid together (8%), hourly maximum updraft (14%), hourly maximum reflectivity at the -10°C level (14%), elevated CAPE (12%), theta-e falling with height (6%) and a cold cloud top (4%). Ingredients are averaged over those the model provides, then multiplied by a gate that needs an echo at -10°C (10 to 20 dBZ). If the model itself makes lightning (0.1 to 1 on its threat scale) the index is at least 90% of that. Weights and cutoffs are my judgment from published studies. One check against satellite lightning (HRRR, the January 29, 2022 nor\'easter, 19 lightning blocks, all offshore convection, none in snow) gave AUC about 0.9 after I removed a depth gate and cut the cloud-top weight, so those two choices are fitted to that case. It has not been verified on thundersnow. Needs the -10 to -20°C layer to lie between 900 and 500 hPa, so it suits the cool season.' },
@@ -243,7 +247,220 @@ PERIODS.forEach((h, n) => {
   VIRTUAL.push({ key: 'v_sn' + h, label: `${h}-hour total snowfall`, group: 'snoww', first: !ps, after: ps, chosen: true, kind: 'precip', hrs: h, unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES,
     why: `Snowfall over the ${h} hour${h > 1 ? 's' : ''} ending at the valid time, using the snow-to-liquid ratio chosen under Precipitation totals in Options (the Kuchera ratio by default; 12:1 and 13:1 are there for the Northeast).` + NOTE_SETTLE + (h >= 24 ? ' Later hours depend on the run: HRRR reaches 18 h in most cycles and RRFS about 36 h.' : '') });
 });
-const CAT_KINDS = new Set(['type', 'cat', 'ptrefl']);          // maps that are not a single number per cell
+const CAT_KINDS = new Set(['type', 'cat', 'ptrefl', 'crystal']);          // maps that are not a single number per cell
+
+// ================================================================================== snow crystal habits
+// <crystal-block>
+// The twelve habit classes of the temperature / ice-supersaturation diagram plus graupel, in class-code order (code = index + 1, 0 = none). key, label and color repeat products.CRYSTAL_CLASSES and
+// test_blender.py checks that the two agree. Colors are the 12 classes of ColorBrewer's qualitative "Paired" scheme (six light/dark pairs), and neutral gray for graupel, which is not a diagram class: plate-like habits take the cool pairs, columnar
+// habits the warm ones. The icons are drawn here from a few polygons and lines (iconOps), so the legend and the map share one drawing and nothing is copied from a photo or a chart.
+const CRYSTALS = [
+  { key: 'hex_plate', label: 'Hexagonal plates', color: '#a6cee3', where: 'Flat six-sided plates. They grow warmer than -4°C and from -8 to -22°C when the air is only a little supersaturated, and are the plate-like form that persists to -40°C in cold, not very moist air.' },
+  { key: 'sector_plate', label: 'Sectored plates', color: '#1f78b4', where: 'Plates divided into six ridged sectors. -8 to -22°C with moderate supersaturation (about 40-60% of the way from ice to water saturation); also stands in for the plate-like polycrystals of -22 to -40°C.' },
+  { key: 'stellar_plate', label: 'Stellar plates', color: '#b2df8a', where: 'Plates with six broad, branching arms. -8 to -22°C with high supersaturation (60-80% of the way to water saturation); outside the dendritic growth zone this is as elaborate as a crystal gets.' },
+  { key: 'simple_star', label: 'Simple stars', color: '#33a02c', where: 'Thin six-armed stars without side branches. Warm, 0 to -4°C, with moderate supersaturation.' },
+  { key: 'stellar_dendrite', label: 'Stellar dendrites', color: '#cab2d6', where: 'Six arms with side branches: the big, fluffy snowflake. Needs the branching range of -12 to -18°C and air at least 80% of the way to water saturation; also possible at 0 to -4°C in very moist air.' },
+  { key: 'fern_dendrite', label: 'Fernlike stellar dendrites', color: '#6a3d9a', where: 'The most elaborate form, densely branched like a fern. Best developed near -14°C (-13.5 to -15°C) with the air at or very close to water saturation (cloud droplets present).' },
+  { key: 'simple_prism', label: 'Simple prisms', color: '#fdbf6f', where: 'Short, stubby six-sided columns. -4 to -8°C with low supersaturation.' },
+  { key: 'solid_column', label: 'Solid columns', color: '#ff7f00', where: 'Longer solid columns. -4 to -8°C with moderate supersaturation, and colder than -40°C in moderately moist air.' },
+  { key: 'hollow_column', label: 'Hollow columns', color: '#fb9a99', where: 'Columns with a hollow end. -6 to -8°C in moist air, and colder than -40°C in very moist air.' },
+  { key: 'needle', label: 'Needle clusters', color: '#e31a1c', where: 'Thin needles, often in bundles. -4 to -6°C in air near water saturation, typically a shallow, low, cold cloud.' },
+  { key: 'capped_column', label: 'Capped columns', color: '#ffff99', where: 'Columns with a plate on each end. This is a history class, not a spot on the diagram: a column that grew at -4 to -8°C and met the plate-growth range of -8 to -22°C (or the reverse), with neither history clearly winning.' },
+  { key: 'bullet_rosette', label: 'Bullet rosettes', color: '#b15928', where: 'Several tapered columns joined at a point. Colder than -40°C in air close to water saturation: common in cirrus, rare in the snow that reaches New England.' },
+  { key: 'graupel', label: 'Graupel (heavily rimed)', color: '#6b6b6b', where: 'Soft, rounded pellets of ice crystals coated with frozen cloud droplets (Magono and Lee: graupel-like snow). Not a place on the habit diagram: called where the model itself carries graupel, at least 30% of its graupel plus snow in the column. Needs supercooled cloud water, so it favors lake-effect and convective snow; lightly rimed crystals keep their habit class.' },
+];
+const CRY_IDX = {};
+CRYSTALS.forEach((c, i) => { CRY_IDX[c.key] = i + 1; });
+
+const _mix = (c, to, t) => {
+  const a = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)), b = [1, 3, 5].map((i) => parseInt(to.slice(i, i + 2), 16));
+  return '#' + a.map((v, k) => Math.round(v + (b[k] - v) * t).toString(16).padStart(2, '0')).join('');
+};
+const _pol = (r, deg, cx, cy) => [cx + r * Math.cos(deg * Math.PI / 180), cy + r * Math.sin(deg * Math.PI / 180)];
+const _at = (deg, pts, cx, cy) => {      // place shape-local points (x along the axis) at (cx, cy), turned by deg
+  const c = Math.cos(deg * Math.PI / 180), s = Math.sin(deg * Math.PI / 180);
+  return pts.map((q) => [cx + q[0] * c - q[1] * s, cy + q[0] * s + q[1] * c]);
+};
+const _hex = (cx, cy, r, ry) => Array.from({ length: 6 }, (_, k) => [cx + r * Math.cos(k * Math.PI / 3), cy + (ry == null ? r : ry) * Math.sin(k * Math.PI / 3)]);
+// ---- icon drawing. Original line-and-tone illustrations built from geometry: crystals are drawn as faceted solids lit from the upper left (hairline outline, three or four
+// tones of the class color) in the manner of a textbook figure; nothing is traced from a published image.
+const _rad = (d) => d * Math.PI / 180;
+const _hexr = (cx, cy, r, rot) => Array.from({ length: 6 }, (_, k) => _pol(r, rot + 60 * k, cx, cy));
+const _LIGHT = [-0.5, -0.68, 0.54];                    // toward the light: upper left, and toward the viewer
+// tone of a face from its outward normal (screen x, y, and toward the viewer z)
+function _tone(nx, ny, nz) {
+  const d = nx * _LIGHT[0] + ny * _LIGHT[1] + nz * _LIGHT[2];
+  return d > 0.5 ? 'light' : d > 0.12 ? 'mid' : d > -0.3 ? 'base' : 'dark';
+}
+const _tone2 = (deg) => _tone(Math.cos(_rad(deg)) * 0.83, Math.sin(_rad(deg)) * 0.83, 0.55);   // a face leaning toward the viewer, normal heading deg on the screen
+const POLY = (p, f, w, a) => ({ t: 'poly', p, f, w: w == null ? 0.8 : w, a: a == null ? 1 : a });      // filled polygon: tone f ('base', 'mid', 'light', 'dark'), hairline outline width w (0 = none), fill opacity a
+const LINES = (s, w, c, a) => ({ t: 'lines', s, w, c: c || 'edge', a: a == null ? 1 : a });            // a batch of segments [x1, y1, x2, y2] in one stroke
+// a closed star outline from a half profile [[radius, half-width], ...] running outward along one arm (the last point is the tip), repeated six times
+function _star(profile, rot) {
+  const pts = [];
+  for (let k = 0; k < 6; k++) {
+    const a = rot + 60 * k, P = (r, w) => _at(a, [[r, w]], 24, 24)[0];
+    for (const [r, w] of profile) pts.push(P(r, -w));
+    for (let i = profile.length - 2; i >= 0; i--) pts.push(P(profile[i][0], profile[i][1]));
+  }
+  return pts;
+}
+// side-branched dendrite: six arms; rows = [radius, branch length]; twigs = a second order branch on each branch (the fernlike form)
+function _dendrite(rows, wMain, wBranch, wTwig, twigs) {
+  const m1 = [], m2 = [], br = [], tw = [], R = 22.2;
+  for (let k = 0; k < 6; k++) {
+    const a = -90 + 60 * k, u = [Math.cos(_rad(a)), Math.sin(_rad(a))], at = (r) => [24 + u[0] * r, 24 + u[1] * r];
+    m1.push(at(3.5).concat(at(R * 0.5))); m2.push(at(R * 0.5).concat(at(R)));
+    for (const [r, L] of rows) for (const sg of [1, -1]) {
+      const d = [Math.cos(_rad(a + sg * 60)), Math.sin(_rad(a + sg * 60))], p0 = at(r), p1 = [p0[0] + d[0] * L, p0[1] + d[1] * L];
+      br.push(p0.concat(p1));
+      if (twigs) { const q = [p0[0] + d[0] * L * 0.5, p0[1] + d[1] * L * 0.5], T = L * 0.5; tw.push(q.concat([q[0] + u[0] * T, q[1] + u[1] * T])); }
+    }
+  }
+  const env = _star([[3, 3.6], [9, 6.4], [15, 6.2], [20, 2.6], [R, 0]], -90);
+  return [POLY(env, 'light', 0, 0.2), LINES(tw, wTwig, 'ink'), LINES(br, wBranch, 'ink'), LINES(m1, wMain, 'ink'), LINES(m2, wMain * 0.8, 'ink'), POLY(_hexr(24, 24, 3.6, -90), 'light', 0.6)];
+}
+// a stack of hexagonal prisms along one axis, seen at a slant: parts = [{x0, x1, R, pit}] ordered far to near; the end at x0 is the one facing the viewer.
+// yaw turns the axis toward the viewer, roll turns the hexagon about the axis, ang turns the picture on the page.  A pit makes a hollow end.
+function _solid(parts, yaw, roll, ang, cx, cy) {
+  const cp = Math.cos(_rad(yaw)), sp = Math.sin(_rad(yaw)), ca = Math.cos(_rad(ang)), sa = Math.sin(_rad(ang)), out = [];
+  const P = (x, y, z) => { const X = x * cp + z * sp; return [cx + X * ca - y * sa, cy + X * sa + y * ca]; };
+  const nrm = (n) => { const X = n[0] * cp + n[2] * sp, Z = -n[0] * sp + n[2] * cp; return [X * ca - n[1] * sa, X * sa + n[1] * ca, Z]; };   // outward normal, in screen axes
+  for (const p of parts) {
+    const ph = (k) => _rad(roll + 60 * k), V = (x, k, R) => P(x, R * Math.cos(ph(k)), R * Math.sin(ph(k)));
+    for (let k = 0; k < 6; k++) {
+      const m = ph(k) + _rad(30), n = nrm([0, Math.cos(m), Math.sin(m)]);
+      if (n[2] <= 0.03) continue;
+      out.push(POLY([V(p.x0, k, p.R), V(p.x0, k + 1, p.R), V(p.x1, k + 1, p.R), V(p.x1, k, p.R)], _tone(n[0], n[1], n[2])));
+    }
+    const nc = nrm([-1, 0, 0]);
+    if (nc[2] > 0.03) {
+      out.push(POLY(Array.from({ length: 6 }, (_, k) => V(p.x0, k, p.R)), _tone(nc[0], nc[1], nc[2])));
+      if (p.pit) {                                                      // hollow end: a dark floor and the lit inner walls
+        const r = p.R * 0.6, d = p.pit;
+        out.push(POLY(Array.from({ length: 6 }, (_, k) => V(p.x0 + d, k, r)), 'dark', 0.5));
+        for (let k = 0; k < 6; k++) {
+          const m = ph(k) + _rad(30), n = nrm([0, -Math.cos(m), -Math.sin(m)]);
+          const o = nrm([0, Math.cos(m), Math.sin(m)]);
+          if (o[2] >= -0.03) continue;
+          out.push(POLY([V(p.x0, k, r), V(p.x0, k + 1, r), V(p.x0 + d, k + 1, r), V(p.x0 + d, k, r)], _tone(n[0], n[1], n[2]) === 'light' ? 'mid' : 'base', 0.5));
+        }
+        out.push(LINES(Array.from({ length: 6 }, (_, k) => V(p.x0, k, r).concat(V(p.x0, k + 1, r))), 0.8, 'edge'));
+      }
+    }
+  }
+  return out;
+}
+// a slender hexagonal needle, pointed at both ends, lit on its upper side
+function _needle(cx, cy, len, w, deg) {
+  const h = len / 2, t = Math.min(4.5, len * 0.14), up = _at(deg, [[-h, 0], [-h + t, -w], [h - t, -w], [h, 0]], cx, cy), dn = _at(deg, [[-h, 0], [-h + t, w], [h - t, w], [h, 0]], cx, cy);
+  const ny = Math.sin(_rad(deg - 90)), nx = Math.cos(_rad(deg - 90));
+  const td = _tone(-nx, -ny, 0.5), tu = _tone(nx, ny, 0.5);
+  return [POLY(dn, td === 'dark' ? 'base' : td, 0.5), POLY(up, tu === 'dark' ? 'base' : tu, 0.5), LINES([_at(deg, [[-h + 1, 0], [h - 1, 0]], cx, cy).flat()], 0.45, 'edge', 0.7)];
+}
+// a bullet: a hexagonal shaft capped by a pyramid, pointing out of the hub along deg
+function _bullet(deg, r0, len, w) {
+  const tip = w * 2.2, a = r0, b = len - tip, c = len, up = [[a, 0], [a, -w], [b, -w], [c, 0]], dn = [[a, 0], [a, w], [b, w], [c, 0]];
+  const nu = deg - 90, nd = deg + 90;
+  return [POLY(_at(deg, dn, 24, 24), _tone2(nd)), POLY(_at(deg, up, 24, 24), _tone2(nu)),
+          POLY(_at(deg, [[b, -w], [c, 0], [b, 0]], 24, 24), 'light', 0.5, 0.55), LINES([_at(deg, [[b, -w], [b, w]], 24, 24).flat(), _at(deg, [[a, 0], [c, 0]], 24, 24).flat()], 0.55, 'edge', 0.75)];
+}
+const ICONS = {
+  hex_plate: () => {                                           // a thin hexagonal plate: bevelled rim around a flat face with faint growth rings
+    const O = _hexr(24, 24, 20.5, -90), I = _hexr(24, 24, 15.4, -90), o = [];
+    for (let k = 0; k < 6; k++) o.push(POLY([O[k], O[(k + 1) % 6], I[(k + 1) % 6], I[k]], _tone2(-60 + 60 * k)));
+    o.push(POLY(I, 'light', 0.7));
+    o.push(LINES(_hexr(24, 24, 9.6, -90).map((p, k, v) => p.concat(v[(k + 1) % 6])), 0.5, 'edge', 0.45));
+    return o;
+  },
+  sector_plate: () => {                                        // six lobes parted by shallow notches, a ridge down each
+    const C = (k) => _pol(20.8, -90 + 60 * k, 24, 24), N = (k) => _pol(15.6, -60 + 60 * k, 24, 24), o = [], ridge = [];
+    for (let k = 0; k < 6; k++) {
+      o.push(POLY([[24, 24], N(k - 1), C(k), N(k)], k % 2 ? 'base' : 'light'));
+      const m = _pol(18.6, -90 + 60 * k, 24, 24); ridge.push(_pol(5, -90 + 60 * k, 24, 24).concat(m));
+    }
+    o.push(LINES(ridge, 0.55, 'edge', 0.6), POLY(_hexr(24, 24, 4.4, -90), 'light', 0.6));
+    return o;
+  },
+  stellar_plate: () => {                                       // a plate with six broad, tapering branches and a faint rib in each
+    const prof = [[6.5, 3.4], [10.5, 3.9], [13.2, 5.6], [17, 5.0], [20, 2.7], [22.4, 0.5]], o = [POLY(_star(prof, -90), 'base')];
+    for (let k = 0; k < 6; k++) { const a = -90 + 60 * k; o.push(LINES([_pol(7, a, 24, 24).concat(_pol(20.5, a, 24, 24))], 0.55, 'edge', 0.6)); o.push(POLY(_at(a, [[6.8, -3.2], [10.3, -3.7], [12.8, -5.2], [14.2, -4.6], [11.2, -2.6], [7, -1.6]], 24, 24), 'light', 0, 0.55)); }
+    o.push(POLY(_hexr(24, 24, 6.2, -90), 'light', 0.6));
+    return o;
+  },
+  simple_star: () => [POLY(_star([[3.6, 1.9], [12, 1.5], [21, 0.9], [22.6, 0]], -90), 'base'),
+    POLY(_hexr(24, 24, 3.9, -90), 'light', 0.6)],
+  stellar_dendrite: () => _dendrite([[8.5, 6.4], [13.5, 5.2], [18, 3.4]], 1.7, 1.15, 0, false),
+  fern_dendrite: () => _dendrite([[6, 4.4], [9, 6], [12, 6], [15, 5], [18, 3.6], [20.4, 2]], 1.4, 0.95, 0.7, true),
+  simple_prism: () => _solid([{ x0: -8, x1: 8, R: 10.5 }], 30, 14, -18, 24, 24),
+  solid_column: () => _solid([{ x0: -17.5, x1: 17.5, R: 5.6 }], 30, 14, -34, 24, 24),
+  hollow_column: () => _solid([{ x0: -17.5, x1: 17.5, R: 6.2, pit: 13 }], 32, 14, -34, 24, 24),
+  needle: () => [].concat(_needle(24, 24.5, 44, 1.35, -64), _needle(24, 24, 42, 1.35, -30), _needle(24, 24.5, 45, 1.35, 4), _needle(24, 24, 40, 1.35, 38)),
+  capped_column: () => _solid([{ x0: 10, x1: 14.5, R: 12.5 }, { x0: -11, x1: 11, R: 4.2 }, { x0: -15, x1: -10.5, R: 12.5 }], 28, 14, -30, 24, 24),
+  bullet_rosette: () => {
+    const o = [], spec = [[-82, 20.5], [-12, 18.5], [58, 21], [128, 17.5], [196, 19.5]];
+    spec.map((s) => s).sort((p, q) => Math.sin(_rad(p[0])) - Math.sin(_rad(q[0]))).forEach((s) => o.push(..._bullet(s[0], 2.5, s[1], 3.3)));
+    o.push(POLY(_hexr(24, 24, 3, -90), 'light', 0.6));
+    return o;
+  },
+  graupel: () => {                                             // a rounded, slightly conical lump studded with rime
+    const o = [], N = 30, pts = [], cx = 24, cy = 25.5;
+    for (let k = 0; k < N; k++) { const a = 2 * Math.PI * k / N, r = 14.2 + 1.1 * Math.sin(5 * a + 1) + 0.8 * Math.sin(8 * a + 2) + 1.6 * Math.max(0, Math.sin(a - Math.PI / 2 + 0.2)); pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a) * 0.96]); }
+    o.push(POLY(pts, 'light', 0.8));
+    o.push(POLY(pts.map((q) => [cx + (q[0] - cx) * 0.9 + 1.6, cy + (q[1] - cy) * 0.9 + 1.8]), 'base', 0, 0.45));
+    const dots = [[-6, -7], [0, -9.5], [6.5, -6], [-10, -1], [-3, -3], [4, -1.5], [10, 1.5], [-7, 5], [0, 4], [6, 7], [-2, 10], [-11, 7], [11, 8], [2, 0]];
+    o.push(LINES(dots.map((d) => [cx + d[0], cy + d[1], cx + d[0] + 0.01, cy + d[1]]), 2.3, 'edge', 0.55));
+    o.push(LINES(dots.map((d) => [cx + d[0] - 0.7, cy + d[1] - 0.8, cx + d[0] - 0.69, cy + d[1] - 0.8]), 0.9, 'light'));
+    return o;
+  },
+};
+const _opsCache = {};
+const iconOps = (key) => _opsCache[key] || (_opsCache[key] = ICONS[key]());
+// every icon is white line art and shading on a rounded tile of its class color: tones run from white through faint tints of the class color, outlines are a deep shade of it
+const _TILE = { r: 7, k: 0.84 };                       // tile corner radius (of 48) and the scale the 48 x 48 drawing is shrunk to inside it
+function iconPalette(color) {
+  return { light: '#ffffff', mid: _mix('#ffffff', color, 0.1), base: _mix('#ffffff', color, 0.22), dark: _mix('#ffffff', color, 0.4), edge: _mix(color, '#000000', 0.5), ink: '#ffffff' };
+}
+const _f1 = (x) => (Math.round(x * 10) / 10);
+function iconSvg(key, color, px) {
+  const pal = iconPalette(color), m = 24 * (1 - _TILE.k);
+  let s = `<svg class="cico" viewBox="0 0 48 48" width="${px}" height="${px}" aria-hidden="true" focusable="false"><rect width="48" height="48" rx="${_TILE.r}" fill="${color}"/><g transform="translate(${_f1(m)} ${_f1(m)}) scale(${_TILE.k})">`;
+  for (const o of iconOps(key)) {
+    if (o.t === 'poly') s += `<polygon points="${o.p.map((q) => _f1(q[0]) + ',' + _f1(q[1])).join(' ')}" fill="${pal[o.f]}"${o.a < 1 ? ` fill-opacity="${o.a}"` : ''}${o.w ? ` stroke="${pal.edge}" stroke-width="${o.w}" stroke-linejoin="round"` : ''}/>`;
+    else s += `<path d="${o.s.map((q) => `M${_f1(q[0])} ${_f1(q[1])}L${_f1(q[2])} ${_f1(q[3])}`).join('')}" stroke="${pal[o.c]}" stroke-width="${o.w}" stroke-linecap="round" fill="none"${o.a < 1 ? ` stroke-opacity="${o.a}"` : ''}/>`;
+  }
+  return s + '</g></svg>';
+}
+function iconDraw(ctx, key, color, x, y, size, tile) {        // onto a canvas, centered on (x, y); tile = also draw the colored rounded square under it
+  const pal = iconPalette(color), k = size / 48;
+  ctx.save(); ctx.translate(x - size / 2, y - size / 2); ctx.scale(k, k); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  if (tile) {
+    const r = _TILE.r; ctx.beginPath(); ctx.moveTo(r, 0); ctx.arcTo(48, 0, 48, 48, r); ctx.arcTo(48, 48, 0, 48, r); ctx.arcTo(0, 48, 0, 0, r); ctx.arcTo(0, 0, 48, 0, r); ctx.closePath();
+    ctx.fillStyle = color; ctx.fill(); ctx.strokeStyle = _mix(color, '#000000', 0.45); ctx.lineWidth = 1 / k; ctx.stroke();
+  }
+  const m = 24 * (1 - _TILE.k); ctx.translate(m, m); ctx.scale(_TILE.k, _TILE.k);
+  for (const o of iconOps(key)) {
+    ctx.beginPath();
+    if (o.t === 'poly') {
+      o.p.forEach((q, i) => (i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]))); ctx.closePath();
+      ctx.globalAlpha = o.a; ctx.fillStyle = pal[o.f]; ctx.fill(); ctx.globalAlpha = 1;
+      if (o.w) { ctx.strokeStyle = pal.edge; ctx.lineWidth = o.w * 1.15; ctx.stroke(); }
+    } else {
+      for (const q of o.s) { ctx.moveTo(q[0], q[1]); ctx.lineTo(q[2], q[3]); }
+      ctx.globalAlpha = o.a; ctx.strokeStyle = pal[o.c]; ctx.lineWidth = o.w; ctx.stroke(); ctx.globalAlpha = 1;
+    }
+  }
+  ctx.restore();
+}
+// Blend two models' class codes (0 = no snow there). In the blend the model with the larger weight names the class where they differ; an exact tie goes to the model in `tie`
+// (0 = HRRR, 1 = RRFS), which the page sets to the one with the newer cycle. A model with weight 0 is ignored, and a cell only one model calls snow takes that model's class.
+function crystalVote(a, b, wa, wb, tie) {
+  if (!(wa > 0)) a = 0;
+  if (!(wb > 0)) b = 0;
+  if (!a || !b || a === b) return a || b;
+  return wa > wb ? a : wb > wa ? b : (tie ? b : a);
+}
+// </crystal-block>
 
 // ================================================================================== grid and projection
 const G = {};
@@ -269,8 +486,21 @@ function lamInv(x, y) {
 function ll2ij(lat, lon) { const p = lamFwd(lat, lon); return [(p[0] - G.x0) / G.dx, (p[1] - G.y0) / G.dx]; }
 
 // ================================================================================== data store
-const stackCache = new Map(), frameCache = new Map();
+const stackCache = new Map(), frameCache = new Map(), stackBytes = new Map();
 const trim = (m, max) => { while (m.size > max) m.delete(m.keys().next().value); };
+// A phone has far less memory than a laptop: one decoded stack is 7-13 MB, a frame 0.5 MB. Caches are LRU (a hit moves the entry to the back) and the stacks are limited by size, not by count.
+const LOWMEM = !!((window.matchMedia && matchMedia('(pointer: coarse)').matches) || (navigator.deviceMemory && navigator.deviceMemory <= 4));
+const LIM = { stack: (LOWMEM ? 150 : 400) * 1048576, frame: LOWMEM ? 40 : 90 };
+const touch = (m, k) => { const v = m.get(k); m.delete(k); m.set(k, v); return v; };
+function trimStacks() {
+  let tot = 0;
+  for (const b of stackBytes.values()) tot += b;
+  for (const ck of stackCache.keys()) {
+    if (tot <= LIM.stack) break;
+    if (!stackBytes.has(ck)) continue;                       // still downloading
+    tot -= stackBytes.get(ck); stackBytes.delete(ck); stackCache.delete(ck);
+  }
+}
 
 async function inflate(buf) {
   const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream('deflate'));
@@ -280,7 +510,7 @@ function productSpec(key) { return S.pby[key]; }
 
 function getStack(model, key) {
   const ck = model + '.' + key;
-  if (stackCache.has(ck)) return stackCache.get(ck);
+  if (stackCache.has(ck)) return touch(stackCache, ck);
   const pr = (async () => {
     const spec = productSpec(key), mi = S.man.models[model];
     if (!mi) throw new Error('no ' + model);
@@ -298,11 +528,11 @@ function getStack(model, key) {
       for (let i = 0; i < hi; i++) raw[i] = bytes[i] | (bytes[hi + i] << 8);
       for (let o = 0; o < hi; o += nx) for (let x = 1; x < nx; x++) raw[o + x] = (raw[o + x] + raw[o + x - 1]) & 65535;
     }
+    stackBytes.set(ck, raw.byteLength);
     return { raw, nf, spec, mx: spec.dtype === 'u8' ? 255 : 65535 };
   })();
   stackCache.set(ck, pr);
-  pr.catch(() => stackCache.delete(ck));
-  trim(stackCache, 40);
+  pr.then(trimStacks, () => { stackCache.delete(ck); stackBytes.delete(ck); });
   return pr;
 }
 function decodeFrame(st, fi) {
@@ -312,10 +542,10 @@ function decodeFrame(st, fi) {
 }
 async function getFrame(model, key, fi) {
   const ck = model + '.' + key + '.' + fi;
-  if (frameCache.has(ck)) return frameCache.get(ck);
+  if (frameCache.has(ck)) return touch(frameCache, ck);
   const f = decodeFrame(await getStack(model, key), fi);
   frameCache.set(ck, f);
-  trim(frameCache, 90);
+  trim(frameCache, LIM.frame);
   return f;
 }
 async function cellValue(model, key, fi, idx) {
@@ -356,9 +586,11 @@ function windowFrames(model, ti, hrs) {
   for (let f = start; f <= fe; f++) out.push(f);
   return { frames: out, truncated: !run && fe - n + 1 < 1 && fe >= 1 && n > fe, fe };
 }
+const stacksOf = (model, parts) => Promise.all(parts.flatMap((p) => [getStack(model, p.key)].concat(typeof p.mult === 'string' ? [getStack(model, p.mult), getStack(model, 'slr')] : [])));
 async function accumulate(model, parts, ti, hrs) {
   const win = windowFrames(model, ti, hrs);
   if (!win) return null;
+  await stacksOf(model, parts);                                  // every file the sum needs is requested at once, not one after another
   const out = new Float32Array(G.N);
   for (const f of win.frames) {
     for (const p of parts) {
@@ -457,6 +689,7 @@ async function modelField(spec, model, ti) {
   if (spec.kind === 'spread') {
     const mx = new Float32Array(G.N).fill(-Infinity), mn = new Float32Array(G.N).fill(Infinity), o = new Float32Array(G.N);
     let trunc = false;
+    await stacksOf(model, spec.methods.flat());
     for (const parts of spec.methods) {
       const a = await accumulate(model, parts, ti);
       trunc = trunc || !!a.truncated;
@@ -491,28 +724,32 @@ async function modelField(spec, model, ti) {
     for (let i = 0; i < G.N; i++) o[i] = (v[i] !== v[i] || g[i] !== g[i]) ? NaN : (v[i] <= 0.25 && g[i] >= 35 ? 100 : 0);
     return o;
   }
-  const f = await getFrame(model, spec.key, fi);
-  if (spec.mask_precip) {
-    const m = await precipMask(model, fi), o = new Float32Array(f);
+  if (spec.mask_precip || spec.mask_snow) {
+    const [f, m] = await Promise.all([getFrame(model, spec.key, fi), spec.mask_snow ? snowGate(model, fi) : precipMask(model, fi)]), o = new Float32Array(f);
     for (let i = 0; i < G.N; i++) if (!m[i]) o[i] = NaN;
     return o;
   }
-  return f;
+  return getFrame(model, spec.key, fi);
 }
 async function composeType(spec, ti) {
   const w = weights(), P = [new Float32Array(G.N), new Float32Array(G.N), new Float32Array(G.N), new Float32Array(G.N)], den = new Float32Array(G.N), avail = {};
-  for (let mi = 0; mi < 2; mi++) {
-    const model = MODELS[mi], fi = frameAt(model, ti);
-    if (fi === undefined) { avail[model] = false; continue; }
-    avail[model] = true;
-    const wm = w[mi];
-    if (wm <= 0) continue;
-    const mask = await precipMask(model, fi);
+  const keys = spec.source === 'rb' ? ['rb_ra', 'rb_sn', 'rb_pl', 'rb_zr'] : ['ptype'];
+  // both models and every file they need are requested together
+  const got = await Promise.all(MODELS.map(async (model, mi) => {
+    const fi = frameAt(model, ti);
+    avail[model] = fi !== undefined;
+    if (fi === undefined || w[mi] <= 0) return null;
+    const [mask, ...F] = await Promise.all([precipMask(model, fi), ...keys.map((k) => getFrame(model, k, fi))]);
+    return { wm: w[mi], mask, F };
+  }));
+  for (const g of got) {
+    if (!g) continue;
+    const { wm, mask, F } = g;
     if (spec.source === 'rb') {
-      const [ra, sn, pl, zr] = await Promise.all(['rb_ra', 'rb_sn', 'rb_pl', 'rb_zr'].map((k) => getFrame(model, k, fi)));
+      const [ra, sn, pl, zr] = F;
       for (let i = 0; i < G.N; i++) if (mask[i]) { den[i] += wm; P[0][i] += wm * ra[i] / 100; P[1][i] += wm * sn[i] / 100; P[2][i] += wm * pl[i] / 100; P[3][i] += wm * zr[i] / 100; }
     } else {
-      const b = await getFrame(model, 'ptype', fi);
+      const b = F[0];
       for (let i = 0; i < G.N; i++) {
         const c = b[i] | 0;
         if (mask[i] || c) { den[i] += wm; if (c & 1) P[0][i] += wm; if (c & 2) P[1][i] += wm; if (c & 4) P[2][i] += wm; if (c & 8) P[3][i] += wm; }
@@ -522,14 +759,48 @@ async function composeType(spec, ti) {
   for (let i = 0; i < G.N; i++) { const d = den[i]; if (d > 0) { P[0][i] /= d; P[1][i] /= d; P[2][i] /= d; P[3][i] /= d; } }
   return { kind: 'type', spec, P, avail };
 }
+// Snow crystal habit: each model's own class code (from the profile, see thermo.snow_crystal) where it has precipitation at the cutoff and P(snow) reaches the chosen level; the blend then
+// lets the heavier-weighted model name the class (crystalVote). Class shares are of the cells with snow, over the whole model domain.
+// The crystal products exist only where snow is falling or nearly so: precipitation at the cutoff, and Revised Bourgouin P(snow) at least cryP (50% unless changed), or, if
+// asked, a snow-sleet mix (P(snow) 25% or more and P(snow) + P(sleet) 60% or more). Rain, freezing rain and mostly-sleet cells are left blank: the crystals melt or refreeze before they land.
+const snowOK = (sn, pl) => sn >= S.cryP - 1e-6 || (S.cryMix && sn >= 25 && sn + pl >= 60);
+async function snowGate(model, fi) {
+  const [mask, sn, pl] = await Promise.all([precipMask(model, fi), getFrame(model, 'rb_sn', fi), S.cryMix ? getFrame(model, 'rb_pl', fi) : null]);
+  for (let i = 0; i < G.N; i++) mask[i] = mask[i] && snowOK(sn[i], pl ? pl[i] : 0) ? 1 : 0;
+  return mask;
+}
+async function crystalCodes(model, fi) {
+  const [cry, gate] = await Promise.all([getFrame(model, 'cry', fi), snowGate(model, fi)]);
+  const o = new Uint8Array(G.N);
+  for (let i = 0; i < G.N; i++) { const c = Math.round(cry[i]); if (c > 0 && c <= CRYSTALS.length && gate[i]) o[i] = c; }
+  return o;
+}
+async function composeCrystal(spec, ti) {
+  const w = weights(), codes = [null, null], avail = {}, cyc = MODELS.map((m) => { const mi = S.man.models[m]; return mi ? Date.parse(mi.cycle) || 0 : 0; });
+  await Promise.all(MODELS.map(async (model, mi) => {
+    const fi = frameAt(model, ti);
+    avail[model] = fi !== undefined;
+    if (fi !== undefined && w[mi] > 0) codes[mi] = await crystalCodes(model, fi);
+  }));
+  const C = new Uint8Array(G.N), count = new Float64Array(CRYSTALS.length + 1), tie = cyc[1] > cyc[0] ? 1 : 0, a = codes[0], b = codes[1];
+  let n = 0;
+  for (let i = 0; i < G.N; i++) {
+    const c = crystalVote(a ? a[i] : 0, b ? b[i] : 0, w[0], w[1], tie);
+    C[i] = c;
+    if (c) { count[c]++; n++; }
+  }
+  return { kind: 'crystal', spec, C, Hc: a, Rc: b, count, n, avail };
+}
 const _composeCache = new Map();
 async function compose(key, ti, opts = {}) {
   const spec = productSpec(key), mode = opts.mode || S.mode;
-  const ck = [key, ti, mode, S.method, S.w, S.accum, S.ratio, S.thr, S.man.generated].join('|');
+  const ck = [key, ti, mode, S.method, S.w, S.accum, S.ratio, S.thr, S.cryP, S.cryMix, S.man.generated].join('|');
   if (_composeCache.has(ck)) return _composeCache.get(ck);
   let res;
   if (spec.kind === 'type' || spec.kind === 'cat') {
     res = await composeType(spec, ti);
+  } else if (spec.kind === 'crystal') {
+    res = await composeCrystal(spec, ti);
   } else if (spec.kind === 'ptrefl') {
     const T = await composeType({ source: 'rb' }, ti);
     const [zh, zr] = await Promise.all(MODELS.map((m) => modelField({ key: 'refc' }, m, ti).catch(() => null)));
@@ -537,7 +808,7 @@ async function compose(key, ti, opts = {}) {
   } else {
     const [H, R] = await Promise.all(MODELS.map((m) => modelField(spec, m, ti).catch(() => null)));
     const B = combine(H, R, mode, S.method, S.w);
-    if (mode === 'diff' && B && H && R && (spec.kind === 'precip' || spec.mask_precip)) for (let i = 0; i < G.N; i++) if (H[i] === 0 && R[i] === 0) B[i] = NaN;   // nothing to compare where both are dry
+    if (mode === 'diff' && B && H && R && (spec.kind === 'precip' || spec.mask_precip || spec.mask_snow)) for (let i = 0; i < G.N; i++) if (H[i] === 0 && R[i] === 0) B[i] = NaN;   // nothing to compare where both are dry
     res = { kind: 'scalar', spec, H, R, B, avail: { hrrr: frameAt('hrrr', ti) !== undefined, rrfs: frameAt('rrfs', ti) !== undefined } };
   }
   _composeCache.set(ck, res);
@@ -546,7 +817,7 @@ async function compose(key, ti, opts = {}) {
 }
 
 // ================================================================================== map layer: raster, contours
-let map, wx;
+let map, wx, nodeUV = null;
 function createWxLayer() {
   const pane = map.getPane('wx');
   const mk = (cls) => { const c = document.createElement('canvas'); c.className = cls; c.style.position = 'absolute'; c.style.pointerEvents = 'none'; pane.appendChild(c); return c; };
@@ -557,7 +828,7 @@ function createWxLayer() {
     const size = map.getSize(), pad = 0.2, px = Math.round(size.x * pad), py = Math.round(size.y * pad);
     const cssW = size.x + 2 * px, cssH = size.y + 2 * py;
     let res = 1;
-    const maxPx = 1.5e6;
+    const maxPx = LOWMEM ? 0.9e6 : 1.5e6;                  // fewer canvas pixels to fill on a phone
     if (cssW * cssH > maxPx) res = Math.sqrt(maxPx / (cssW * cssH));
     res = Math.max(res, 0.4);
     const W = Math.ceil(cssW * res), H = Math.ceil(cssH * res);
@@ -586,11 +857,16 @@ function createWxLayer() {
     const g = L2.geom;
     if (g.nodes) return g.nodes;
     const nx = G.nx, ny = G.ny, X = new Float32Array(G.N), Y = new Float32Array(G.N);
-    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-      const ll = lamInv(G.x0 + i * G.dx, G.y0 + j * G.dx), lat = ll[0] * Math.PI / 180;
-      const wxp = (ll[1] + 180) / 360 * g.Sx, wyp = (1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * g.Sx;
-      X[j * nx + i] = (wxp - g.org.x - g.tl.x) * g.res; Y[j * nx + i] = (wyp - g.org.y - g.tl.y) * g.res;
+    if (!nodeUV || nodeUV.n !== G.N) {                      // the Mercator position of every grid node as a fraction of the world, found once (Lambert inverse x 136k is not free)
+      const U = new Float64Array(G.N), V = new Float64Array(G.N);
+      for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+        const ll = lamInv(G.x0 + i * G.dx, G.y0 + j * G.dx), lat = ll[0] * Math.PI / 180;
+        U[j * nx + i] = (ll[1] + 180) / 360; V[j * nx + i] = (1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2;
+      }
+      nodeUV = { n: G.N, U, V };
     }
+    const { U, V } = nodeUV, ox = g.org.x + g.tl.x, oy = g.org.y + g.tl.y;
+    for (let k = 0; k < G.N; k++) { X[k] = (U[k] * g.Sx - ox) * g.res; Y[k] = (V[k] * g.Sx - oy) * g.res; }
     g.nodes = { X, Y };
     return g.nodes;
   };
@@ -694,6 +970,55 @@ function createWxLayer() {
       }
     }
     ctx.putImageData(img, 0, 0);
+  };
+
+  // snow crystal classes: nearest cell, the class color; with a class isolated the others turn to a neutral grey so the snow area stays readable
+  L2.paintClass = function (C, only) {
+    const g = L2.geom, ctx = raster.getContext('2d'), img = ctx.createImageData(g.W, g.H), buf = new Uint32Array(img.data.buffer);
+    const nx = G.nx, ny = G.ny, dx = G.dx, x0 = G.x0, y0 = G.y0, rho0 = G.rho0, tab = [0];
+    for (const c of CRYSTALS) { const h = hex(c.color); tab.push(pack(h[0], h[1], h[2], 238)); }
+    const grey = pack(128, 128, 128, 120);
+    for (let cy = 0; cy < g.H; cy++) {
+      const rho = g.rowRho[cy];
+      let o = cy * g.W;
+      for (let cx = 0; cx < g.W; cx++, o++) {
+        const fi = (rho * g.colSin[cx] - x0) / dx, fj = (rho0 - rho * g.colCos[cx] - y0) / dx;
+        if (fi < -0.5 || fj < -0.5 || fi > nx - 0.5 || fj > ny - 0.5) continue;
+        let i = (fi + 0.5) | 0, j = (fj + 0.5) | 0;
+        if (i > nx - 1) i = nx - 1; if (j > ny - 1) j = ny - 1;
+        const c = C[j * nx + i];
+        if (c) buf[o] = only && c !== only ? grey : tab[c];
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  };
+  // one icon per ~44 CSS px, on a lattice fixed to the map (not the screen), so the same cells keep their icons as the map is panned
+  L2.paintIcons = function (C, only) {
+    const g = L2.geom, ctx = lines.getContext('2d'), nx = G.nx, ny = G.ny, dx = G.dx, x0 = G.x0, y0 = G.y0, rho0 = G.rho0;
+    const step = 44, size = Math.round(26 * g.res), pad = 3, sprites = {};
+    const sprite = (c) => sprites[c] || (sprites[c] = (() => {
+      const cv = document.createElement('canvas'); cv.width = cv.height = size + 2 * pad;
+      iconDraw(cv.getContext('2d'), CRYSTALS[c - 1].key, CRYSTALS[c - 1].color, (size + 2 * pad) / 2, (size + 2 * pad) / 2, size, true);
+      return cv;
+    })());
+    const wx0 = g.org.x + g.tl.x, wy0 = g.org.y + g.tl.y;
+    for (let wy = Math.ceil(wy0 / step) * step; (wy - wy0) * g.res < g.H; wy += step) {
+      const cy = Math.round((wy - wy0) * g.res);
+      if (cy < 0 || cy >= g.H) continue;
+      const rho = g.rowRho[cy];
+      for (let wxp = Math.ceil(wx0 / step) * step; (wxp - wx0) * g.res < g.W; wxp += step) {
+        const cx = Math.round((wxp - wx0) * g.res);
+        if (cx < 0 || cx >= g.W) continue;
+        const fi = (rho * g.colSin[cx] - x0) / dx, fj = (rho0 - rho * g.colCos[cx] - y0) / dx;
+        if (fi < -0.5 || fj < -0.5 || fi > nx - 0.5 || fj > ny - 0.5) continue;
+        let i = (fi + 0.5) | 0, j = (fj + 0.5) | 0;
+        if (i > nx - 1) i = nx - 1; if (j > ny - 1) j = ny - 1;
+        const c = C[j * nx + i];
+        if (!c || (only && c !== only)) continue;
+        const s = sprite(c);
+        ctx.drawImage(s, cx - s.width / 2, cy - s.height / 2);
+      }
+    }
   };
 
   // marching squares on the (lightly smoothed) field; draws straight into the lines canvas
@@ -824,7 +1149,7 @@ const LINE_KEYS = ['t2m', 'tw2m', 't925', 't850', 't700', 'thk1000500', 'thk1000
 
 // ================================================================================== rendering
 let renderToken = 0;
-function setLoading(on) { $('#loading').style.display = on ? 'block' : 'none'; }
+function setLoading(on) { $('#loading').style.display = on ? 'block' : 'none'; $('#mapwrap').classList.toggle('busy', on); }
 function mapDark() { return BASES[S.base].dark; }
 
 function specView(spec, res) {
@@ -849,21 +1174,32 @@ function niceNum(x, key) {
 function windowLabel() { return S.accum === 'run' ? 'run total' : S.accum + (S.accum === '1' ? ' h' : ' h total'); }
 function productTitle(spec) { return spec.label + (spec.hrs ? '' : spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread' ? ` – ${windowLabel()}` : ''); }
 
+// The new map is composed first and swapped in at once, so changing the hour or the product never shows an empty map in between (the old one stays, greyed after a moment).
+let renderTimer = 0;
+function renderSoon() { if (renderTimer) return; renderTimer = requestAnimationFrame(() => { renderTimer = 0; render(); }); }
 async function render() {
   if (!S.man || !S.times.length) return;
   const token = ++renderToken, spec = productSpec(S.product), ti = S.ti;
   setLoading(true);
   try {
-    wx.reset();
-    wx.clear();
+    const lineKeys = Object.keys(S.lines).filter((k) => S.lines[k] && productSpec(k) && productSpec(k).contours && !(S.self && k === S.product && !CAT_KINDS.has(spec.kind)));
+    const lineP = lineKeys.map((k) => compose(k, ti, { mode: S.mode === 'diff' ? 'blend' : S.mode }));       // started now, in parallel with the map itself
+    lineP.forEach((p) => p.catch(() => {}));
     const res = await compose(S.product, ti);
+    const lres = await Promise.all(lineP);
     if (token !== renderToken) return;
     S.cur = res;
+    wx.reset();
+    wx.clear();
     if (res.kind === 'type') {
       wx.paintType(res.P);
       drawLegend(spec, null, res);
     } else if (res.kind === 'ptrefl') {
       wx.paintTypeRefl(res.P, res.Z);
+      drawLegend(spec, null, res);
+    } else if (res.kind === 'crystal') {
+      wx.paintClass(res.C, S.cryOnly);
+      if (S.cryIcons) wx.paintIcons(res.C, S.cryOnly);
       drawLegend(spec, null, res);
     } else {
       const sv = specView(spec, res);
@@ -873,15 +1209,11 @@ async function render() {
         wx.drawContours(res.B, spec.contours, Object.assign({ color: mapDark() ? '#ffffff' : '#111111', width: 1.6, halo: mapDark() ? 'rgba(0,0,0,.6)' : 'rgba(255,255,255,.75)' }, LINE_STYLE[spec.key] || {}));
       }
     }
-    // overlay lines
-    for (const k of Object.keys(S.lines)) {
-      if (!S.lines[k] || (S.self && k === S.product && !CAT_KINDS.has(res.kind))) continue;
-      const ls = productSpec(k);
-      if (!ls || !ls.contours) continue;
-      const r2 = await compose(k, ti, { mode: S.mode === 'diff' ? 'blend' : S.mode });
-      if (token !== renderToken) return;
-      if (r2.B) wx.drawContours(r2.B, ls.contours, Object.assign({ color: '#111', width: 1.6, halo: mapDark() ? 'rgba(0,0,0,.6)' : 'rgba(255,255,255,.75)' }, LINE_STYLE[k] || {}));
-    }
+    lineKeys.forEach((k, n) => {
+      const r2 = lres[n];
+      if (r2 && r2.B) wx.drawContours(r2.B, productSpec(k).contours, Object.assign({ color: '#111', width: 1.6, halo: mapDark() ? 'rgba(0,0,0,.6)' : 'rgba(255,255,255,.75)' }, LINE_STYLE[k] || {}));
+    });
+    $('#secCry').hidden = !(spec.kind === 'crystal' || spec.mask_snow);
     updateTimeLabel();
     updateAbout(spec);
     refreshReadout();
@@ -914,7 +1246,9 @@ const LEGEND_TICKS = {
 };      // products whose legend labels sit at round values rather than evenly spaced fractions
 function drawLegend(spec, sv, res) {
   const box = $('#legend');
+  box.classList.remove('interactive');
   const title = `<div class="lt">${productTitle(spec)} <span class="lu">${spec.unit && spec.unit !== 'type' ? '(' + spec.unit + ')' : ''}</span></div>`;
+  if (res.kind === 'crystal') { drawCrystalLegend(spec, res); return; }
   let body = '';
   if (res.kind === 'type') {
     const items = [['rain', 'Rain'], ['snow', 'Snow'], ['sleet', 'Sleet'], ['zr', 'Freezing rain'], ['rain+snow', 'Rain/snow'], ['snow+sleet', 'Snow/sleet'], ['rain+sleet', 'Rain/sleet'], ['sleet+zr', 'Sleet/frz rain'], ['rain+zr', 'Rain/frz rain'], ['snow+zr', 'Snow/frz rain']];
@@ -943,6 +1277,26 @@ function drawLegend(spec, sv, res) {
   }
   box.innerHTML = title + body + legendNote(spec) + coverageNote(res, spec);
 }
+// Crystal legend: one row per class (drawn icon, name, share of the snow cells). Click a row to isolate that class on the map and click again to clear it. Classes with no cell on the map
+// are dimmed. The little button at the right collapses the list to a strip of the classes that are present, which is what a phone wants.
+function drawCrystalLegend(spec, res) {
+  const box = $('#legend'), n = res.n, only = S.cryOnly, min = S.legendMin;
+  const share = (c) => { const f = n ? res.count[c] / n : 0; return f <= 0 ? '' : f < 0.01 ? '<1%' : Math.round(f * 100) + '%'; };
+  const present = (c) => res.count[c] > 0;
+  let body;
+  if (min) {
+    body = '<div class="cry min">' + CRYSTALS.map((c, i) => present(i + 1) ? `<button class="cr${only === i + 1 ? ' sel' : ''}" data-c="${i + 1}" title="${c.label}" aria-label="${c.label}" aria-pressed="${only === i + 1}">${iconSvg(c.key, c.color, 26)}</button>` : '').join('') + (n ? '' : '<span class="cnone">No snow at this time</span>') + '</div>';
+  } else {
+    body = '<div class="cry">' + CRYSTALS.map((c, i) => {
+      const k = i + 1;
+      return `<button class="cr${present(k) ? '' : ' absent'}${only === k ? ' sel' : ''}" data-c="${k}" title="${c.label}: ${c.where.replace(/"/g, '&quot;')}" aria-pressed="${only === k}">${iconSvg(c.key, c.color, 24)}<span class="cn">${c.label}</span><span class="cp">${share(k)}</span></button>`;
+    }).join('') + '</div>';
+  }
+  const head = `<div class="lt"><span>${spec.label}</span><button class="lmin" id="lgMin" aria-label="${min ? 'Expand legend' : 'Collapse legend'}" aria-expanded="${!min}">${min ? '&#9652;' : '&#9662;'}</button></div>`;
+  const hint = min ? '' : `<div class="lnote">${n ? 'Share of the snow cells on the map. Click a class to show only it.' : 'No snow at this time.'} ${spec.legendNote}</div>`;
+  box.innerHTML = head + body + hint + coverageNote(res, spec);
+  box.classList.add('interactive');
+}
 const legendNote = (spec) => spec.legendNote ? `<div class="lnote">${spec.legendNote}</div>` : '';
 function coverageNote(res, spec) {
   const notes = [];
@@ -960,6 +1314,9 @@ function coverageNote(res, spec) {
   }
   return notes.length ? `<div class="cov">${notes.join('<br>')}</div>` : '';
 }
+function crystalTable() {
+  return '<details class="ctab"><summary>Where each class forms</summary>' + CRYSTALS.map((c) => `<div class="crow">${iconSvg(c.key, c.color, 30)}<div><b>${c.label}</b><br>${c.where}</div></div>`).join('') + '</details>';
+}
 function updateAbout(spec) {
   const kindNote = {
     precip: spec.hrs ? `Sum of the hourly model output for the ${spec.hrs} hours ending at the valid time. The window set under Precipitation totals does not apply to this product.` : 'Totals are the sum of hourly model output over the window set under Precipitation totals.',
@@ -971,10 +1328,11 @@ function updateAbout(spec) {
     cat: 'Each model votes with its own precipitation flags; the blend weights the votes. Drawn only where a model has precipitation.',
     ratio: 'Computed over the window set under Precipitation totals, then blended. Blank where less than 0.01 in fell as snow.',
     spread: 'Computed over the window set under Precipitation totals, from each method separately, then blended.',
+    crystal: 'Each model classifies its own column; where they differ the model with the larger blend weight names the class (a tie goes to the newer run). Difference mode shows the blend. Shares in the legend count the cells with snow over the whole model domain.',
     ptrefl: 'Reflectivity is blended like any scalar; the type is the blended Revised Bourgouin vote. Drawn at 9 dBZ and above, with the WeatherBELL-style color tables.',
   }[spec.kind] || '';
   $('#about').innerHTML = `<p class="why"><b>${spec.label}</b>${spec.unit && spec.unit !== 'type' ? ' (' + spec.unit + ')' : ''}</p>` +
-    (spec.why ? `<p class="why">${spec.why}</p>` : '') + (kindNote ? `<p class="note">${kindNote}</p>` : '');
+    (spec.why ? `<p class="why">${spec.why}</p>` : '') + (kindNote ? `<p class="note">${kindNote}</p>` : '') + (spec.kind === 'crystal' ? crystalTable() : '');
 }
 
 // ================================================================================== time
@@ -1004,14 +1362,14 @@ function updateTimeLabel() {
   const d = new Date(t);
   const loc = d.toLocaleString(undefined, { weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', timeZoneName: 'short' });
   const fh = (m) => { const mi = S.man.models[m], i = frameAt(m, S.ti); return i === undefined ? '' : `${MLABEL[m]} f${String(mi.frames[i].fh).padStart(2, '0')}`; };
-  $('#timelabel').innerHTML = `<b>${loc}</b> (${d.toISOString().slice(5, 10)} ${zhour(t)})<small>${[fh('hrrr'), fh('rrfs')].filter(Boolean).join(' · ')}</small>`;
+  $('#timelabel').innerHTML = `<b>${loc}</b> <span class="zt">(${d.toISOString().slice(5, 10)} ${zhour(t)})</span><small>${[fh('hrrr'), fh('rrfs')].filter(Boolean).join(' · ')}</small>`;
   $('#rngTime').value = S.ti;
 }
 function setTime(i, fromUser) {
   S.ti = clamp(i | 0, 0, S.times.length - 1);
   $('#rngTime').value = S.ti;
   if (fromUser) stopPlay();
-  render();
+  renderSoon();
   saveHash();
 }
 let playTimer = null;
@@ -1037,6 +1395,10 @@ function readoutHTML(lat, lon, idx) {
       const parts = names.map((n, k) => [n, P[k][idx]]).filter((p) => p[1] >= 0.05).sort((a, b) => b[1] - a[1]).map((p) => `${p[0]} ${Math.round(p[1] * 100)}%`);
       const zz = res.kind === 'ptrefl' && res.Z && res.Z[idx] === res.Z[idx] ? ` · ${Math.round(res.Z[idx])} dBZ` : '';
       txt = `<b>${spec.label}</b>: ${parts.length ? parts.join(', ') : 'no precipitation'}${zz}`;
+    } else if (res.kind === 'crystal') {
+      const nm = (c) => (c ? CRYSTALS[c - 1].label : 'no snow');
+      const h = res.Hc ? res.Hc[idx] : 0, r = res.Rc ? res.Rc[idx] : 0, b = res.C[idx];
+      txt = `<b>${spec.label}</b>: ` + (S.mode === 'blend' || S.mode === 'diff' ? `<b>${nm(b)}</b> (blend) · <span class="c-hrrr">HRRR ${res.Hc ? nm(h) : '—'}</span> · <span class="c-rrfs">RRFS ${res.Rc ? nm(r) : '—'}</span>` : `<b>${nm(b)}</b>`);
     } else {
       const h = res.H ? res.H[idx] : NaN, r = res.R ? res.R[idx] : NaN, b = res.B ? res.B[idx] : NaN;
       if (S.mode === 'diff') txt = `<b>${spec.label}</b>: <span class="c-hrrr">HRRR ${fmtVal(spec, h)}</span> · <span class="c-rrfs">RRFS ${fmtVal(spec, r)}</span> · diff ${fmtVal(spec, b)}`;
@@ -1287,6 +1649,51 @@ async function drawSounding() {
   info.innerHTML = profs.map((o, k) => `<div><span class="c-${o.m}"><b>${MLABEL[o.m]}</b></span>${profs.length > 1 ? (k ? ' (dashed)' : ' (solid)') : ''} ${sndSummary(o.pr)}</div>`).join('') +
     `<div class="snote">Model profile at the nearest 12 km point, valid ${new Date(S.times[S.ti]).toLocaleString([], { weekday: 'short', hour: 'numeric' })}. Banner: Revised Bourgouin surface type from this profile (dashed: no model precipitation this hour). Shading: red = wet-bulb above 0°C (melts), blue = below (refreezes). Barbs in knots at sfc, 925, 850, 700, 500 hPa.</div>`;
 }
+// crystal class at the clicked point for every hour: one row per model and one for the blend, each hour a box in the class color with the icon in it when the box is wide enough
+async function drawCrystalStrip(pt, ctx, W, H, fg, grid) {
+  const nT = S.times.length, w = weights(), cyc = MODELS.map((m) => { const mi = S.man.models[m]; return mi ? Date.parse(mi.cycle) || 0 : 0; }), tie = cyc[1] > cyc[0] ? 1 : 0;
+  const rows = { hrrr: new Uint8Array(nT), rrfs: new Uint8Array(nT), blend: new Uint8Array(nT) }, has = { hrrr: false, rrfs: false };
+  ctx.fillStyle = fg; ctx.font = '10.5px "DejaVu Sans", Arial, sans-serif'; ctx.fillText('Loading…', 10, 16);
+  try {
+    for (const m of MODELS) {
+      if (!S.man.models[m]) continue;
+      const jobs = [];
+      for (let ti = 0; ti < nT; ti++) {
+        const fi = frameAt(m, ti);
+        if (fi === undefined) continue;
+        has[m] = true;
+        jobs.push(Promise.all([cellValue(m, 'cry', fi, pt.idx), cellValue(m, 'qpf', fi, pt.idx), cellValue(m, 'rb_sn', fi, pt.idx), S.cryMix ? cellValue(m, 'rb_pl', fi, pt.idx) : 0]).then(([c, q, s, l]) => {
+          c = Math.round(c);
+          rows[m][ti] = c > 0 && q >= S.thr - 1e-6 && snowOK(s, l) ? c : 0;
+        }));
+      }
+      await Promise.all(jobs);
+    }
+  } catch (e) { ctx.clearRect(0, 0, W, H); ctx.fillText('Could not load the crystal series', 10, 16); return; }
+  if (S.point !== pt) return;
+  for (let ti = 0; ti < nT; ti++) rows.blend[ti] = crystalVote(has.hrrr ? rows.hrrr[ti] : 0, has.rrfs ? rows.rrfs[ti] : 0, w[0], w[1], tie);
+  ctx.clearRect(0, 0, W, H);
+  const L0 = 46, R0 = 8, T0 = 14, B0 = 24, gw = W - L0 - R0, names = S.mode === 'blend' || S.mode === 'diff' ? ['hrrr', 'rrfs', 'blend'] : [S.mode], rh = Math.min(38, (H - T0 - B0) / names.length - 4);
+  const t0 = S.times[0], t1 = S.times[nT - 1] || t0 + 1, bw = Math.max(1, gw / nT), X = (ti) => L0 + (nT > 1 ? ti / nT * gw : 0);
+  ctx.font = '10.5px "DejaVu Sans", Arial, sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'right';
+  names.forEach((m, r) => {
+    const y = T0 + r * (rh + 4);
+    ctx.fillStyle = fg; ctx.fillText(m === 'blend' ? 'Blend' : MLABEL[m], L0 - 5, y + rh / 2);
+    for (let ti = 0; ti < nT; ti++) {
+      const c = rows[m][ti];
+      if (m !== 'blend' && !has[m]) continue;
+      if (!c) { ctx.fillStyle = 'rgba(128,128,128,.18)'; ctx.fillRect(X(ti), y, bw, rh); continue; }
+      ctx.fillStyle = CRYSTALS[c - 1].color; ctx.fillRect(X(ti), y, bw, rh);
+      if (bw >= 13) iconDraw(ctx, CRYSTALS[c - 1].key, CRYSTALS[c - 1].color, X(ti) + bw / 2, y + rh / 2, Math.min(bw - 1, rh - 2));
+    }
+  });
+  ctx.strokeStyle = grid; ctx.lineWidth = 1; ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  const step = (t1 - t0) > 30 * HOUR ? 6 : 3;
+  for (let t = Math.ceil(t0 / (step * HOUR)) * step * HOUR; t <= t1; t += step * HOUR) { const x = L0 + (t - t0) / (t1 - t0 || 1) * gw; ctx.beginPath(); ctx.moveTo(x, T0 + names.length * (rh + 4) - 2); ctx.lineTo(x, T0 + names.length * (rh + 4) + 2); ctx.stroke(); ctx.fillText(String(new Date(t).getHours()).padStart(2, '0'), x, T0 + names.length * (rh + 4) + 3); }
+  ctx.strokeStyle = fg; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(X(S.ti) + bw / 2, T0 - 3); ctx.lineTo(X(S.ti) + bw / 2, T0 + names.length * (rh + 4)); ctx.stroke();
+  const nm = (c) => (c ? CRYSTALS[c - 1].label : 'no snow'), ti = S.ti;
+  $('#pointInfo').innerHTML = (names.includes('hrrr') ? `<span class="c-hrrr"><b>HRRR</b> ${has.hrrr ? nm(rows.hrrr[ti]) : '—'}</span> &nbsp; ` : '') + (names.includes('rrfs') ? `<span class="c-rrfs"><b>RRFS</b> ${has.rrfs ? nm(rows.rrfs[ti]) : '—'}</span> &nbsp; ` : '') + (names.includes('blend') ? `<b>Blend</b> ${nm(rows.blend[ti])} &nbsp; ` : '') + '<small>hours are local time; grey = no snow</small>';
+}
 async function drawPoint() {
   const pt = S.point; if (!pt) return;
   const spec = productSpec(S.product), card = $('#point'), cv = $('#pointChart');
@@ -1300,6 +1707,7 @@ async function drawPoint() {
   cv.width = W * dpr; cv.height = H * dpr;
   const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
   const dark = document.body.classList.contains('dark'), fg = dark ? '#e6e6e6' : '#1d1d1d', grid = dark ? '#555' : '#ccc';
+  if (spec.kind === 'crystal') return drawCrystalStrip(pt, ctx, W, H, fg, grid);
   if (CAT_KINDS.has(spec.kind) || spec.kind === 'ratio' || spec.kind === 'spread') {
     ctx.fillStyle = fg; ctx.font = '12px sans-serif'; ctx.fillText('Pick a numeric product to see a time series here.', 10, 24);
     $('#pointInfo').innerHTML = ''; return;
@@ -1346,21 +1754,56 @@ function buildProductMenu() {
   for (const v of VIRTUAL) {
     if (v.parts && !v.parts.every((q) => S.pby[q.key])) continue;
     if (v.kind === 'snsq' && !SNSQ_KEYS.every((k) => S.pby[k])) continue;
+    if (v.kind === 'crystal' && !['cry', 'rb_sn', 'rb_pl', 'qpf'].every((k) => S.pby[k])) continue;          // data from before the crystal product: leave it out
     if ((v.kind === 'tsnow' || v.kind === 'ltgidx') && !TSNOW_KEYS.every((k) => S.pby[k])) continue;          // data from before this product existed: leave it out rather than fail
     const k = items.findIndex((p) => p.key === v.after);
     if (v.first) { const g = items.findIndex((p) => p.group === v.group); items.splice(g < 0 ? 0 : g, 0, v); }
     else if (k >= 0) items.splice(k + 1, 0, v);
     else items.push(v);
   }
+  S.items = [];
   for (const g of S.man.groups) {
     const list = items.filter((p) => p.group === g.key);
     if (!list.length) continue;
     const og = document.createElement('optgroup'); og.label = g.label;
-    for (const p of list) { const o = document.createElement('option'); o.value = p.key; o.textContent = p.label + (p.unit && p.unit !== 'type' ? ` (${p.unit})` : ''); og.appendChild(o); }
+    for (const p of list) { const o = document.createElement('option'); o.value = p.key; o.textContent = p.label + (p.unit && p.unit !== 'type' ? ` (${p.unit})` : ''); og.appendChild(o); S.items.push({ key: p.key, label: p.label, group: g.label, unit: p.unit }); }
     sel.appendChild(og);
   }
   sel.value = S.pby[S.product] ? S.product : 't2m';
+  buildChips();
 }
+// One-tap shortcuts to the products people open most, so the 120-item list is for exploring and not for every visit
+const QUICK = [['v_rb', 'Precip type'], ['v_snow', 'Snowfall'], ['v_crystal', 'Crystal type'], ['v_snowlik', 'Snow likelihood'], ['v_q6', '6 h QPF'], ['t2m', 'Temperature'], ['v_ptrefl', 'Radar by type']];
+function buildChips() {
+  const box = $('#chips'); box.innerHTML = '';
+  for (const [k, lab] of QUICK) {
+    if (!S.items.some((i) => i.key === k)) continue;
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'chip'; b.dataset.k = k; b.textContent = lab;
+    b.addEventListener('click', () => setProduct(k));
+    box.appendChild(b);
+  }
+  markChips();
+}
+function markChips() { document.querySelectorAll('#chips .chip').forEach((b) => { const on = b.dataset.k === S.product; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); }); }
+// Product finder: type a few letters ("crys", "6 h snow", "wet bulb") and pick; opened with the Find button, "/" or Ctrl+K
+let findSel = 0, findList = [];
+function openFind() {
+  const dlg = $('#dlgFind');
+  if (!dlg.showModal) return;
+  $('#findQ').value = ''; fillFind(); dlg.showModal(); $('#findQ').focus();
+}
+function fillFind() {
+  const q = $('#findQ').value.toLowerCase().split(/\s+/).filter(Boolean);
+  findList = (S.items || []).filter((i) => q.every((t) => (i.label + ' ' + i.group).toLowerCase().includes(t))).slice(0, 60);
+  findSel = 0;
+  $('#findList').innerHTML = findList.map((i, n) => `<li role="option" data-k="${i.key}" aria-selected="${n === 0}"${n === 0 ? ' class="sel"' : ''}><span>${i.label}</span><small>${i.group}</small></li>`).join('') || '<li class="none">No product matches</li>';
+}
+function moveFind(d) {
+  if (!findList.length) return;
+  findSel = (findSel + d + findList.length) % findList.length;
+  document.querySelectorAll('#findList li').forEach((li, n) => { li.classList.toggle('sel', n === findSel); li.setAttribute('aria-selected', n === findSel); if (n === findSel) li.scrollIntoView({ block: 'nearest' }); });
+}
+function pickFind(k) { if (!k) return; $('#dlgFind').close(); setProduct(k); }
 function buildLineList() {
   const box = $('#lineList'); box.innerHTML = '';
   for (const k of LINE_KEYS) {
@@ -1387,7 +1830,7 @@ function updateRunInfo() {
 function setMode(m) {
   S.mode = m;
   document.querySelectorAll('#segMode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
-  $('#wBox').style.visibility = m === 'blend' ? 'visible' : 'hidden';
+  $('#wBox').classList.toggle('off', m !== 'blend');
   render(); saveHash();
 }
 function setWeightLabel() { const r = Math.round(S.w * 100); $('#wLabel').textContent = `HRRR ${100 - r} / RRFS ${r}`; }
@@ -1395,10 +1838,11 @@ function setProduct(k) {
   if (!S.pby[k]) k = 't2m';
   S.product = k;
   $('#selProduct').value = k;
+  markChips();
   render(); saveHash();
 }
 function setTheme(t) {
-  S.theme = t; document.body.classList.toggle('dark', t === 'dark'); $('#btnTheme').textContent = t === 'dark' ? 'Light' : 'Dark';
+  S.theme = t; document.body.classList.toggle('dark', t === 'dark'); $('#btnTheme').textContent = $('#btnThemeSheet').textContent = t === 'dark' ? 'Light' : 'Dark';
   if (t === 'dark' && S.base === 'light') setBase('dark'); else if (t === 'light' && S.base === 'dark') setBase('light');
   try { localStorage.setItem('wxb-theme', t); } catch (e) { /* private mode */ }
   render(); saveHash();
@@ -1417,6 +1861,9 @@ function saveHash() {
     const l = Object.keys(S.lines).filter((k) => S.lines[k]); if (l.length) p.set('l', l.join(','));
     if (S.times[S.ti] != null) p.set('t', new Date(S.times[S.ti]).toISOString().slice(0, 13));
     if (S.theme === 'dark') p.set('d', '1');
+    if (S.cryP !== 50) p.set('cp', S.cryP);
+    if (S.cryMix) p.set('cm', '1');
+    if (!S.cryIcons) p.set('ci', '0');
     p.set('ov', (S.states ? 's' : '') + (S.counties ? 'c' : '') + (S.labels ? 'n' : '') + (S.relief ? 'r' : '') + (S.grat ? 'g' : '') + (S.scale ? 'k' : '') + (S.shore ? '' : 'x') + '-');
     try { history.replaceState(null, '', '#' + p.toString()); } catch (e) { /* ignore */ }
   }, 500);
@@ -1435,6 +1882,9 @@ function loadHash() {
   if (p.get('t')) h.t = p.get('t');
   if (p.get('ll')) { const a = p.get('ll').split(',').map(Number); if (a.length === 3 && a.every((x) => isFinite(x))) h.view = a; }
   if (p.get('d')) h.dark = true;
+  if (['30', '50', '70'].includes(p.get('cp'))) h.cryP = +p.get('cp');
+  if (p.get('ci') === '0') h.cryIcons = false;
+  if (p.get('cm') === '1') h.cryMix = true;
   if (p.get('ov')) h.ov = p.get('ov');
   return h;
 }
@@ -1447,6 +1897,7 @@ function toast(msg, action) {
   else setTimeout(() => { t.style.display = 'none'; }, 5000);
 }
 async function pollManifest() {
+  if (document.hidden) return;
   try {
     const r = await fetch(DATA + 'manifest.json?_=' + Date.now(), { cache: 'no-store' });
     if (!r.ok) return;
@@ -1470,7 +1921,8 @@ function initMap(h) {
   wx = createWxLayer();
   const redraw = () => { render(); saveHash(); };
   map.on('moveend', redraw);
-  map.on('resize', redraw);
+  let rz = 0;
+  map.on('resize', () => { clearTimeout(rz); rz = setTimeout(redraw, 140); });          // a rotating phone or a dragged window fires many resizes
   let rq = null;
   map.on('mousemove', (e) => { hoverLL = e.latlng; if (rq) return; rq = requestAnimationFrame(() => { rq = null; refreshReadout(); }); });
   map.on('mouseout', () => { hoverLL = null; });
@@ -1488,11 +1940,12 @@ async function boot() {
   let theme = h.dark ? 'dark' : 'light';
   try { theme = h.dark ? 'dark' : (localStorage.getItem('wxb-theme') || 'light'); } catch (e) { /* ignore */ }
   document.body.classList.toggle('dark', theme === 'dark');
-  S.theme = theme; $('#btnTheme').textContent = theme === 'dark' ? 'Light' : 'Dark';
+  S.theme = theme; $('#btnTheme').textContent = $('#btnThemeSheet').textContent = theme === 'dark' ? 'Light' : 'Dark';
   if (h.mode) S.mode = h.mode; if (h.w != null) S.w = h.w; if (h.accum) S.accum = h.accum; if (h.ratio) S.ratio = h.ratio; if (h.opacity) S.opacity = h.opacity;
   if (h.lines) h.lines.forEach((k) => { S.lines[k] = true; });
   if (h.ov) { const o = h.ov; S.states = o.includes('s'); S.counties = o.includes('c'); S.labels = o.includes('n'); S.relief = o.includes('r'); S.grat = o.includes('g'); S.scale = o.includes('k'); S.shore = !o.includes('x'); }
   if (h.product) S.product = h.product;
+  if (h.cryP) S.cryP = h.cryP; if (h.cryIcons === false) S.cryIcons = false; if (h.cryMix) S.cryMix = true;
   // selects that do not depend on data
   const sb = $('#selBase');
   for (const k of Object.keys(BASES)) { const o = document.createElement('option'); o.value = k; o.textContent = BASES[k].name; sb.appendChild(o); }
@@ -1521,18 +1974,24 @@ async function boot() {
   if (!S.times.length) { $('#nodata').style.display = 'flex'; wire(); return; }
   buildProductMenu(); buildLineList(); updateRunInfo();
   $('#selProduct').value = S.product; $('#rngW').value = Math.round(S.w * 100); setWeightLabel();
+  $('#selCryP').value = String(S.cryP); $('#chkCryIcons').checked = S.cryIcons; $('#chkCryMix').checked = S.cryMix;
   $('#rngOpacity').value = Math.round(S.opacity * 100); $('#selAccum').value = S.accum; $('#selRatio').value = S.ratio;
   document.querySelectorAll('#segMode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === S.mode));
-  $('#wBox').style.visibility = S.mode === 'blend' ? 'visible' : 'hidden';
+  $('#wBox').classList.toggle('off', S.mode !== 'blend');
   wx.raster.style.opacity = S.opacity;
   for (const [id, v] of [['chkStates', S.states], ['chkCounties', S.counties], ['chkLabels', S.labels], ['chkRelief', S.relief], ['chkGrat', S.grat], ['chkScale', S.scale], ['chkShore', S.shore]]) $('#' + id).checked = v;
   S.ti = pickStartTime();
   if (h.t) { const want = Date.parse(h.t + ':00:00Z'); const k = S.times.findIndex((t) => t === want); if (k >= 0) S.ti = k; }
+  if (matchMedia('(pointer: coarse)').matches) $('#sbRead').textContent = 'Tap the map for a point forecast';
   wire();
   getStack('hrrr', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); refreshReadout(); if (S.relief) buildShade(); }).catch(() => getStack('rrfs', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); }).catch(() => {}));
   await render();
   setInterval(pollManifest, 5 * 60e3);
-  setInterval(updateRunInfo, 60e3);
+  setInterval(() => { if (!document.hidden) updateRunInfo(); }, 60e3);
+  document.addEventListener('visibilitychange', () => {          // a hidden tab neither animates nor polls; coming back checks for a new run at once
+    if (document.hidden) { if (S.playing) stopPlay(); } else { pollManifest(); updateRunInfo(); }
+  });
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
 let wired = false;
@@ -1540,9 +1999,9 @@ function wire() {
   if (wired) return; wired = true;
   $('#selProduct').addEventListener('change', (e) => setProduct(e.target.value));
   document.querySelectorAll('#segMode button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
-  $('#rngW').addEventListener('input', (e) => { S.w = +e.target.value / 100; setWeightLabel(); render(); saveHash(); });
+  $('#rngW').addEventListener('input', (e) => { S.w = +e.target.value / 100; setWeightLabel(); renderSoon(); saveHash(); });
   $('#selBase').addEventListener('change', (e) => { setBase(e.target.value); render(); saveHash(); });
-  $('#btnTheme').addEventListener('click', () => setTheme(S.theme === 'dark' ? 'light' : 'dark'));
+  for (const b of ['#btnTheme', '#btnThemeSheet']) $(b).addEventListener('click', () => setTheme(S.theme === 'dark' ? 'light' : 'dark'));
   $('#rngOpacity').addEventListener('input', (e) => { S.opacity = +e.target.value / 100; if (wx) wx.raster.style.opacity = S.opacity; saveHash(); });
   $('#chkSmooth').addEventListener('change', (e) => { S.smooth = e.target.checked; render(); });
   $('#selMethod').addEventListener('change', (e) => { S.method = e.target.value; render(); });
@@ -1550,6 +2009,17 @@ function wire() {
   $('#selAccum').addEventListener('change', (e) => { S.accum = e.target.value; render(); saveHash(); });
   $('#selRatio').addEventListener('change', (e) => { S.ratio = e.target.value; render(); saveHash(); });
   $('#chkSelf').addEventListener('change', (e) => { S.self = e.target.checked; render(); });
+  $('#selCryP').addEventListener('change', (e) => { S.cryP = +e.target.value; render(); saveHash(); });
+  $('#chkCryMix').addEventListener('change', (e) => { S.cryMix = e.target.checked; render(); saveHash(); });
+  $('#chkCryIcons').addEventListener('change', (e) => { S.cryIcons = e.target.checked; render(); saveHash(); });
+  $('#legend').addEventListener('click', (e) => {
+    if (e.target.closest('#lgMin')) { S.legendMin = !S.legendMin; if (S.cur && S.cur.kind === 'crystal') drawCrystalLegend(productSpec(S.product), S.cur); return; }
+    const b = e.target.closest('.cr');
+    if (!b) return;
+    const c = +b.dataset.c;
+    S.cryOnly = S.cryOnly === c ? 0 : c;
+    render();
+  });
   $('#chkStates').addEventListener('change', (e) => { S.states = e.target.checked; BM.set({ states: S.states }); saveHash(); });
   $('#chkCounties').addEventListener('change', (e) => { S.counties = e.target.checked; BM.set({ counties: S.counties }); saveHash(); });
   $('#chkLabels').addEventListener('change', (e) => { S.labels = e.target.checked; BM.set({ labels: S.labels }); saveHash(); });
@@ -1564,8 +2034,22 @@ function wire() {
   $('#ptSeries').addEventListener('click', () => { S.pmode = 'series'; drawPoint(); });
   $('#ptSnd').addEventListener('click', () => { S.pmode = 'snd'; drawPoint(); });
   $('#pointClose').addEventListener('click', () => { S.point = null; $('#point').style.display = 'none'; });
-  $('#btnOpts').addEventListener('click', () => { const o = $('#panel').classList.toggle('open'); $('#btnOpts').setAttribute('aria-expanded', o); });
+  const sheet = (open) => { $('#panel').classList.toggle('open', open); $('#btnOpts').setAttribute('aria-expanded', open); };
+  $('#btnOpts').addEventListener('click', () => sheet(!$('#panel').classList.contains('open')));
+  $('#btnPanelClose').addEventListener('click', () => sheet(false));
+  map.on('click', () => { if (window.matchMedia('(max-width: 760px)').matches) sheet(false); });          // a tap on the map puts the options sheet away
+  $('#btnNow').addEventListener('click', () => setTime(pickStartTime(), true));
+  $('#btnFind').addEventListener('click', openFind);
+  $('#findQ').addEventListener('input', fillFind);
+  $('#findQ').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { moveFind(1); e.preventDefault(); } else if (e.key === 'ArrowUp') { moveFind(-1); e.preventDefault(); }
+    else if (e.key === 'Enter') { pickFind(findList[findSel] && findList[findSel].key); e.preventDefault(); }
+  });
+  $('#findList').addEventListener('click', (e) => { const li = e.target.closest('li[data-k]'); if (li) pickFind(li.dataset.k); });
+  $('#dlgFind').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });          // a click on the backdrop closes it
   document.addEventListener('keydown', (e) => {
+    if ((e.key === 'k' && (e.ctrlKey || e.metaKey)) || (e.key === '/' && !/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName))) { openFind(); e.preventDefault(); return; }
+    if (e.key === 'Escape' && $('#panel').classList.contains('open')) { $('#panel').classList.remove('open'); $('#btnOpts').setAttribute('aria-expanded', false); return; }
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== 'range') return;
     if (e.key === 'ArrowLeft') { setTime(S.ti - 1, true); e.preventDefault(); }
     else if (e.key === 'ArrowRight') { setTime(S.ti + 1, true); e.preventDefault(); }
@@ -1575,5 +2059,5 @@ function wire() {
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 // exposed for tests and for poking around in the console
-window.WX = { S, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack };
+window.WX = { S, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
 })();

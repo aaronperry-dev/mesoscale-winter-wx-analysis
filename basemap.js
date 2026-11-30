@@ -262,7 +262,7 @@
   };
   BM.load = async function (url) {
     try {
-      const r = await fetch(url);
+      const r = await fetch(url, { priority: 'low' });          // the weather data is what the first screen waits for; the coastlines can arrive a moment later
       if (!r.ok) throw new Error('basemap.json ' + r.status);
       data = prep(await r.json());
       BM.redraw();

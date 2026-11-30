@@ -5,9 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Winter weather blender</title>
 <meta name="description" content="Real-time HRRR and RRFS winter weather guidance blended on one map: precipitation type, snowfall, wet-bulb, melting layer, snow growth zone and banding diagnostics.">
+<meta name="theme-color" content="#46699b">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="leaflet.css?v=__BUILD__">
-<link rel="stylesheet" href="style.css?v=__BUILD__">
+<link rel="stylesheet" href="leaflet.css?v=__V:leaflet.css__">
+<link rel="stylesheet" href="style.css?v=__V:style.css__">
+<script>window.BUILD = "__V:basemap.json__";</script>          <!-- the basemap's content hash; the other files carry theirs in their own URLs (stamp.py fills these in at deploy) -->
 </head>
 <body>
 <div id="app">
@@ -15,20 +17,22 @@
     <span class="app-title">Winter weather blender</span>
     <span id="subtitle">HRRR + RRFS, 3 km, northeastern US</span>
     <span id="runinfo">Loading&hellip;</span>
-    <button id="btnOpts" class="mobile-only" aria-expanded="false">Options</button>
   </header>
 
   <div id="toolbar">
     <div class="grp prod">
       <label for="selProduct">Product</label>
       <select id="selProduct" aria-label="Product"></select>
+      <button id="btnFind" type="button" class="icon" title="Find a product (press /)" aria-label="Find a product">&#128269;</button>
+      <button id="btnOpts" type="button" class="mobile-only" aria-expanded="false" aria-controls="panel">Options</button>
     </div>
+    <div id="chips" class="chips" role="group" aria-label="Quick picks"></div>
     <div class="grp">
       <div class="seg" id="segMode" role="group" aria-label="Model">
         <button data-mode="hrrr" title="HRRR only">HRRR</button>
         <button data-mode="blend" title="Weighted blend of HRRR and RRFS" class="on">Blend</button>
         <button data-mode="rrfs" title="RRFS only">RRFS</button>
-        <button data-mode="diff" title="RRFS minus HRRR: where the models disagree">RRFS &minus; HRRR</button>
+        <button data-mode="diff" title="RRFS minus HRRR: where the models disagree"><span class="long">RRFS &minus; HRRR</span><span class="short">Diff</span></button>
       </div>
     </div>
     <div class="grp" id="wBox">
@@ -37,16 +41,13 @@
       <span id="wLabel">HRRR 50 / RRFS 50</span>
     </div>
     <div class="grp">
-      <label for="selBase">Basemap</label>
-      <select id="selBase" aria-label="Basemap"></select>
-    </div>
-    <div class="grp">
       <button id="btnTheme" title="Switch light and dark interface">Dark</button>
     </div>
   </div>
 
   <div id="main">
     <aside id="panel" aria-label="Options">
+      <div class="sheethead mobile-only"><b>Options</b><span><button id="btnThemeSheet" type="button">Dark</button> <button id="btnPanelClose" type="button">Done</button></span></div>
       <details open id="secAbout"><summary>About this product</summary><div class="body" id="about"></div></details>
 
       <details open><summary>Display</summary><div class="body">
@@ -56,6 +57,14 @@
           <select id="selMethod"><option value="mean">Weighted mean</option><option value="max">Higher of the two</option><option value="min">Lower of the two</option></select></div>
         <div class="row"><label for="rngThr">Precip needed</label><input type="range" id="rngThr" min="0" max="20" step="1" value="3"></div>
         <div class="note" id="thrNote">Type maps draw only where a model has at least 0.003 in/h.</div>
+      </div></details>
+
+      <details open id="secCry" hidden><summary>Snow crystal options</summary><div class="body">
+        <div class="row"><label for="selCryP">Show where snow is</label>
+          <select id="selCryP"><option value="30">30% likely or more</option><option value="50" selected>50% likely or more</option><option value="70">70% likely or more</option></select></div>
+        <div class="chk"><input type="checkbox" id="chkCryMix"><label for="chkCryMix">Also where snow mixes with sleet</label></div>
+        <div class="chk"><input type="checkbox" id="chkCryIcons" checked><label for="chkCryIcons">Crystal icons on the map</label></div>
+        <div class="note">The crystal maps (type, growth temperature and supersaturation) draw only where snow is the likely type: the Revised Bourgouin P(snow) at the surface reaches this level, or with the box ticked, snow and sleet together make up most of the mix. Rain and freezing rain are left blank. Also needs the precipitation cutoff above. Click a class in the legend to show only that class.</div>
       </div></details>
 
       <details open><summary>Precipitation totals</summary><div class="body">
@@ -73,6 +82,7 @@
       </div></details>
 
       <details><summary>Map layers</summary><div class="body">
+        <div class="row"><label for="selBase">Basemap</label><select id="selBase" aria-label="Basemap"></select></div>
         <div class="chk"><input type="checkbox" id="chkStates" checked><label for="chkStates">State and national borders</label></div>
         <div class="chk"><input type="checkbox" id="chkCounties"><label for="chkCounties">County lines</label></div>
         <div class="chk"><input type="checkbox" id="chkLabels" checked><label for="chkLabels">Place labels</label></div>
@@ -90,9 +100,9 @@
     </aside>
 
     <div id="mapwrap">
-      <div id="map" tabindex="0" aria-label="Map"></div>
+      <div id="map" tabindex="0" role="application" aria-label="Map. Arrow keys pan, plus and minus zoom"></div>
       <div id="legend"></div>
-      <div id="loading">Loading&hellip;</div>
+      <div id="loading" role="status" aria-live="polite">Loading&hellip;</div>
       <div id="toast"></div>
       <div id="nodata"><div><b>No model data yet</b><br>The first build is probably still running. Try again in a few minutes.</div></div>
       <div id="point"><div class="ph"><span id="pointTitle">Point forecast</span><span class="pm"><button id="ptSeries" class="on">Series</button><button id="ptSnd">Sounding</button></span><button id="pointClose" aria-label="Close">&times;</button></div><canvas id="pointChart"></canvas><div class="pf" id="pointInfo"></div></div>
@@ -100,17 +110,22 @@
   </div>
 
   <div id="timebar">
-    <button id="btnPrev" title="Previous hour (left arrow)">&#9664;</button>
+    <button id="btnPrev" title="Previous hour (left arrow)" aria-label="Previous hour">&#9664;</button>
     <button id="btnPlay" title="Play (space)">&#9654; Play</button>
-    <button id="btnNext" title="Next hour (right arrow)">&#9654;</button>
+    <button id="btnNext" title="Next hour (right arrow)" aria-label="Next hour">&#9654;</button>
+    <button id="btnNow" title="Jump to the current hour">Now</button>
     <input type="range" id="rngTime" min="0" max="0" value="0" aria-label="Valid time">
     <div id="timelabel">&mdash;</div>
   </div>
+  <dialog id="dlgFind" aria-label="Find a product">
+    <input type="text" id="findQ" placeholder="Find a product: crystal, 6 h snow, wet bulb&hellip;" autocomplete="off" aria-label="Find a product" aria-controls="findList">
+    <ul id="findList" role="listbox"></ul>
+    <div class="fhint">&uarr;&darr; to move &middot; Enter to open &middot; Esc to close</div>
+  </dialog>
   <footer id="statusbar"><span id="sbRead">Move the pointer over the map</span><span id="sbPos"></span></footer>
 </div>
-<script>window.BUILD = "__BUILD__";</script>
-<script src="leaflet.js?v=__BUILD__"></script>
-<script src="basemap.js?v=__BUILD__"></script>
-<script src="app.js?v=__BUILD__"></script>
+<script src="leaflet.js?v=__V:leaflet.js__"></script>
+<script src="basemap.js?v=__V:basemap.js__"></script>
+<script src="app.js?v=__V:app.js__"></script>
 </body>
 </html>
