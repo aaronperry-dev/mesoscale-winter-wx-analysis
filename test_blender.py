@@ -859,7 +859,7 @@ def test_index_html_has_the_hooks_app_js_needs():
 
 def test_capped_column_needs_both_a_column_layer_and_a_plate_layer():
     lin = lambda t0, rate: (lambda pp: t0 - (1000 - pp) * rate)
-    t = lin(-3, 0.04)
+    t = lin(-3, 0.05)
     near_water = lambda pp: tb_rh(t, 1.0, pp) if t(pp) > -12 else 20.0                  # column zone moist, plate zone cut off at -12 C
     out = _cry(t, near_water)
     assert int(out["cry"][0, 0]) == products.CRYSTAL_CODE["capped_column"]

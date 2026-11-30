@@ -213,7 +213,7 @@ const VIRTUAL = [
   { key: 'v_snowsup', label: 'Snow growth support index (0-100)', group: 'growth', after: 'dgz_oprh', kind: 'snowlik', part: 'support', unit: '', ramp: 'YlGnBu', breaks: [10, 25, 40, 60, 75, 90], decimals: 0, mask_precip: true,
     legendNote: 'Higher means better odds of efficient, fluffy snow growth',
     why: 'The growth half of the snow likelihood index on its own: how well the column supports efficient snow growth. It averages cloud top colder than -10°C, saturated DGZ depth (3000 ft is full marks), DGZ upward motion (-10 µb/s is full marks) and 850-700 hPa frontogenesis (5 is full marks). Shown where precipitation is falling and the phase score is 25 or more. Same caveat: judgment calls, not fitted.' },
-  { key: 'v_crystal', label: 'Snow crystal type (dominant habit)', group: 'crystal', first: true, kind: 'crystal', unit: 'type',
+  { key: 'v_crystal', label: 'Dominant Snow Crystal Type', group: 'crystal', first: true, kind: 'crystal', unit: 'type',
     legendNote: 'Where snow is falling. Habit grown in the cloud, not the flake on the ground: crystals often clump and rime on the way down',
     why: 'Which of twelve crystal shapes the cloud column would grow (or graupel, where the model rimes heavily), from the temperature and ice supersaturation of every layer on the habit diagram (Nakaya; Kobayashi; Magono and Lee; Libbrecht; Bailey and Hallett). Layers are weighted by the excess vapor they hold over ice saturation, their depth and how fast crystals grow at that temperature, which is why a saturated dendritic growth zone (-12 to -18°C) outweighs deeper but slower layers. Plates grow warmer than -4°C and from -8 to -40°C (the Takahashi cloud-tunnel and Bailey and Hallett chamber and field results; the polycrystals of -22 to -40°C are shown as plates), side-branched dendrites in the -12 to -18°C range need air near water saturation, columns and needles grow at -4 to -8°C, and columns, hollow columns and rosettes take over only colder than -40°C. Some laboratory diagrams (Takahashi 1991; Libbrecht) put columns below -22 to -30°C instead; that is contested, and I followed Bailey and Hallett and Hueholt et al. (2022). Drawn only where snow is falling or nearly so: a model has precipitation at the cutoff under Options and the Revised Bourgouin P(snow) reaches the level chosen under Snow crystal options (50% unless changed), or, if you tick the box, snow and sleet make up most of a mix. Rain and freezing rain are left blank. The class boundaries are my reading of the published diagrams and have not been checked against observed crystals; the true dendrite requirement is slightly above water saturation, which a model column cannot show, so high supersaturation here means at or near water saturation; capped columns are a history class and the rarest call; graupel comes from the model graupel field, not the diagram. Aggregation and riming change what lands on the ground.' },
   { key: 'v_lpidx', label: 'Lightning production index (0-100)', group: 'thunder', first: true, kind: 'ltgidx', unit: '', ramp: 'Thunder', breaks: [10, 25, 40, 60, 75, 90], decimals: 0, mask_precip: true,
@@ -1773,7 +1773,7 @@ function buildProductMenu() {
   buildChips();
 }
 // One-tap shortcuts to the products people open most, so the 120-item list is for exploring and not for every visit
-const QUICK = [['v_rb', 'Precip type'], ['v_snow', 'Snowfall'], ['v_crystal', 'Crystal type'], ['v_snowlik', 'Snow likelihood'], ['v_q6', '6 h QPF'], ['t2m', 'Temperature'], ['v_ptrefl', 'Radar by type']];
+const QUICK = [['v_rb', 'Precip type'], ['v_snow', 'Snowfall'], ['v_crystal', 'Dominant Snow Crystal Type'], ['v_snowlik', 'Snow likelihood'], ['v_q6', '6 h QPF'], ['t2m', 'Temperature'], ['v_ptrefl', 'Radar by type']];
 function buildChips() {
   const box = $('#chips'); box.innerHTML = '';
   for (const [k, lab] of QUICK) {
@@ -2059,5 +2059,5 @@ function wire() {
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 // exposed for tests and for poking around in the console
-window.WX = { S, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
+window.WX = { getMap: () => map, S, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
 })();

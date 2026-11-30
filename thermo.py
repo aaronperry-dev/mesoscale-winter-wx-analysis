@@ -507,7 +507,7 @@ def habit_class(tc, s):
     return out.astype(np.uint8)
 
 
-def snow_crystal(t, rh, dz, rhi_min=90.0, share_min=0.35, gr_path=None, sn_path=None, gr_share=0.30, gr_min=0.02):
+def snow_crystal(t, rh, dz, rhi_min=90.0, share_min=0.45, gr_path=None, sn_path=None, gr_share=0.30, gr_min=0.02, cap_classes=("hollow_column", "needle")):
     """Dominant snow crystal habit of each column of a padded profile (L, ny, nx), surface at index 0 (see build_profile).
 
     Every layer below 0 degC is given a habit from its mean temperature and ice supersaturation (habit_class).  Layers are weighted by the vapor they have to give: the excess
@@ -517,8 +517,10 @@ def snow_crystal(t, rh, dz, rhi_min=90.0, share_min=0.35, gr_path=None, sn_path=
     the whole column up to the top of the profile (500 hPa).
 
     Capped columns record a growth history, a column that grows in one layer and gets plates on its ends in another (Magono and Lee 1966; Libbrecht 2005).  They replace the
-    winner when columnar growth in the -4 to -8 degC column zone (solid columns, hollow columns or needles, not plain prisms) and growth in the -8 to -22 degC plate zone each hold at
-    least share_min of the total weight, i.e. when neither history clearly wins.  It is a heuristic: a column profile carries no parcel trajectory.
+    winner when columnar growth in the -4 to -8 degC column zone (hollow columns or needles, the forms that need real supersaturation) and growth in the -8 to -22 degC plate zone each hold at
+    least share_min (45%) of the total weight, i.e. when the two histories are about even.  It is a heuristic: a column profile carries no parcel trajectory.  On HRRR and RRFS profiles
+    from the November 12-13, 2026 nor'easter a 35% share with solid columns included called 13% of the snow cells capped columns, which is far more than their real frequency;
+    this setting gives about 2%.
 
     Graupel is a rimed class, not a place on the diagram (Magono and Lee 1966, class R, graupel-like snow): a crystal that collects enough supercooled droplets stops looking like
     its habit.  Habit diagrams cannot say that, but the model's own hydrometeors can: when gr_path (the column graupel, kg/m2) is at least gr_min and at least gr_share of
@@ -535,7 +537,7 @@ def snow_crystal(t, rh, dz, rhi_min=90.0, share_min=0.35, gr_path=None, sn_path=
     acc = {k: (np.zeros((nc + 1,) + shape, np.float32), np.zeros((nc + 1,) + shape, np.float32), np.zeros((nc + 1,) + shape, np.float32)) for k in ("main", "fall")}
     plate_w = np.zeros(shape, np.float32)
     col_w = np.zeros(shape, np.float32)
-    cols = np.array([CC["solid_column"], CC["hollow_column"], CC["needle"]])    # columnar habits that need real supersaturation, not the plain prism of a weak one
+    cols = np.array([CC[k] for k in cap_classes])                               # columnar habits that need real supersaturation, not the plain prism of a weak one
     for i in range(1, L):
         d = dz[i]
         tm = 0.5 * (t[i - 1] + t[i])

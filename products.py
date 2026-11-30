@@ -111,7 +111,7 @@ PRODUCTS: list[Product] = [
     # ------------------------------------------------------------------------------------------------------- snow crystal habit
     # derive.py runs thermo.snow_crystal on each model's profile.  The map itself (class colors, icons, the gate that keeps it to falling snow) is built in the browser from
     # 'cry' and the Bourgouin/precipitation fields, so the gate can follow the controls without a rebuild.
-    P("cry", "Snow crystal type (dominant habit)", "crystal", "type", "u8", 1, 0, kind="crystal", hidden=True,
+    P("cry", "Dominant Snow Crystal Type", "crystal", "type", "u8", 1, 0, kind="crystal", hidden=True,
       why="Class code 1-13 of the crystal habit that most of the vapor excess in the cloud column would grow, from the temperature / ice-supersaturation habit diagram."),
     P("cry_t", "Crystal growth temperature", "crystal", "°C", "u8", 0.2, -45, "Spectral", -25, 0, mask_snow=True, decimals=1, reverse=True,
       why="Temperature at which the cloud column's excess vapor is mostly found (mean over the layers that grew the winning habit, weighted by vapor excess over ice saturation). "
