@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Winter weather blender</title>
-<meta name="description" content="Real-time HRRR and RRFS winter weather guidance blended on one map: precipitation type, snowfall, wet-bulb, melting layer, snow growth zone and banding diagnostics.">
-<meta name="theme-color" content="#46699b">
+<title>Winter Weather Blender</title>
+<meta name="description" content="Real-time HRRR and RRFS winter weather guidance blended on one map: precipitation type, snowfall, dominant snow crystal type, wet-bulb, melting layer, snow growth zone and banding diagnostics.">
+<meta name="theme-color" content="#1f2a3d">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="leaflet.css?v=__V:leaflet.css__">
 <link rel="stylesheet" href="style.css?v=__V:style.css__">
@@ -13,116 +13,147 @@
 </head>
 <body>
 <div id="app">
-  <header id="titlebar">
-    <span class="app-title">Winter weather blender</span>
-    <span id="subtitle">HRRR + RRFS, 3 km, northeastern US</span>
+
+  <header id="topbar">
+    <span class="app-title">Winter Weather Blender</span>
+    <span id="subtitle">HRRR + RRFS &middot; 3 km &middot; Northeast US</span>
     <span id="runinfo">Loading&hellip;</span>
+    <button id="btnTheme" type="button" class="quiet" title="Switch between light and dark">Dark</button>
+    <button id="btnHelp" type="button" class="quiet" title="How to use, sources and notes">Help</button>
   </header>
 
-  <div id="toolbar">
-    <div class="grp prod">
-      <label for="selProduct">Product</label>
-      <select id="selProduct" aria-label="Product"></select>
-      <button id="btnFind" type="button" class="icon" title="Find a product (press /)" aria-label="Find a product">&#128269;</button>
-      <button id="btnOpts" type="button" class="mobile-only" aria-expanded="false" aria-controls="panel">Options</button>
-    </div>
-    <div id="chips" class="chips" role="group" aria-label="Quick picks"></div>
-    <div class="grp">
-      <div class="seg" id="segMode" role="group" aria-label="Model">
-        <button data-mode="hrrr" title="HRRR only">HRRR</button>
-        <button data-mode="blend" title="Weighted blend of HRRR and RRFS" class="on">Blend</button>
-        <button data-mode="rrfs" title="RRFS only">RRFS</button>
-        <button data-mode="diff" title="RRFS minus HRRR: where the models disagree"><span class="long">RRFS &minus; HRRR</span><span class="short">Diff</span></button>
+  <!-- One row of dropdowns. The grey ones only appear for products that use them. -->
+  <div id="toolbar" role="toolbar" aria-label="Map controls">
+    <div class="ctl ctl-product">
+      <span class="lab" id="labProduct">Product</span>
+      <div class="prodrow">
+        <button id="btnProduct" type="button" class="dd" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="labProduct btnProduct" title="Choose a product (press / to search)"><span id="productName">Loading&hellip;</span></button>
+        <button id="btnInfo" type="button" class="ibtn" aria-haspopup="dialog" aria-expanded="false" aria-label="About this product" title="About this product">i</button>
       </div>
     </div>
-    <div class="grp" id="wBox">
-      <label for="rngW">Weight</label>
-      <input type="range" id="rngW" min="0" max="100" step="5" value="50" aria-label="RRFS weight in the blend">
-      <span id="wLabel">HRRR 50 / RRFS 50</span>
+
+    <label class="ctl half"><span class="lab">Model</span>
+      <select id="selMode" aria-label="Model">
+        <option value="blend">Blend (HRRR + RRFS)</option>
+        <option value="hrrr">HRRR</option>
+        <option value="rrfs">RRFS</option>
+        <option value="diff">Difference (RRFS &minus; HRRR)</option>
+      </select></label>
+
+    <label class="ctl half" id="ctlW"><span class="lab">Blend weight</span>
+      <select id="selW" aria-label="Blend weight"></select></label>
+
+    <label class="ctl ctx" id="ctlCry" hidden><span class="lab">Snow chance</span>
+      <select id="selCry" aria-label="Minimum chance of snow for the crystal map">
+        <option value="30">30%+</option>
+        <option value="50" selected>50%+</option>
+        <option value="70">70%+</option>
+        <option value="mix">Snow + sleet mix</option>
+      </select></label>
+
+    <label class="ctl ctx" id="ctlAccum" hidden><span class="lab">Window</span>
+      <select id="selAccum" aria-label="Accumulation window">
+        <option value="1">1 hour</option><option value="3">3 hours</option><option value="6" selected>6 hours</option>
+        <option value="12">12 hours</option><option value="24">24 hours</option><option value="run">Whole run</option>
+      </select></label>
+
+    <label class="ctl ctx" id="ctlRatio" hidden><span class="lab">Snow ratio</span>
+      <select id="selRatio" aria-label="Snow-to-liquid ratio">
+        <option value="12">12:1</option><option value="13">13:1</option>
+        <option value="kuchera" selected>Kuchera</option><option value="cobb">Cobb</option>
+        <option value="kakq">KAKQ thickness</option><option value="model">Model ASNOW</option>
+      </select></label>
+
+    <span class="spacer"></span>
+
+    <div class="ctl popwrap">
+      <span class="lab">&nbsp;</span>
+      <button id="btnLayers" type="button" class="dd" aria-haspopup="dialog" aria-expanded="false" aria-controls="popLayers">Layers</button>
     </div>
-    <div class="grp">
-      <button id="btnTheme" title="Switch light and dark interface">Dark</button>
+    <div class="ctl popwrap">
+      <span class="lab">&nbsp;</span>
+      <button id="btnDisplay" type="button" class="dd" aria-haspopup="dialog" aria-expanded="false" aria-controls="popDisplay">Display</button>
     </div>
   </div>
 
-  <div id="main">
-    <aside id="panel" aria-label="Options">
-      <div class="sheethead mobile-only"><b>Options</b><span><button id="btnThemeSheet" type="button">Dark</button> <button id="btnPanelClose" type="button">Done</button></span></div>
-      <details open id="secAbout"><summary>About this product</summary><div class="body" id="about"></div></details>
+  <div id="mapwrap">
+    <div id="map" tabindex="0" role="application" aria-label="Map. Arrow keys pan, plus and minus zoom"></div>
+    <div id="legend"></div>
+    <div id="tip" role="status" aria-live="off"></div>
+    <div id="loading" role="status" aria-live="polite">Loading&hellip;</div>
+    <div id="toast"></div>
+    <div id="nodata"><div><b>No model data yet</b><br>The first build is probably still running. Try again in a few minutes.</div></div>
+    <div id="point"><div class="ph"><span id="pointTitle">Point forecast</span><span class="pm"><button id="ptSeries" type="button" class="on">Series</button><button id="ptSnd" type="button">Sounding</button></span><button id="pointClose" type="button" aria-label="Close">&times;</button></div><canvas id="pointChart"></canvas><div class="pf" id="pointInfo"></div></div>
+    <div id="scrim"></div>
 
-      <details open><summary>Display</summary><div class="body">
-        <div class="row"><label for="rngOpacity">Opacity</label><input type="range" id="rngOpacity" min="20" max="100" step="5" value="85"></div>
-        <div class="chk"><input type="checkbox" id="chkSmooth" checked><label for="chkSmooth">Smooth between grid points</label></div>
-        <div class="row"><label for="selMethod">Blend method</label>
-          <select id="selMethod"><option value="mean">Weighted mean</option><option value="max">Higher of the two</option><option value="min">Lower of the two</option></select></div>
-        <div class="row"><label for="rngThr">Precip needed</label><input type="range" id="rngThr" min="0" max="20" step="1" value="3"></div>
-        <div class="note" id="thrNote">Type maps draw only where a model has at least 0.003 in/h.</div>
-      </div></details>
+    <!-- dropdown panels: each opens under its button on a laptop and as a bottom sheet on a phone -->
+    <div id="popProduct" class="pop pop-product" role="dialog" aria-label="Choose a product" hidden>
+      <input type="text" id="prodQ" placeholder="Search products: crystal, 6 h snow, wet bulb&hellip;" autocomplete="off" aria-label="Search products" aria-controls="prodList">
+      <ul id="prodList" role="listbox"></ul>
+    </div>
 
-      <details open id="secCry" hidden><summary>Snow crystal options</summary><div class="body">
-        <div class="row"><label for="selCryP">Show where snow is</label>
-          <select id="selCryP"><option value="30">30% likely or more</option><option value="50" selected>50% likely or more</option><option value="70">70% likely or more</option></select></div>
-        <div class="chk"><input type="checkbox" id="chkCryMix"><label for="chkCryMix">Also where snow mixes with sleet</label></div>
-        <div class="chk"><input type="checkbox" id="chkCryIcons" checked><label for="chkCryIcons">Crystal icons on the map</label></div>
-        <div class="note">The crystal maps (type, growth temperature and supersaturation) draw only where snow is the likely type: the Revised Bourgouin P(snow) at the surface reaches this level, or with the box ticked, snow and sleet together make up most of the mix. Rain and freezing rain are left blank. Also needs the precipitation cutoff above. Click a class in the legend to show only that class.</div>
-      </div></details>
+    <div id="popInfo" class="pop pop-info" role="dialog" aria-label="About this product" hidden>
+      <div class="pophead"><b>About this product</b><button type="button" class="quiet popclose" aria-label="Close">Done</button></div>
+      <div id="about"></div>
+    </div>
 
-      <details open><summary>Precipitation totals</summary><div class="body">
-        <div class="row"><label for="selAccum">Time window</label>
-          <select id="selAccum"><option value="1">1 hour</option><option value="3">3 hours</option><option value="6" selected>6 hours</option><option value="12">12 hours</option><option value="24">24 hours</option><option value="run">Whole run</option></select></div>
-        <div class="row"><label for="selRatio">Snow-to-liquid ratio</label>
-          <select id="selRatio"><option value="12">12:1</option><option value="13">13:1</option><option value="kuchera" selected>Kuchera (variable)</option><option value="cobb">Cobb (variable)</option><option value="kakq">KAKQ 850-700 hPa thickness</option><option value="model">Model ASNOW (lowest-level T)</option></select></div>
-        <div class="note">The window ends at the valid time shown. Snowfall is the liquid that fell as snow times the ratio. Kuchera uses the warmest temperature between the surface and 500 hPa; Cobb weights saturated, rising layers; KAKQ uses the 850-700 hPa thickness. Totals cover only the hours each model provides.</div>
-      </div></details>
-
-      <details open><summary>Lines over the map</summary><div class="body">
-        <div class="chk"><input type="checkbox" id="chkSelf" checked><label for="chkSelf">Contours of the displayed product</label></div>
+    <div id="popLayers" class="pop pop-layers" role="dialog" aria-label="Layers" hidden>
+      <div class="pophead"><b>Layers</b><button type="button" class="quiet popclose" aria-label="Close">Done</button></div>
+      <label class="frow"><span>Basemap</span><select id="selBase" aria-label="Basemap"></select></label>
+      <div class="chkgrid">
+        <label><input type="checkbox" id="chkStates" checked> Borders</label>
+        <label><input type="checkbox" id="chkCounties"> Counties</label>
+        <label><input type="checkbox" id="chkLabels" checked> Place names</label>
+        <label><input type="checkbox" id="chkShore" checked> Coastlines</label>
+        <label><input type="checkbox" id="chkRelief"> Terrain shading</label>
+        <label><input type="checkbox" id="chkGrat"> Lat/lon grid</label>
+        <label><input type="checkbox" id="chkScale" checked> Scale bar</label>
+      </div>
+      <div class="sub">Contour lines</div>
+      <div class="chkgrid one">
+        <label><input type="checkbox" id="chkSelf" checked> This product&rsquo;s contours</label>
         <div id="lineList"></div>
-        <div class="note">Lines use the same model choice and blend as the map.</div>
-      </div></details>
+      </div>
+    </div>
 
-      <details><summary>Map layers</summary><div class="body">
-        <div class="row"><label for="selBase">Basemap</label><select id="selBase" aria-label="Basemap"></select></div>
-        <div class="chk"><input type="checkbox" id="chkStates" checked><label for="chkStates">State and national borders</label></div>
-        <div class="chk"><input type="checkbox" id="chkCounties"><label for="chkCounties">County lines</label></div>
-        <div class="chk"><input type="checkbox" id="chkLabels" checked><label for="chkLabels">Place labels</label></div>
-        <div class="chk"><input type="checkbox" id="chkRelief"><label for="chkRelief">Shaded relief (model terrain, vector bases)</label></div>
-        <div class="chk"><input type="checkbox" id="chkShore" checked><label for="chkShore">Coastline and lake shores</label></div>
-        <div class="chk"><input type="checkbox" id="chkGrat"><label for="chkGrat">Latitude and longitude grid</label></div>
-        <div class="chk"><input type="checkbox" id="chkScale" checked><label for="chkScale">Scale bar</label></div>
-      </div></details>
-
-      <details><summary>Notes and sources</summary><div class="body" id="notes">
-        <p class="note">Model data: NOAA/NCEP HRRR and RRFS from the NOAA Open Data Dissemination program on AWS, refreshed about hourly. Both run on the same 3 km Lambert grid, so the blend compares identical cells.</p>
-        <p class="note">Precipitation type: model flags, plus the revised Bourgouin method of Birk et al. (2021) run on each model&rsquo;s profile. Kuchera ratios, thickness lines and the DGZ are standard operational diagnostics, computed here from the pressure-level fields.</p>
-        <p class="note">Guidance only. Verify against observations and your local NWS office.</p>
-      </div></details>
-    </aside>
-
-    <div id="mapwrap">
-      <div id="map" tabindex="0" role="application" aria-label="Map. Arrow keys pan, plus and minus zoom"></div>
-      <div id="legend"></div>
-      <div id="loading" role="status" aria-live="polite">Loading&hellip;</div>
-      <div id="toast"></div>
-      <div id="nodata"><div><b>No model data yet</b><br>The first build is probably still running. Try again in a few minutes.</div></div>
-      <div id="point"><div class="ph"><span id="pointTitle">Point forecast</span><span class="pm"><button id="ptSeries" class="on">Series</button><button id="ptSnd">Sounding</button></span><button id="pointClose" aria-label="Close">&times;</button></div><canvas id="pointChart"></canvas><div class="pf" id="pointInfo"></div></div>
+    <div id="popDisplay" class="pop pop-display" role="dialog" aria-label="Display" hidden>
+      <div class="pophead"><b>Display</b><button type="button" class="quiet popclose" aria-label="Close">Done</button></div>
+      <label class="frow"><span>Opacity</span>
+        <select id="selOpacity" aria-label="Data opacity"><option value="100">100%</option><option value="85" selected>85%</option><option value="70">70%</option><option value="55">55%</option><option value="40">40%</option></select></label>
+      <label class="frow" id="rowMethod"><span>Blend method</span>
+        <select id="selMethod" aria-label="Blend method"><option value="mean">Weighted average</option><option value="max">Higher of the two</option><option value="min">Lower of the two</option></select></label>
+      <label class="frow" id="rowThr"><span>Min. precip rate</span>
+        <select id="selThr" aria-label="Minimum precipitation rate for type maps"></select></label>
+      <div class="chkgrid one"><label><input type="checkbox" id="chkSmooth" checked> Smooth between grid points</label></div>
     </div>
   </div>
 
   <div id="timebar">
-    <button id="btnPrev" title="Previous hour (left arrow)" aria-label="Previous hour">&#9664;</button>
-    <button id="btnPlay" title="Play (space)">&#9654; Play</button>
-    <button id="btnNext" title="Next hour (right arrow)" aria-label="Next hour">&#9654;</button>
-    <button id="btnNow" title="Jump to the current hour">Now</button>
+    <button id="btnPrev" type="button" title="Previous hour (left arrow)" aria-label="Previous hour">&#9664;</button>
+    <button id="btnPlay" type="button" title="Play (space)">&#9654; Play</button>
+    <button id="btnNext" type="button" title="Next hour (right arrow)" aria-label="Next hour">&#9654;</button>
+    <button id="btnNow" type="button" title="Jump to the current hour">Now</button>
     <input type="range" id="rngTime" min="0" max="0" value="0" aria-label="Valid time">
     <div id="timelabel">&mdash;</div>
   </div>
-  <dialog id="dlgFind" aria-label="Find a product">
-    <input type="text" id="findQ" placeholder="Find a product: crystal, 6 h snow, wet bulb&hellip;" autocomplete="off" aria-label="Find a product" aria-controls="findList">
-    <ul id="findList" role="listbox"></ul>
-    <div class="fhint">&uarr;&darr; to move &middot; Enter to open &middot; Esc to close</div>
+
+  <dialog id="dlgHelp" aria-label="Help and sources">
+    <div class="pophead"><b>Help and sources</b><button type="button" id="helpClose" class="quiet">Close</button></div>
+    <div class="helpbody">
+      <h4>Using the map</h4>
+      <ul>
+        <li><b>Product</b> opens a searchable list. Press <kbd>/</kbd> to search from anywhere.</li>
+        <li><b>Model</b> switches between the HRRR, the RRFS, their blend, and where they disagree.</li>
+        <li><b>Hover</b> over the map to see the value of the grid cell under the cursor. On a phone, tap the map. A tap also opens a point forecast.</li>
+        <li><b>Left and right arrows</b> step through time; <kbd>Space</kbd> plays.</li>
+        <li>Extra dropdowns (window, snow ratio, snow chance) appear when the product uses them.</li>
+      </ul>
+      <h4>Sources</h4>
+      <p class="note">Model data: NOAA/NCEP HRRR and RRFS from the NOAA Open Data Dissemination program on AWS, refreshed about hourly. Both run on the same 3 km Lambert grid, so the blend compares identical cells.</p>
+      <p class="note">Precipitation type: model flags, plus the revised Bourgouin method of Birk et al. (2021) run on each model&rsquo;s profile. Kuchera ratios, thickness lines and the DGZ are standard operational diagnostics, computed here from the pressure-level fields.</p>
+      <p class="note">Guidance only. Verify against observations and your local NWS office.</p>
+    </div>
   </dialog>
-  <footer id="statusbar"><span id="sbRead">Move the pointer over the map</span><span id="sbPos"></span></footer>
 </div>
 <script src="leaflet.js?v=__V:leaflet.js__"></script>
 <script src="basemap.js?v=__V:basemap.js__"></script>

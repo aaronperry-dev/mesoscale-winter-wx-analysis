@@ -23,7 +23,7 @@ const S = {
   opacity: 0.85, smooth: true, accum: '6', ratio: 'kuchera', thr: 0.003,
   base: 'light', theme: 'light', states: true, counties: false, labels: true, relief: false, grat: false, scale: true, shore: true, self: true, lines: {},
   playing: false, cur: null, view: null, point: null,
-  cryP: 50, cryMix: false, cryIcons: true, cryOnly: 0, legendMin: !!(window.matchMedia && matchMedia('(max-width: 760px)').matches),          // snow crystal map: P(snow) needed, icons on the map, isolated class code (0 = all), legend collapsed
+  cryP: 50, cryMix: false, cryOnly: 0, legendMin: !!(window.matchMedia && matchMedia('(max-width: 760px)').matches),          // snow crystal map: P(snow) needed, snow-sleet mix allowed, isolated class code (0 = all), legend collapsed
 };
 
 // ================================================================================== color ramps (ColorBrewer)
@@ -176,18 +176,18 @@ const NOTE_SETTLE = ' None of the ratio methods account for melting or settling 
 const mSnow = (key, label, parts, why, after) => ({ key, label, group: 'snowm', after, first: !after, kind: 'precip', unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, parts, why: why + NOTE_SETTLE, contours: SNOW_LINES });
 const mRatio = (key, label, num, why, after) => ({ key, label, group: 'slr', after, first: !after, kind: 'ratio', unit: ':1', ramp: 'YlGnBu', vmin: 5, vmax: 25, decimals: 1, num, den: [LE_SNOW], why });
 const VIRTUAL = [
-  { key: 'v_rb', label: 'Bourgouin precipitation type', group: 'ptype', after: 'ptype', kind: 'type', unit: 'type', source: 'rb',
+  { key: 'v_rb', label: 'Precipitation type (Bourgouin)', group: 'ptype', after: 'ptype', kind: 'type', unit: 'type', source: 'rb',
     why: 'Revised Bourgouin (Birk et al. 2021): melting and refreezing energy of the wet-bulb profile plus an ice-nuclei check, run on each model and blended.' },
-  { key: 'v_ptrefl', label: 'Reflectivity by precipitation type', group: 'ptype', after: 'v_rb', kind: 'ptrefl', unit: 'dBZ',
+  { key: 'v_ptrefl', label: 'Radar by precipitation type', group: 'ptype', after: 'v_rb', kind: 'ptrefl', unit: 'dBZ',
     why: 'Simulated composite reflectivity, colored by the most likely type (Revised Bourgouin): the usual radar colors for rain, blues for snow, pinks for sleet, purples for freezing rain. Shade deepens with dBZ. Mimics what a radar mosaic with a type overlay would show; it is model output, not radar.' },
-  { key: 'v_snow', label: 'Snowfall (ratio chosen below)', group: 'precip', first: true, chosen: true, kind: 'precip', unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES,
-    why: 'Liquid that fell as snow times the snow-to-liquid ratio chosen under Precipitation totals, summed over the window. The same snowfall for each method has its own entry under Snowfall by method. Ratios amplify QPF errors, so check QPF too.' + NOTE_SETTLE },
-  { key: 'v_frozen', label: 'Frozen precipitation (liquid equivalent)', group: 'precip', after: 'v_snow', kind: 'precip', unit: 'in', ramp: 'Frozen', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2], decimals: 2,
+  { key: 'v_snow', label: 'Snowfall', group: 'precip', first: true, chosen: true, kind: 'precip', unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES,
+    why: 'Liquid that fell as snow times the snow-to-liquid ratio chosen in the Snow ratio menu, summed over the Window period. The same snowfall for each method has its own entry under Snowfall by method. Ratios amplify QPF errors, so check QPF too.' + NOTE_SETTLE },
+  { key: 'v_frozen', label: 'Frozen precipitation (liquid)', group: 'precip', after: 'v_snow', kind: 'precip', unit: 'in', ramp: 'Frozen', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2], decimals: 2,
     parts: [{ key: 'snow_le', mult: 1 }, { key: 'sleet_le', mult: 1 }, { key: 'zr_le', mult: 1 }],
     why: 'Water equivalent of everything that fell as snow, sleet or freezing rain. Compare with QPF to see how much of the total is not rain. Cool colors on purpose.' },
-  { key: 'v_zr', label: 'Freezing rain (liquid equivalent)', group: 'precip', after: 'v_frozen', kind: 'precip', unit: 'in', ramp: 'Purples', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1], decimals: 2,
+  { key: 'v_zr', label: 'Freezing rain (liquid)', group: 'precip', after: 'v_frozen', kind: 'precip', unit: 'in', ramp: 'Purples', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1], decimals: 2,
     parts: [{ key: 'zr_le', mult: 1 }], contours: ZR_LINES, why: 'Liquid that fell as freezing rain, not ice on the ground: see Freezing rain and ice by period for the flat-ice estimate. About 0.25 in of ice is a damaging ice storm.' },
-  { key: 'v_pl', label: 'Sleet (liquid equivalent)', group: 'precip', after: 'v_zr', kind: 'precip', unit: 'in', ramp: 'RdPu', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 1], decimals: 2,
+  { key: 'v_pl', label: 'Sleet (liquid)', group: 'precip', after: 'v_zr', kind: 'precip', unit: 'in', ramp: 'RdPu', breaks: [0.01, 0.05, 0.1, 0.25, 0.5, 1], decimals: 2,
     parts: [{ key: 'sleet_le', mult: 1 }], why: 'Liquid that fell as ice pellets.' },
   // snowfall by method
   mSnow('v_s12', 'Snowfall at 12:1', snowBy(12), 'Liquid that fell as snow times a fixed 12:1.'),
@@ -195,18 +195,18 @@ const VIRTUAL = [
   mSnow('v_skuch', 'Snowfall, Kuchera ratio', snowBy('slr'), 'Hourly Kuchera ratio (warmest temperature from the surface to 500 hPa) times the snow liquid equivalent, summed.', 'v_s13'),
   mSnow('v_scobb', 'Snowfall, Cobb ratio', snowBy('slr_cobb'), 'Hourly Cobb-style ratio (saturated, rising layers weighted by omega and depth) times the snow liquid equivalent, summed. Uses 25 hPa model levels, so it approximates the operational Cobb algorithm.', 'v_skuch'),
   mSnow('v_skakq', 'Snowfall, KAKQ thickness ratio', snowBy('slr_kakq'), 'Hourly ratio from the 850-700 hPa thickness (linear fit from the NWS Wakefield study) times the snow liquid equivalent. Where 850 hPa is below ground the Kuchera ratio is used.', 'v_scobb'),
-  mSnow('v_sasnow', 'Snowfall, model ASNOW (lowest-level temperature ratio)', [{ key: 'asnow', mult: 1 }], 'The model\'s own variable-density snowfall (grib ASNOW), differenced to hourly and summed. Its ratio comes from the temperature of the lowest model level only (the LLT method, which started in the HRRR). The WPC-HMT experiment found LLT tends to overforecast when a surface inversion sits under near-freezing air in the snow-growth layer, and in marginal, near-freezing events.', 'v_skakq'),
-  { key: 'v_smax', label: 'Snowfall, high end of methods', group: 'snowm', after: 'v_sasnow', kind: 'spread', stat: 'max', unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES, methods: SNOW_METHODS,
+  mSnow('v_sasnow', 'Snowfall, model ASNOW', [{ key: 'asnow', mult: 1 }], 'The model\'s own variable-density snowfall (grib ASNOW), differenced to hourly and summed. Its ratio comes from the temperature of the lowest model level only (the LLT method, which started in the HRRR). The WPC-HMT experiment found LLT tends to overforecast when a surface inversion sits under near-freezing air in the snow-growth layer, and in marginal, near-freezing events.', 'v_skakq'),
+  { key: 'v_smax', label: 'Snowfall, highest method', group: 'snowm', after: 'v_sasnow', kind: 'spread', stat: 'max', unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES, methods: SNOW_METHODS,
     why: 'The largest snowfall among 12:1, 13:1, Kuchera, Cobb, KAKQ and ASNOW at each point: a worst-case style scenario for impact messaging. Not a probability. Forecasters in the WPC-HMT experiment found such high-end guidance useful for decision support, with the caution that it can overstate the area of heavy snow.' + NOTE_SETTLE },
-  { key: 'v_smin', label: 'Snowfall, low end of methods', group: 'snowm', after: 'v_smax', kind: 'spread', stat: 'min', unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES, methods: SNOW_METHODS,
+  { key: 'v_smin', label: 'Snowfall, lowest method', group: 'snowm', after: 'v_smax', kind: 'spread', stat: 'min', unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES, methods: SNOW_METHODS,
     why: 'The smallest snowfall among the same six methods: the low-end scenario.' },
-  { key: 'v_sspread', label: 'Snowfall spread across methods', group: 'snowm', after: 'v_smin', kind: 'spread', unit: 'in', ramp: 'Spread', breaks: [0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6], decimals: 1, methods: SNOW_METHODS,
+  { key: 'v_sspread', label: 'Snowfall method spread', group: 'snowm', after: 'v_smin', kind: 'spread', unit: 'in', ramp: 'Spread', breaks: [0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6], decimals: 1, methods: SNOW_METHODS,
     why: 'Largest minus smallest snowfall among 12:1, 13:1, Kuchera, Cobb, KAKQ and the model\'s own. Big values mark where the ratio assumption matters most. Shown only where at least 0.1 in falls.' },
   // snow-to-liquid ratio over the window (snow-weighted, so it is the ratio of the snow that fell)
-  mRatio('v_rkuch', 'Kuchera ratio (window, snow-weighted)', snowBy('slr'), 'Total Kuchera snowfall divided by total snow liquid equivalent in the window: the ratio the snow actually fell with. Blank where under 0.01 in fell as snow.'),
-  mRatio('v_rcobb', 'Cobb ratio (window, snow-weighted)', snowBy('slr_cobb'), 'Same for the Cobb-style ratio. Higher where lift and saturation sit in the dendritic growth zone.', 'v_rkuch'),
-  mRatio('v_rkakq', 'KAKQ ratio (window, snow-weighted)', snowBy('slr_kakq'), 'Same for the 850-700 hPa thickness relation. Warm thickness gives low ratios, and it bottoms out at 3.', 'v_rcobb'),
-  mRatio('v_rmodel', 'Model-implied ratio (ASNOW / snow LE)', [{ key: 'asnow', mult: 1 }], 'The model\'s own ASNOW snowfall divided by the liquid it reports as snow: the lowest-level-temperature ratio in effect. Noisy for light snow because the model rounds its accumulations.', 'v_rkakq'),
+  mRatio('v_rkuch', 'Kuchera ratio (window)', snowBy('slr'), 'Total Kuchera snowfall divided by total snow liquid equivalent in the window: the ratio the snow actually fell with. Blank where under 0.01 in fell as snow.'),
+  mRatio('v_rcobb', 'Cobb ratio (window)', snowBy('slr_cobb'), 'Same for the Cobb-style ratio. Higher where lift and saturation sit in the dendritic growth zone.', 'v_rkuch'),
+  mRatio('v_rkakq', 'KAKQ ratio (window)', snowBy('slr_kakq'), 'Same for the 850-700 hPa thickness relation. Warm thickness gives low ratios, and it bottoms out at 3.', 'v_rcobb'),
+  mRatio('v_rmodel', 'Model ratio (ASNOW)', [{ key: 'asnow', mult: 1 }], 'The model\'s own ASNOW snowfall divided by the liquid it reports as snow: the lowest-level-temperature ratio in effect. Noisy for light snow because the model rounds its accumulations.', 'v_rkakq'),
   { key: 'v_snowlik', label: 'Snow likelihood index (0-100)', group: 'ptype', first: true, kind: 'snowlik', part: 'score', unit: '', ramp: 'SnowLik', breaks: [10, 25, 40, 60, 75, 90], decimals: 0, mask_precip: true,
     legendNote: 'Under 25 rain or mix favored · 25-60 marginal · 60-75 snow likely · 75+ snow likely with good growth support',
     why: 'Where snow is likely falling at the valid time, from several signals at once. Phase: 70% Revised Bourgouin P(snow) plus 30% a 2 m wet-bulb score (30°F or colder counts fully, 36°F or warmer not at all). That phase score is then scaled from 60% to 100% by snow growth support: cloud top colder than -10°C (ice present), saturated dendritic-growth-zone depth up to 3000 ft, DGZ omega down to -10 µb/s, and 850-700 hPa frontogenesis up to 5. Drawn only where the model has precipitation. The weights and cutoffs are judgment calls, not fitted to observations, so read it as where the signals agree and not as a probability.' },
@@ -214,8 +214,8 @@ const VIRTUAL = [
     legendNote: 'Higher means better odds of efficient, fluffy snow growth',
     why: 'The growth half of the snow likelihood index on its own: how well the column supports efficient snow growth. It averages cloud top colder than -10°C, saturated DGZ depth (3000 ft is full marks), DGZ upward motion (-10 µb/s is full marks) and 850-700 hPa frontogenesis (5 is full marks). Shown where precipitation is falling and the phase score is 25 or more. Same caveat: judgment calls, not fitted.' },
   { key: 'v_crystal', label: 'Dominant Snow Crystal Type', group: 'crystal', first: true, kind: 'crystal', unit: 'type',
-    legendNote: 'Where snow is falling. Habit grown in the cloud, not the flake on the ground: crystals often clump and rime on the way down',
-    why: 'Which of twelve crystal shapes the cloud column would grow (or graupel, where the model rimes heavily), from the temperature and ice supersaturation of every layer on the habit diagram (Nakaya; Kobayashi; Magono and Lee; Libbrecht; Bailey and Hallett). Layers are weighted by the excess vapor they hold over ice saturation, their depth and how fast crystals grow at that temperature, which is why a saturated dendritic growth zone (-12 to -18°C) outweighs deeper but slower layers. Plates grow warmer than -4°C and from -8 to -40°C (the Takahashi cloud-tunnel and Bailey and Hallett chamber and field results; the polycrystals of -22 to -40°C are shown as plates), side-branched dendrites in the -12 to -18°C range need air near water saturation, columns and needles grow at -4 to -8°C, and columns, hollow columns and rosettes take over only colder than -40°C. Some laboratory diagrams (Takahashi 1991; Libbrecht) put columns below -22 to -30°C instead; that is contested, and I followed Bailey and Hallett and Hueholt et al. (2022). Drawn only where snow is falling or nearly so: a model has precipitation at the cutoff under Options and the Revised Bourgouin P(snow) reaches the level chosen under Snow crystal options (50% unless changed), or, if you tick the box, snow and sleet make up most of a mix. Rain and freezing rain are left blank. The class boundaries are my reading of the published diagrams and have not been checked against observed crystals; the true dendrite requirement is slightly above water saturation, which a model column cannot show, so high supersaturation here means at or near water saturation; capped columns are a history class and the rarest call; graupel comes from the model graupel field, not the diagram. Aggregation and riming change what lands on the ground.' },
+    legendNote: 'Habit grown in the cloud, not the flake on the ground: crystals often clump and rime on the way down',
+    why: 'Which of twelve crystal shapes the cloud column would grow (or graupel, where the model rimes heavily), from the temperature and ice supersaturation of every layer on the habit diagram (Nakaya; Kobayashi; Magono and Lee; Libbrecht; Bailey and Hallett). Layers are weighted by the excess vapor they hold over ice saturation, their depth and how fast crystals grow at that temperature, which is why a saturated dendritic growth zone (-12 to -18°C) outweighs deeper but slower layers. Plates grow warmer than -4°C and from -8 to -40°C (the Takahashi cloud-tunnel and Bailey and Hallett chamber and field results; the polycrystals of -22 to -40°C are shown as plates), side-branched dendrites in the -12 to -18°C range need air near water saturation, columns and needles grow at -4 to -8°C, and columns, hollow columns and rosettes take over only colder than -40°C. Some laboratory diagrams (Takahashi 1991; Libbrecht) put columns below -22 to -30°C instead; that is contested, and I followed Bailey and Hallett and Hueholt et al. (2022). Drawn only where snow is falling or nearly so: a model has precipitation at or above the minimum precip rate (Display menu) and the Revised Bourgouin P(snow) reaches the level chosen in the Snow chance menu (50% unless changed), or, with the snow or snow/sleet mix choice, snow and sleet make up most of a mix. Rain and freezing rain are left blank. The class boundaries are my reading of the published diagrams and have not been checked against observed crystals; the true dendrite requirement is slightly above water saturation, which a model column cannot show, so high supersaturation here means at or near water saturation; capped columns are a history class and the rarest call; graupel comes from the model graupel field, not the diagram. Aggregation and riming change what lands on the ground.' },
   { key: 'v_lpidx', label: 'Lightning production index (0-100)', group: 'thunder', first: true, kind: 'ltgidx', unit: '', ramp: 'Thunder', breaks: [10, 25, 40, 60, 75, 90], decimals: 0, mask_precip: true,
     legendNote: 'Under 25 unlikely · 25-60 some charging ingredients · 60+ ingredients together',
     why: 'Screening index for lightning in any precipitation, built from what the literature says mixed-phase charging needs. Weighted ingredients: charging-layer potential (eps times updraft squared between -10 and -20°C, 22%), upward graupel flux (12%), supercooled cloud water (8%), depth of ice and liquid together (8%), hourly maximum updraft (14%), hourly maximum reflectivity at the -10°C level (14%), elevated CAPE (12%), theta-e falling with height (6%) and a cold cloud top (4%). Ingredients are averaged over those the model provides, then multiplied by a gate that needs an echo at -10°C (10 to 20 dBZ). If the model itself makes lightning (0.1 to 1 on its threat scale) the index is at least 90% of that. Weights and cutoffs are my judgment from published studies. One check against satellite lightning (HRRR, the January 29, 2022 nor\'easter, 19 lightning blocks, all offshore convection, none in snow) gave AUC about 0.9 after I removed a depth gate and cut the cloud-top weight, so those two choices are fitted to that case. It has not been verified on thundersnow. Needs the -10 to -20°C layer to lie between 900 and 500 hPa, so it suits the cool season.' },
@@ -228,7 +228,7 @@ const VIRTUAL = [
   { key: 'v_blizz', label: 'Blizzard criteria met (model)', group: 'wind', after: 'vis', kind: 'vfield', unit: '%', ramp: 'Purples', vmin: 0, vmax: 100, decimals: 0, clear_below: 1,
     why: 'Visibility at or below a quarter mile with gusts of 35 mph or more in the model. A real blizzard warning needs this to last three hours; this shows one instant.' },
 ];
-// totals over fixed periods ending at the valid time; the Precipitation totals window setting does not apply to these
+// totals over fixed periods ending at the valid time; the Window menu does not apply to these
 const PERIODS = [1, 3, 6, 12, 24, 48];
 const QPF_BREAKS = [0.01, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 10, 15, 20, 30];
 const ICE_BREAKS = [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1];
@@ -245,7 +245,7 @@ PERIODS.forEach((h, n) => {
   VIRTUAL.push({ key: 'v_q' + h, label: `${h}-hour total QPF`, group: 'qpfw', first: !pq, after: pq, kind: 'precip', hrs: h, unit: 'in', ramp: 'QPF', breaks: QPF_BREAKS, decimals: 2, parts: [{ key: 'qpf', mult: 1 }],
     why: `Total liquid precipitation (rain plus the water in snow and ice) over the ${h} hour${h > 1 ? 's' : ''} ending at the valid time, colored with the NWS Boston/Taunton total precipitation steps.` + (h >= 24 ? ' Later hours depend on the run: HRRR reaches 18 h in most cycles and RRFS about 36 h.' : '') });
   VIRTUAL.push({ key: 'v_sn' + h, label: `${h}-hour total snowfall`, group: 'snoww', first: !ps, after: ps, chosen: true, kind: 'precip', hrs: h, unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES,
-    why: `Snowfall over the ${h} hour${h > 1 ? 's' : ''} ending at the valid time, using the snow-to-liquid ratio chosen under Precipitation totals in Options (the Kuchera ratio by default; 12:1 and 13:1 are there for the Northeast).` + NOTE_SETTLE + (h >= 24 ? ' Later hours depend on the run: HRRR reaches 18 h in most cycles and RRFS about 36 h.' : '') });
+    why: `Snowfall over the ${h} hour${h > 1 ? 's' : ''} ending at the valid time, using the snow-to-liquid ratio chosen in the Snow ratio menu (the Kuchera ratio by default; 12:1 and 13:1 are there for the Northeast).` + NOTE_SETTLE + (h >= 24 ? ' Later hours depend on the run: HRRR reaches 18 h in most cycles and RRFS about 36 h.' : '') });
 });
 const CAT_KINDS = new Set(['type', 'cat', 'ptrefl', 'crystal']);          // maps that are not a single number per cell
 
@@ -430,27 +430,6 @@ function iconSvg(key, color, px) {
     else s += `<path d="${o.s.map((q) => `M${_f1(q[0])} ${_f1(q[1])}L${_f1(q[2])} ${_f1(q[3])}`).join('')}" stroke="${pal[o.c]}" stroke-width="${o.w}" stroke-linecap="round" fill="none"${o.a < 1 ? ` stroke-opacity="${o.a}"` : ''}/>`;
   }
   return s + '</g></svg>';
-}
-function iconDraw(ctx, key, color, x, y, size, tile) {        // onto a canvas, centered on (x, y); tile = also draw the colored rounded square under it
-  const pal = iconPalette(color), k = size / 48;
-  ctx.save(); ctx.translate(x - size / 2, y - size / 2); ctx.scale(k, k); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-  if (tile) {
-    const r = _TILE.r; ctx.beginPath(); ctx.moveTo(r, 0); ctx.arcTo(48, 0, 48, 48, r); ctx.arcTo(48, 48, 0, 48, r); ctx.arcTo(0, 48, 0, 0, r); ctx.arcTo(0, 0, 48, 0, r); ctx.closePath();
-    ctx.fillStyle = color; ctx.fill(); ctx.strokeStyle = _mix(color, '#000000', 0.45); ctx.lineWidth = 1 / k; ctx.stroke();
-  }
-  const m = 24 * (1 - _TILE.k); ctx.translate(m, m); ctx.scale(_TILE.k, _TILE.k);
-  for (const o of iconOps(key)) {
-    ctx.beginPath();
-    if (o.t === 'poly') {
-      o.p.forEach((q, i) => (i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]))); ctx.closePath();
-      ctx.globalAlpha = o.a; ctx.fillStyle = pal[o.f]; ctx.fill(); ctx.globalAlpha = 1;
-      if (o.w) { ctx.strokeStyle = pal.edge; ctx.lineWidth = o.w * 1.15; ctx.stroke(); }
-    } else {
-      for (const q of o.s) { ctx.moveTo(q[0], q[1]); ctx.lineTo(q[2], q[3]); }
-      ctx.globalAlpha = o.a; ctx.strokeStyle = pal[o.c]; ctx.lineWidth = o.w; ctx.stroke(); ctx.globalAlpha = 1;
-    }
-  }
-  ctx.restore();
 }
 // Blend two models' class codes (0 = no snow there). In the blend the model with the larger weight names the class where they differ; an exact tie goes to the model in `tie`
 // (0 = HRRR, 1 = RRFS), which the page sets to the one with the newer cycle. A model with weight 0 is ignored, and a cell only one model calls snow takes that model's class.
@@ -992,35 +971,6 @@ function createWxLayer() {
     }
     ctx.putImageData(img, 0, 0);
   };
-  // one icon per ~44 CSS px, on a lattice fixed to the map (not the screen), so the same cells keep their icons as the map is panned
-  L2.paintIcons = function (C, only) {
-    const g = L2.geom, ctx = lines.getContext('2d'), nx = G.nx, ny = G.ny, dx = G.dx, x0 = G.x0, y0 = G.y0, rho0 = G.rho0;
-    const step = 44, size = Math.round(26 * g.res), pad = 3, sprites = {};
-    const sprite = (c) => sprites[c] || (sprites[c] = (() => {
-      const cv = document.createElement('canvas'); cv.width = cv.height = size + 2 * pad;
-      iconDraw(cv.getContext('2d'), CRYSTALS[c - 1].key, CRYSTALS[c - 1].color, (size + 2 * pad) / 2, (size + 2 * pad) / 2, size, true);
-      return cv;
-    })());
-    const wx0 = g.org.x + g.tl.x, wy0 = g.org.y + g.tl.y;
-    for (let wy = Math.ceil(wy0 / step) * step; (wy - wy0) * g.res < g.H; wy += step) {
-      const cy = Math.round((wy - wy0) * g.res);
-      if (cy < 0 || cy >= g.H) continue;
-      const rho = g.rowRho[cy];
-      for (let wxp = Math.ceil(wx0 / step) * step; (wxp - wx0) * g.res < g.W; wxp += step) {
-        const cx = Math.round((wxp - wx0) * g.res);
-        if (cx < 0 || cx >= g.W) continue;
-        const fi = (rho * g.colSin[cx] - x0) / dx, fj = (rho0 - rho * g.colCos[cx] - y0) / dx;
-        if (fi < -0.5 || fj < -0.5 || fi > nx - 0.5 || fj > ny - 0.5) continue;
-        let i = (fi + 0.5) | 0, j = (fj + 0.5) | 0;
-        if (i > nx - 1) i = nx - 1; if (j > ny - 1) j = ny - 1;
-        const c = C[j * nx + i];
-        if (!c || (only && c !== only)) continue;
-        const s = sprite(c);
-        ctx.drawImage(s, cx - s.width / 2, cy - s.height / 2);
-      }
-    }
-  };
-
   // marching squares on the (lightly smoothed) field; draws straight into the lines canvas
   L2.drawContours = function (field, levels, style) {
     const ctx = lines.getContext('2d'), { X, Y } = L2.nodes(), nx = G.nx, ny = G.ny, g = L2.geom;
@@ -1199,7 +1149,6 @@ async function render() {
       drawLegend(spec, null, res);
     } else if (res.kind === 'crystal') {
       wx.paintClass(res.C, S.cryOnly);
-      if (S.cryIcons) wx.paintIcons(res.C, S.cryOnly);
       drawLegend(spec, null, res);
     } else {
       const sv = specView(spec, res);
@@ -1213,10 +1162,10 @@ async function render() {
       const r2 = lres[n];
       if (r2 && r2.B) wx.drawContours(r2.B, productSpec(k).contours, Object.assign({ color: '#111', width: 1.6, halo: mapDark() ? 'rgba(0,0,0,.6)' : 'rgba(255,255,255,.75)' }, LINE_STYLE[k] || {}));
     });
-    $('#secCry').hidden = !(spec.kind === 'crystal' || spec.mask_snow);
+    syncControls();
     updateTimeLabel();
     updateAbout(spec);
-    refreshReadout();
+    refreshTip();
     if (S.point) drawPoint();
   } catch (e) {
     console.error(e);
@@ -1293,14 +1242,14 @@ function drawCrystalLegend(spec, res) {
     }).join('') + '</div>';
   }
   const head = `<div class="lt"><span>${spec.label}</span><button class="lmin" id="lgMin" aria-label="${min ? 'Expand legend' : 'Collapse legend'}" aria-expanded="${!min}">${min ? '&#9652;' : '&#9662;'}</button></div>`;
-  const hint = min ? '' : `<div class="lnote">${n ? 'Share of the snow cells on the map. Click a class to show only it.' : 'No snow at this time.'} ${spec.legendNote}</div>`;
+  const hint = min ? '' : `<div class="lnote">${n ? 'Share of snow cells. Click a class to show only it.' : 'No snow at this time.'}</div>`;
   box.innerHTML = head + body + hint + coverageNote(res, spec);
   box.classList.add('interactive');
 }
 const legendNote = (spec) => spec.legendNote ? `<div class="lnote">${spec.legendNote}</div>` : '';
 function coverageNote(res, spec) {
   const notes = [];
-  if (S.mode === 'diff') notes.push('Positive: RRFS higher than HRRR');
+  if (S.mode === 'diff' && !CAT_KINDS.has(res.kind)) notes.push('Positive: RRFS higher than HRRR');
   if ((S.mode === 'diff') && CAT_KINDS.has(res.kind)) notes.push('Difference not defined for type maps; showing the blend');
   const av = res.avail || {};
   if (S.mode === 'blend' || S.mode === 'diff') {
@@ -1319,15 +1268,15 @@ function crystalTable() {
 }
 function updateAbout(spec) {
   const kindNote = {
-    precip: spec.hrs ? `Sum of the hourly model output for the ${spec.hrs} hours ending at the valid time. The window set under Precipitation totals does not apply to this product.` : 'Totals are the sum of hourly model output over the window set under Precipitation totals.',
+    precip: spec.hrs ? `Sum of the hourly model output for the ${spec.hrs} hours ending at the valid time. The Window menu does not apply to this product.` : 'Totals are the sum of hourly model output over the period set in the Window menu.',
     snsq: 'Computed for each model at the valid time from its 0-2 km humidity, theta-e and wind, then blended. Not limited to precipitation, as in the NWS Burlington maps, and hidden below 0.1.',
-    ltgidx: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the precipitation cutoff under Options. An uncalibrated screening index: it ranks where lightning is more or less plausible and is not a probability or a flash rate.',
-    tsnow: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the precipitation cutoff under Options and the type is snow. An uncalibrated screening index: it ranks where thundersnow is more or less plausible and is not a probability.',
-    snowlik: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the precipitation cutoff under Options.',
+    ltgidx: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the minimum precip rate (Display menu). An uncalibrated screening index: it ranks where lightning is more or less plausible and is not a probability or a flash rate.',
+    tsnow: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the minimum precip rate (Display menu) and the type is snow. An uncalibrated screening index: it ranks where thundersnow is more or less plausible and is not a probability.',
+    snowlik: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the minimum precip rate (Display menu).',
     type: 'Each model votes with its own precipitation type; the blend weights the votes. Drawn only where a model has precipitation.',
     cat: 'Each model votes with its own precipitation flags; the blend weights the votes. Drawn only where a model has precipitation.',
-    ratio: 'Computed over the window set under Precipitation totals, then blended. Blank where less than 0.01 in fell as snow.',
-    spread: 'Computed over the window set under Precipitation totals, from each method separately, then blended.',
+    ratio: 'Computed over the period set in the Window menu, then blended. Blank where less than 0.01 in fell as snow.',
+    spread: 'Computed over the period set in the Window menu, from each method separately, then blended.',
     crystal: 'Each model classifies its own column; where they differ the model with the larger blend weight names the class (a tie goes to the newer run). Difference mode shows the blend. Shares in the legend count the cells with snow over the whole model domain.',
     ptrefl: 'Reflectivity is blended like any scalar; the type is the blended Revised Bourgouin vote. Drawn at 9 dBZ and above, with the WeatherBELL-style color tables.',
   }[spec.kind] || '';
@@ -1386,33 +1335,50 @@ function cellAt(lat, lon) {
   if (i < 0 || j < 0 || i >= G.nx || j >= G.ny) return -1;
   return j * G.nx + i;
 }
-function readoutHTML(lat, lon, idx) {
-  const spec = productSpec(S.product), res = S.cur, pos = `${lat.toFixed(2)}°N ${Math.abs(lon).toFixed(2)}°W`;
-  let txt = '';
-  if (idx >= 0 && res) {
-    if (res.kind === 'type' || res.kind === 'ptrefl') {
-      const names = ['rain', 'snow', 'sleet', 'frz rain'], P = res.P;
-      const parts = names.map((n, k) => [n, P[k][idx]]).filter((p) => p[1] >= 0.05).sort((a, b) => b[1] - a[1]).map((p) => `${p[0]} ${Math.round(p[1] * 100)}%`);
-      const zz = res.kind === 'ptrefl' && res.Z && res.Z[idx] === res.Z[idx] ? ` · ${Math.round(res.Z[idx])} dBZ` : '';
-      txt = `<b>${spec.label}</b>: ${parts.length ? parts.join(', ') : 'no precipitation'}${zz}`;
-    } else if (res.kind === 'crystal') {
-      const nm = (c) => (c ? CRYSTALS[c - 1].label : 'no snow');
-      const h = res.Hc ? res.Hc[idx] : 0, r = res.Rc ? res.Rc[idx] : 0, b = res.C[idx];
-      txt = `<b>${spec.label}</b>: ` + (S.mode === 'blend' || S.mode === 'diff' ? `<b>${nm(b)}</b> (blend) · <span class="c-hrrr">HRRR ${res.Hc ? nm(h) : '—'}</span> · <span class="c-rrfs">RRFS ${res.Rc ? nm(r) : '—'}</span>` : `<b>${nm(b)}</b>`);
-    } else {
-      const h = res.H ? res.H[idx] : NaN, r = res.R ? res.R[idx] : NaN, b = res.B ? res.B[idx] : NaN;
-      if (S.mode === 'diff') txt = `<b>${spec.label}</b>: <span class="c-hrrr">HRRR ${fmtVal(spec, h)}</span> · <span class="c-rrfs">RRFS ${fmtVal(spec, r)}</span> · diff ${fmtVal(spec, b)}`;
-      else txt = `<b>${spec.label}</b>: <span class="c-hrrr">HRRR ${fmtVal(spec, h)}</span> · <span class="c-rrfs">RRFS ${fmtVal(spec, r)}</span>` + (S.mode === 'blend' ? ` · blend <b>${fmtVal(spec, b)}</b>` : '');
-    }
-  } else if (idx < 0) txt = 'Outside the model domain';
-  return [txt, pos + (S.terrain && idx >= 0 ? ` · ${Math.round(S.terrain[idx])} ft` : '')];
+function posText(lat, lon, idx) {
+  return `${Math.abs(lat).toFixed(2)}°${lat >= 0 ? 'N' : 'S'} ${Math.abs(lon).toFixed(2)}°${lon < 0 ? 'W' : 'E'}` + (S.terrain && idx >= 0 ? ` · ${Math.round(S.terrain[idx])} ft` : '');
 }
-let hoverLL = null;
-function refreshReadout() {
-  if (!hoverLL) return;
-  const r = readoutHTML(hoverLL.lat, hoverLL.lng, cellAt(hoverLL.lat, hoverLL.lng));
-  $('#sbRead').innerHTML = r[0]; $('#sbPos').textContent = r[1];
+// The text of the tooltip that follows the cursor: the value of the grid cell under it, for the model(s) the map is showing.
+function tipHTML(lat, lon, idx) {
+  const spec = productSpec(S.product), res = S.cur, pos = `<div class="tp">${posText(lat, lon, idx)}</div>`;
+  if (idx < 0) return '<div class="tv">Outside the model area</div>' + pos;
+  if (!res) return '<div class="tv">Loading…</div>' + pos;
+  const both = S.mode === 'blend' || S.mode === 'diff', head = `<div class="tt">${productTitle(spec)}</div>`;
+  const row = (cls, name, val) => `<div class="tr"><span class="${cls}">${name}</span><span>${val}</span></div>`;
+  let body = '';
+  if (res.kind === 'type' || res.kind === 'ptrefl') {
+    const parts = ['Rain', 'Snow', 'Sleet', 'Freezing rain'].map((n, k) => [n, res.P[k][idx]]).filter((p) => p[1] >= 0.05).sort((a, b) => b[1] - a[1]);
+    body = parts.length ? `<div class="tv">${parts[0][0]} ${Math.round(parts[0][1] * 100)}%</div>` + parts.slice(1).map((p) => `<div class="tr"><span>${p[0]}</span><span>${Math.round(p[1] * 100)}%</span></div>`).join('') : '<div class="tv">No precipitation</div>';
+    if (res.kind === 'ptrefl' && res.Z && res.Z[idx] === res.Z[idx]) body += `<div class="tr"><span>Reflectivity</span><span>${Math.round(res.Z[idx])} dBZ</span></div>`;
+  } else if (res.kind === 'crystal') {
+    const nm = (c) => (c ? CRYSTALS[c - 1].label : 'No snow'), dot = (c) => `<i style="background:${c ? CRYSTALS[c - 1].color : 'transparent'}"></i>`, b = res.C[idx];
+    body = `<div class="tv">${dot(b)}${nm(b)}</div>`;
+    if (both) body += row('th', 'HRRR', res.Hc ? nm(res.Hc[idx]) : '—') + row('tq', 'RRFS', res.Rc ? nm(res.Rc[idx]) : '—');
+  } else {
+    const h = res.H ? res.H[idx] : NaN, r = res.R ? res.R[idx] : NaN, b = res.B ? res.B[idx] : NaN;
+    body = `<div class="tv">${S.mode === 'diff' && b > 0 ? '+' : ''}${fmtVal(spec, b)}</div>`;
+    if (both) body += row('th', 'HRRR', fmtVal(spec, h)) + row('tq', 'RRFS', fmtVal(spec, r));
+    if (S.mode === 'diff') body += '<div class="tr"><small>RRFS minus HRRR</small></div>';
+  }
+  return head + body + pos;
 }
+let hoverLL = null, hoverPt = null, tipTouch = false, tipTimer = 0;
+function placeTip() {
+  const tip = $('#tip'), wrap = $('#mapwrap'), W = wrap.clientWidth, H = wrap.clientHeight, w = tip.offsetWidth, h = tip.offsetHeight, p = hoverPt;
+  let x, y;
+  if (tipTouch) { x = p.x - w / 2; y = p.y - h - 24; if (y < 8) y = p.y + 26; }           // a finger covers what is under it: show the card above the tap
+  else { x = p.x + 16; y = p.y + 18; if (x + w > W - 8) x = p.x - 16 - w; if (y + h > H - 8) y = p.y - 14 - h; }
+  x = clamp(x, 8, Math.max(8, W - w - 8)); y = clamp(y, 8, Math.max(8, H - h - 8));
+  tip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+}
+function refreshTip() {
+  const tip = $('#tip');
+  if (!hoverLL || !hoverPt) { tip.style.display = 'none'; return; }
+  tip.innerHTML = tipHTML(hoverLL.lat, hoverLL.lng, cellAt(hoverLL.lat, hoverLL.lng));
+  tip.style.display = 'block';
+  placeTip();
+}
+function hideTip() { hoverLL = hoverPt = null; $('#tip').style.display = 'none'; }
 
 const PCOLORS = { hrrr: '#1f78b4', rrfs: '#d95f02', blend: '#111111' };
 async function pointSeries(spec, idx) {
@@ -1684,7 +1650,6 @@ async function drawCrystalStrip(pt, ctx, W, H, fg, grid) {
       if (m !== 'blend' && !has[m]) continue;
       if (!c) { ctx.fillStyle = 'rgba(128,128,128,.18)'; ctx.fillRect(X(ti), y, bw, rh); continue; }
       ctx.fillStyle = CRYSTALS[c - 1].color; ctx.fillRect(X(ti), y, bw, rh);
-      if (bw >= 13) iconDraw(ctx, CRYSTALS[c - 1].key, CRYSTALS[c - 1].color, X(ti) + bw / 2, y + rh / 2, Math.min(bw - 1, rh - 2));
     }
   });
   ctx.strokeStyle = grid; ctx.lineWidth = 1; ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
@@ -1747,9 +1712,8 @@ async function drawPoint() {
 }
 
 // ================================================================================== UI
+const POPULAR = ['v_rb', 'v_snow', 'v_crystal', 'v_snowlik', 'v_q6', 't2m', 'v_ptrefl'];          // listed first in the product menu
 function buildProductMenu() {
-  const sel = $('#selProduct');
-  sel.innerHTML = '';
   const items = S.man.products.filter((p) => !p.hidden).map((p) => Object.assign({}, p));
   for (const v of VIRTUAL) {
     if (v.parts && !v.parts.every((q) => S.pby[q.key])) continue;
@@ -1762,48 +1726,93 @@ function buildProductMenu() {
     else items.push(v);
   }
   S.items = [];
-  for (const g of S.man.groups) {
-    const list = items.filter((p) => p.group === g.key);
-    if (!list.length) continue;
-    const og = document.createElement('optgroup'); og.label = g.label;
-    for (const p of list) { const o = document.createElement('option'); o.value = p.key; o.textContent = p.label + (p.unit && p.unit !== 'type' ? ` (${p.unit})` : ''); og.appendChild(o); S.items.push({ key: p.key, label: p.label, group: g.label, unit: p.unit }); }
-    sel.appendChild(og);
+  for (const g of S.man.groups) for (const p of items.filter((q) => q.group === g.key)) S.items.push({ key: p.key, label: p.label, group: g.label, unit: p.unit });
+  if (!S.items.some((i) => i.key === S.product)) S.product = 't2m';
+  $('#productName').textContent = productSpec(S.product).label;
+}
+// ---- the product dropdown: a short "Popular" list, then every group; type to filter (a few letters of "crystal", "6 h snow", "wet bulb")
+let prodSel = 0;
+const itemRow = (i, withGroup) => `<li role="option" data-k="${i.key}"${i.key === S.product ? ' class="cur" aria-selected="true"' : ''}><span>${i.label}</span><small>${withGroup ? i.group : (i.unit && i.unit !== 'type' ? i.unit : '')}</small></li>`;
+function fillProducts() {
+  const q = $('#prodQ').value.toLowerCase().split(/\s+/).filter(Boolean), items = S.items || [];
+  let html = '';
+  if (!q.length) {
+    const pop = POPULAR.map((k) => items.find((i) => i.key === k)).filter(Boolean);
+    html = '<li class="grp" role="presentation">Popular</li>' + pop.map((i) => itemRow(i)).join('');
+    let g = null;
+    for (const i of items) { if (i.group !== g) { g = i.group; html += `<li class="grp" role="presentation">${g}</li>`; } html += itemRow(i); }
+  } else {
+    html = items.filter((i) => q.every((t) => (i.label + ' ' + i.group).toLowerCase().includes(t))).slice(0, 60).map((i) => itemRow(i, true)).join('') || '<li class="none">No product matches</li>';
   }
-  sel.value = S.pby[S.product] ? S.product : 't2m';
-  buildChips();
+  $('#prodList').innerHTML = html;
+  prodSel = 0; markProd(false);
 }
-// One-tap shortcuts to the products people open most, so the 120-item list is for exploring and not for every visit
-const QUICK = [['v_rb', 'Precip type'], ['v_snow', 'Snowfall'], ['v_crystal', 'Dominant Snow Crystal Type'], ['v_snowlik', 'Snow likelihood'], ['v_q6', '6 h QPF'], ['t2m', 'Temperature'], ['v_ptrefl', 'Radar by type']];
-function buildChips() {
-  const box = $('#chips'); box.innerHTML = '';
-  for (const [k, lab] of QUICK) {
-    if (!S.items.some((i) => i.key === k)) continue;
-    const b = document.createElement('button'); b.type = 'button'; b.className = 'chip'; b.dataset.k = k; b.textContent = lab;
-    b.addEventListener('click', () => setProduct(k));
-    box.appendChild(b);
+function markProd(scroll) {
+  const rows = [...document.querySelectorAll('#prodList li[data-k]')];
+  rows.forEach((li, n) => li.classList.toggle('sel', n === prodSel));
+  if (scroll && rows[prodSel]) rows[prodSel].scrollIntoView({ block: 'nearest' });
+}
+function moveProd(d) {
+  const n = document.querySelectorAll('#prodList li[data-k]').length;
+  if (!n) return;
+  prodSel = (prodSel + d + n) % n; markProd(true);
+}
+// ---- dropdown panels. One is open at a time; they close on an outside click, on Escape, and when their choice is made.
+const POPS = { product: ['#btnProduct', '#popProduct'], info: ['#btnInfo', '#popInfo'], layers: ['#btnLayers', '#popLayers'], display: ['#btnDisplay', '#popDisplay'] };
+let openPop = null;
+const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
+function closePops() {
+  for (const k of Object.keys(POPS)) { $(POPS[k][1]).hidden = true; $(POPS[k][0]).setAttribute('aria-expanded', 'false'); }
+  $('#scrim').classList.remove('on'); openPop = null;
+}
+function togglePop(name) {
+  const was = openPop;
+  closePops();
+  if (was === name) return;
+  const btn = $(POPS[name][0]), pop = $(POPS[name][1]);
+  pop.hidden = false; btn.setAttribute('aria-expanded', 'true'); openPop = name;
+  if (isPhone()) { pop.style.left = pop.style.right = ''; $('#scrim').classList.add('on'); }
+  else {          // under the button that opened it, kept inside the map area
+    const wr = $('#mapwrap').getBoundingClientRect(), br = btn.getBoundingClientRect();
+    pop.style.right = 'auto';
+    pop.style.left = Math.max(8, Math.min(br.left - wr.left, wr.width - pop.offsetWidth - 8)) + 'px';
   }
-  markChips();
+  if (name === 'product') {
+    $('#prodQ').value = ''; fillProducts();
+    if (!matchMedia('(pointer: coarse)').matches) $('#prodQ').focus();
+    const cur = $('#prodList li.cur'); if (cur) { prodSel = [...document.querySelectorAll('#prodList li[data-k]')].indexOf(cur); markProd(false); cur.scrollIntoView({ block: 'center' }); }
+  }
 }
-function markChips() { document.querySelectorAll('#chips .chip').forEach((b) => { const on = b.dataset.k === S.product; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); }); }
-// Product finder: type a few letters ("crys", "6 h snow", "wet bulb") and pick; opened with the Find button, "/" or Ctrl+K
-let findSel = 0, findList = [];
-function openFind() {
-  const dlg = $('#dlgFind');
-  if (!dlg.showModal) return;
-  $('#findQ').value = ''; fillFind(); dlg.showModal(); $('#findQ').focus();
+// ---- controls that only matter for some products appear only for those
+function syncControls() {
+  const spec = productSpec(S.product); if (!spec) return;
+  const k = spec.kind, thr = ['type', 'cat', 'ptrefl', 'crystal', 'snowlik', 'ltgidx', 'tsnow'].includes(k) || spec.mask_precip || spec.mask_snow;
+  $('#ctlCry').hidden = !(k === 'crystal' || spec.mask_snow);
+  $('#ctlAccum').hidden = !((k === 'precip' && !spec.hrs) || k === 'ratio' || k === 'spread');
+  $('#ctlRatio').hidden = !spec.chosen;
+  $('#ctlW').hidden = $('#rowMethod').hidden = S.mode !== 'blend';
+  $('#rowThr').hidden = !thr;
+  $('#chkSelf').closest('label').hidden = !(spec.contours && spec.contours.length);          // nothing to switch for a product without contour lines
 }
-function fillFind() {
-  const q = $('#findQ').value.toLowerCase().split(/\s+/).filter(Boolean);
-  findList = (S.items || []).filter((i) => q.every((t) => (i.label + ' ' + i.group).toLowerCase().includes(t))).slice(0, 60);
-  findSel = 0;
-  $('#findList').innerHTML = findList.map((i, n) => `<li role="option" data-k="${i.key}" aria-selected="${n === 0}"${n === 0 ? ' class="sel"' : ''}><span>${i.label}</span><small>${i.group}</small></li>`).join('') || '<li class="none">No product matches</li>';
+function setSelect(sel, value, text) {          // select a value, adding the option first if a shared link asked for one the list does not have
+  value = String(value);
+  if (![...sel.options].some((o) => o.value === value)) { const o = document.createElement('option'); o.value = value; o.textContent = text || value; sel.appendChild(o); }
+  sel.value = value;
 }
-function moveFind(d) {
-  if (!findList.length) return;
-  findSel = (findSel + d + findList.length) % findList.length;
-  document.querySelectorAll('#findList li').forEach((li, n) => { li.classList.toggle('sel', n === findSel); li.setAttribute('aria-selected', n === findSel); if (n === findSel) li.scrollIntoView({ block: 'nearest' }); });
+const wText = (r) => `HRRR ${100 - r} · RRFS ${r}`;
+function buildControls() {
+  const w = $('#selW'); w.innerHTML = '';
+  for (let r = 10; r <= 90; r += 10) { const o = document.createElement('option'); o.value = r; o.textContent = wText(r); w.appendChild(o); }
+  const t = $('#selThr'); t.innerHTML = '';
+  for (const v of [0.001, 0.003, 0.005, 0.01, 0.02, 0.05]) { const o = document.createElement('option'); o.value = v; o.textContent = `${v.toFixed(3)} in/h${v === 0.003 ? ' (default)' : ''}`; t.appendChild(o); }
 }
-function pickFind(k) { if (!k) return; $('#dlgFind').close(); setProduct(k); }
+function syncValues() {          // put the state into the dropdowns (at startup, from the link)
+  const r = Math.round(S.w * 100);
+  setSelect($('#selMode'), S.mode); setSelect($('#selW'), r, wText(r));
+  $('#selCry').value = S.cryMix ? 'mix' : String(S.cryP);
+  setSelect($('#selAccum'), S.accum); setSelect($('#selRatio'), S.ratio); setSelect($('#selMethod'), S.method);
+  setSelect($('#selOpacity'), Math.round(S.opacity * 100), Math.round(S.opacity * 100) + '%'); setSelect($('#selThr'), S.thr, S.thr.toFixed(3) + ' in/h');
+}
 function buildLineList() {
   const box = $('#lineList'); box.innerHTML = '';
   for (const k of LINE_KEYS) {
@@ -1828,27 +1837,21 @@ function updateRunInfo() {
   $('#runinfo').innerHTML = `${parts.join(' &middot; ')}<span class="flag">updated ${ageTxt}</span>`;
 }
 function setMode(m) {
-  S.mode = m;
-  document.querySelectorAll('#segMode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
-  $('#wBox').classList.toggle('off', m !== 'blend');
-  render(); saveHash();
+  S.mode = m; $('#selMode').value = m;
+  syncControls(); render(); saveHash();
 }
-function setWeightLabel() { const r = Math.round(S.w * 100); $('#wLabel').textContent = `HRRR ${100 - r} / RRFS ${r}`; }
 function setProduct(k) {
   if (!S.pby[k]) k = 't2m';
-  S.product = k;
-  $('#selProduct').value = k;
-  markChips();
-  render(); saveHash();
+  S.product = k; S.cryOnly = 0;
+  $('#productName').textContent = productSpec(k).label;
+  closePops(); syncControls(); render(); saveHash();
 }
 function setTheme(t) {
-  S.theme = t; document.body.classList.toggle('dark', t === 'dark'); $('#btnTheme').textContent = $('#btnThemeSheet').textContent = t === 'dark' ? 'Light' : 'Dark';
+  S.theme = t; document.body.classList.toggle('dark', t === 'dark'); $('#btnTheme').textContent = t === 'dark' ? 'Light' : 'Dark';
   if (t === 'dark' && S.base === 'light') setBase('dark'); else if (t === 'light' && S.base === 'dark') setBase('light');
   try { localStorage.setItem('wxb-theme', t); } catch (e) { /* private mode */ }
   render(); saveHash();
 }
-
-// state in the URL hash (written at most twice a second: Safari throttles history updates)
 let hashTimer = null;
 function saveHash() {
   if (hashTimer) return;
@@ -1863,7 +1866,6 @@ function saveHash() {
     if (S.theme === 'dark') p.set('d', '1');
     if (S.cryP !== 50) p.set('cp', S.cryP);
     if (S.cryMix) p.set('cm', '1');
-    if (!S.cryIcons) p.set('ci', '0');
     p.set('ov', (S.states ? 's' : '') + (S.counties ? 'c' : '') + (S.labels ? 'n' : '') + (S.relief ? 'r' : '') + (S.grat ? 'g' : '') + (S.scale ? 'k' : '') + (S.shore ? '' : 'x') + '-');
     try { history.replaceState(null, '', '#' + p.toString()); } catch (e) { /* ignore */ }
   }, 500);
@@ -1875,7 +1877,7 @@ function loadHash() {
   if (['hrrr', 'rrfs', 'blend', 'diff'].includes(p.get('m'))) h.mode = p.get('m');
   if (p.get('w') != null && p.get('w') !== '') h.w = clamp(+p.get('w') / 100, 0, 1);
   if (p.get('b')) h.base = p.get('b');
-  if (p.get('a')) h.accum = p.get('a');
+  if (['1', '3', '6', '12', '24', 'run'].includes(p.get('a'))) h.accum = p.get('a');
   if (p.get('r') && ['12', '13', 'kuchera', 'cobb', 'kakq', 'model'].includes(p.get('r'))) h.ratio = p.get('r');
   if (p.get('o')) h.opacity = clamp(+p.get('o') / 100, 0.2, 1);
   if (p.get('l')) h.lines = p.get('l').split(',');
@@ -1883,7 +1885,6 @@ function loadHash() {
   if (p.get('ll')) { const a = p.get('ll').split(',').map(Number); if (a.length === 3 && a.every((x) => isFinite(x))) h.view = a; }
   if (p.get('d')) h.dark = true;
   if (['30', '50', '70'].includes(p.get('cp'))) h.cryP = +p.get('cp');
-  if (p.get('ci') === '0') h.cryIcons = false;
   if (p.get('cm') === '1') h.cryMix = true;
   if (p.get('ov')) h.ov = p.get('ov');
   return h;
@@ -1923,12 +1924,22 @@ function initMap(h) {
   map.on('moveend', redraw);
   let rz = 0;
   map.on('resize', () => { clearTimeout(rz); rz = setTimeout(redraw, 140); });          // a rotating phone or a dragged window fires many resizes
-  let rq = null;
-  map.on('mousemove', (e) => { hoverLL = e.latlng; if (rq) return; rq = requestAnimationFrame(() => { rq = null; refreshReadout(); }); });
-  map.on('mouseout', () => { hoverLL = null; });
+  let rq = null, dragging = false;
+  map.on('mousemove', (e) => {
+    if (dragging) return;
+    tipTouch = false; hoverLL = e.latlng; hoverPt = e.containerPoint;
+    if (rq) return;
+    rq = requestAnimationFrame(() => { rq = null; refreshTip(); });
+  });
+  map.on('mouseout', () => { if (!tipTouch) hideTip(); });
+  map.on('dragstart zoomstart', () => { dragging = true; hideTip(); });
+  map.on('dragend zoomend', () => { dragging = false; });
   map.on('click', (e) => {
     const idx = cellAt(e.latlng.lat, e.latlng.lng);
-    hoverLL = e.latlng; refreshReadout();
+    if (matchMedia('(pointer: coarse)').matches) {          // no hover on a touch screen: the tap shows the value, for a few seconds
+      tipTouch = true; hoverLL = e.latlng; hoverPt = e.containerPoint; refreshTip();
+      clearTimeout(tipTimer); tipTimer = setTimeout(hideTip, 6000);
+    }
     if (idx < 0) return;
     S.point = { lat: e.latlng.lat, lng: e.latlng.lng, idx };
     drawPoint();
@@ -1940,12 +1951,12 @@ async function boot() {
   let theme = h.dark ? 'dark' : 'light';
   try { theme = h.dark ? 'dark' : (localStorage.getItem('wxb-theme') || 'light'); } catch (e) { /* ignore */ }
   document.body.classList.toggle('dark', theme === 'dark');
-  S.theme = theme; $('#btnTheme').textContent = $('#btnThemeSheet').textContent = theme === 'dark' ? 'Light' : 'Dark';
+  S.theme = theme; $('#btnTheme').textContent = theme === 'dark' ? 'Light' : 'Dark';
   if (h.mode) S.mode = h.mode; if (h.w != null) S.w = h.w; if (h.accum) S.accum = h.accum; if (h.ratio) S.ratio = h.ratio; if (h.opacity) S.opacity = h.opacity;
   if (h.lines) h.lines.forEach((k) => { S.lines[k] = true; });
   if (h.ov) { const o = h.ov; S.states = o.includes('s'); S.counties = o.includes('c'); S.labels = o.includes('n'); S.relief = o.includes('r'); S.grat = o.includes('g'); S.scale = o.includes('k'); S.shore = !o.includes('x'); }
   if (h.product) S.product = h.product;
-  if (h.cryP) S.cryP = h.cryP; if (h.cryIcons === false) S.cryIcons = false; if (h.cryMix) S.cryMix = true;
+  if (h.cryP) S.cryP = h.cryP; if (h.cryMix) { S.cryMix = true; S.cryP = 50; }          // "Snow or snow/sleet mix" is one choice in the menu: the 50% snow level plus the mix
   // selects that do not depend on data
   const sb = $('#selBase');
   for (const k of Object.keys(BASES)) { const o = document.createElement('option'); o.value = k; o.textContent = BASES[k].name; sb.appendChild(o); }
@@ -1973,18 +1984,14 @@ async function boot() {
   buildTimeline();
   if (!S.times.length) { $('#nodata').style.display = 'flex'; wire(); return; }
   buildProductMenu(); buildLineList(); updateRunInfo();
-  $('#selProduct').value = S.product; $('#rngW').value = Math.round(S.w * 100); setWeightLabel();
-  $('#selCryP').value = String(S.cryP); $('#chkCryIcons').checked = S.cryIcons; $('#chkCryMix').checked = S.cryMix;
-  $('#rngOpacity').value = Math.round(S.opacity * 100); $('#selAccum').value = S.accum; $('#selRatio').value = S.ratio;
-  document.querySelectorAll('#segMode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === S.mode));
-  $('#wBox').classList.toggle('off', S.mode !== 'blend');
+  buildControls(); syncValues(); syncControls();
   wx.raster.style.opacity = S.opacity;
   for (const [id, v] of [['chkStates', S.states], ['chkCounties', S.counties], ['chkLabels', S.labels], ['chkRelief', S.relief], ['chkGrat', S.grat], ['chkScale', S.scale], ['chkShore', S.shore]]) $('#' + id).checked = v;
   S.ti = pickStartTime();
   if (h.t) { const want = Date.parse(h.t + ':00:00Z'); const k = S.times.findIndex((t) => t === want); if (k >= 0) S.ti = k; }
-  if (matchMedia('(pointer: coarse)').matches) $('#sbRead').textContent = 'Tap the map for a point forecast';
+  if (matchMedia('(pointer: coarse)').matches) toast('Tap the map to see the value there and open a point forecast.');
   wire();
-  getStack('hrrr', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); refreshReadout(); if (S.relief) buildShade(); }).catch(() => getStack('rrfs', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); }).catch(() => {}));
+  getStack('hrrr', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); refreshTip(); if (S.relief) buildShade(); }).catch(() => getStack('rrfs', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); }).catch(() => {}));
   await render();
   setInterval(pollManifest, 5 * 60e3);
   setInterval(() => { if (!document.hidden) updateRunInfo(); }, 60e3);
@@ -1997,21 +2004,35 @@ async function boot() {
 let wired = false;
 function wire() {
   if (wired) return; wired = true;
-  $('#selProduct').addEventListener('change', (e) => setProduct(e.target.value));
-  document.querySelectorAll('#segMode button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
-  $('#rngW').addEventListener('input', (e) => { S.w = +e.target.value / 100; setWeightLabel(); renderSoon(); saveHash(); });
-  $('#selBase').addEventListener('change', (e) => { setBase(e.target.value); render(); saveHash(); });
-  for (const b of ['#btnTheme', '#btnThemeSheet']) $(b).addEventListener('click', () => setTheme(S.theme === 'dark' ? 'light' : 'dark'));
-  $('#rngOpacity').addEventListener('input', (e) => { S.opacity = +e.target.value / 100; if (wx) wx.raster.style.opacity = S.opacity; saveHash(); });
+  const pick = (id, fn) => $(id).addEventListener('change', (e) => fn(e.target.value));
+  pick('#selMode', (v) => setMode(v));
+  pick('#selW', (v) => { S.w = +v / 100; render(); saveHash(); });
+  pick('#selCry', (v) => { S.cryMix = v === 'mix'; S.cryP = v === 'mix' ? 50 : +v; render(); saveHash(); });
+  pick('#selAccum', (v) => { S.accum = v; render(); saveHash(); });
+  pick('#selRatio', (v) => { S.ratio = v; render(); saveHash(); });
+  pick('#selBase', (v) => { setBase(v); render(); saveHash(); });
+  pick('#selOpacity', (v) => { S.opacity = +v / 100; if (wx) wx.raster.style.opacity = S.opacity; saveHash(); });
+  pick('#selMethod', (v) => { S.method = v; render(); });
+  pick('#selThr', (v) => { S.thr = +v; render(); });
   $('#chkSmooth').addEventListener('change', (e) => { S.smooth = e.target.checked; render(); });
-  $('#selMethod').addEventListener('change', (e) => { S.method = e.target.value; render(); });
-  $('#rngThr').addEventListener('input', (e) => { S.thr = +e.target.value / 1000; $('#thrNote').textContent = `Type maps draw only where a model has at least ${S.thr.toFixed(3)} in/h.`; render(); });
-  $('#selAccum').addEventListener('change', (e) => { S.accum = e.target.value; render(); saveHash(); });
-  $('#selRatio').addEventListener('change', (e) => { S.ratio = e.target.value; render(); saveHash(); });
   $('#chkSelf').addEventListener('change', (e) => { S.self = e.target.checked; render(); });
-  $('#selCryP').addEventListener('change', (e) => { S.cryP = +e.target.value; render(); saveHash(); });
-  $('#chkCryMix').addEventListener('change', (e) => { S.cryMix = e.target.checked; render(); saveHash(); });
-  $('#chkCryIcons').addEventListener('change', (e) => { S.cryIcons = e.target.checked; render(); saveHash(); });
+  $('#btnTheme').addEventListener('click', () => setTheme(S.theme === 'dark' ? 'light' : 'dark'));
+  for (const k of Object.keys(POPS)) $(POPS[k][0]).addEventListener('click', () => togglePop(k));
+  document.querySelectorAll('.popclose').forEach((b) => b.addEventListener('click', closePops));
+  $('#scrim').addEventListener('click', closePops);
+  document.addEventListener('pointerdown', (e) => {          // a click anywhere else puts the open panel away
+    if (!openPop || e.target.closest('.pop') || e.target.closest(POPS[openPop][0])) return;
+    closePops();
+  });
+  $('#prodQ').addEventListener('input', fillProducts);
+  $('#prodQ').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { moveProd(1); e.preventDefault(); } else if (e.key === 'ArrowUp') { moveProd(-1); e.preventDefault(); }
+    else if (e.key === 'Enter') { const li = document.querySelectorAll('#prodList li[data-k]')[prodSel]; if (li) setProduct(li.dataset.k); e.preventDefault(); }
+  });
+  $('#prodList').addEventListener('click', (e) => { const li = e.target.closest('li[data-k]'); if (li) setProduct(li.dataset.k); });
+  $('#btnHelp').addEventListener('click', () => { closePops(); if ($('#dlgHelp').showModal) $('#dlgHelp').showModal(); });
+  $('#helpClose').addEventListener('click', () => $('#dlgHelp').close());
+  $('#dlgHelp').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
   $('#legend').addEventListener('click', (e) => {
     if (e.target.closest('#lgMin')) { S.legendMin = !S.legendMin; if (S.cur && S.cur.kind === 'crystal') drawCrystalLegend(productSpec(S.product), S.cur); return; }
     const b = e.target.closest('.cr');
@@ -2034,22 +2055,10 @@ function wire() {
   $('#ptSeries').addEventListener('click', () => { S.pmode = 'series'; drawPoint(); });
   $('#ptSnd').addEventListener('click', () => { S.pmode = 'snd'; drawPoint(); });
   $('#pointClose').addEventListener('click', () => { S.point = null; $('#point').style.display = 'none'; });
-  const sheet = (open) => { $('#panel').classList.toggle('open', open); $('#btnOpts').setAttribute('aria-expanded', open); };
-  $('#btnOpts').addEventListener('click', () => sheet(!$('#panel').classList.contains('open')));
-  $('#btnPanelClose').addEventListener('click', () => sheet(false));
-  map.on('click', () => { if (window.matchMedia('(max-width: 760px)').matches) sheet(false); });          // a tap on the map puts the options sheet away
   $('#btnNow').addEventListener('click', () => setTime(pickStartTime(), true));
-  $('#btnFind').addEventListener('click', openFind);
-  $('#findQ').addEventListener('input', fillFind);
-  $('#findQ').addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown') { moveFind(1); e.preventDefault(); } else if (e.key === 'ArrowUp') { moveFind(-1); e.preventDefault(); }
-    else if (e.key === 'Enter') { pickFind(findList[findSel] && findList[findSel].key); e.preventDefault(); }
-  });
-  $('#findList').addEventListener('click', (e) => { const li = e.target.closest('li[data-k]'); if (li) pickFind(li.dataset.k); });
-  $('#dlgFind').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });          // a click on the backdrop closes it
   document.addEventListener('keydown', (e) => {
-    if ((e.key === 'k' && (e.ctrlKey || e.metaKey)) || (e.key === '/' && !/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName))) { openFind(); e.preventDefault(); return; }
-    if (e.key === 'Escape' && $('#panel').classList.contains('open')) { $('#panel').classList.remove('open'); $('#btnOpts').setAttribute('aria-expanded', false); return; }
+    if ((e.key === 'k' && (e.ctrlKey || e.metaKey)) || (e.key === '/' && !/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName))) { if (openPop !== 'product') togglePop('product'); else $('#prodQ').focus(); e.preventDefault(); return; }
+    if (e.key === 'Escape' && openPop) { const b = $(POPS[openPop][0]); closePops(); b.focus(); return; }
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== 'range') return;
     if (e.key === 'ArrowLeft') { setTime(S.ti - 1, true); e.preventDefault(); }
     else if (e.key === 'ArrowRight') { setTime(S.ti + 1, true); e.preventDefault(); }

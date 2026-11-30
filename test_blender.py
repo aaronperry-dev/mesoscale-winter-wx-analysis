@@ -908,3 +908,39 @@ def test_snow_only_crystal_products_are_gated_in_the_browser_code():
     js = _js()
     assert "const snowOK = (sn, pl) => sn >= S.cryP" in js and "spec.mask_snow ? snowGate" in js and "snowOK(s, l)" in js
     assert {p.key for p in products.PRODUCTS if p.mask_snow} == {"cry_t", "cry_s"}
+
+
+def test_snowflake_icons_live_in_the_legend_only_not_on_the_map():
+    js, html = _js(), (HERE / "index.html").read_text()
+    assert "paintIcons" not in js and "iconDraw" not in js and "cryIcons" not in js          # no sprite drawing on the map canvas, no option for it
+    assert "chkCryIcons" not in html
+    assert js.count("iconSvg(") >= 3                                                          # the legend rows, the collapsed legend and the where-each-class-forms table still use them
+
+
+def test_the_crystal_product_is_named_dominant_snow_crystal_type_everywhere():
+    js, py, readme = _js(), (HERE / "products.py").read_text(), (HERE / "README.md").read_text()
+    for text in (js, py, readme):
+        assert "Dominant Snow Crystal Type" in text and "(dominant habit)" not in text
+    assert [p.label for p in products.PRODUCTS if p.key == "cry"] == ["Dominant Snow Crystal Type"]
+
+
+def test_hover_tooltip_replaces_the_status_bar_readout():
+    js, html = _js(), (HERE / "index.html").read_text()
+    assert 'id="tip"' in html and "statusbar" not in html and "sbRead" not in js
+    assert "function tipHTML(" in js and "map.on('mousemove'" in js and "refreshTip()" in js
+    assert "res.Hc ? nm(res.Hc[idx])" in js and "res.Rc ? nm(res.Rc[idx])" in js              # the crystal tooltip names the blend and both models
+
+
+def test_controls_are_dropdowns_and_product_specific_ones_hide_themselves():
+    html, js = (HERE / "index.html").read_text(), _js()
+    for sel in ("selMode", "selW", "selCry", "selAccum", "selRatio", "selOpacity", "selMethod", "selThr", "selBase"):
+        assert f'<select id="{sel}"' in html, sel
+    assert html.count('type="range"') == 1 and 'id="rngTime"' in html                          # the time slider is the only slider
+    for ctl in ("ctlCry", "ctlAccum", "ctlRatio"):
+        assert f'id="{ctl}" hidden' in html and f"$('#{ctl}').hidden" in js
+
+
+def test_snow_chance_menu_maps_onto_the_two_crystal_gate_settings():
+    js, html = _js(), (HERE / "index.html").read_text()
+    assert 'value="mix"' in html
+    assert "S.cryMix = v === 'mix'; S.cryP = v === 'mix' ? 50 : +v" in js                       # one menu choice: the 50% level plus the snow-sleet mix
