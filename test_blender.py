@@ -179,8 +179,9 @@ def test_catalog_is_consistent():
 
 
 def test_plan_hours_and_cycle_lengths():
-    assert max(build.plan_hours(0)) == build.LONG_FHR
-    assert max(build.plan_hours(7)) == build.SHORT_FHR
+    assert max(build.plan_hours(0, build.SHORT_FHR, build.LONG_FHR["hrrr"])) == 48
+    assert max(build.plan_hours(12, build.SHORT_FHR, build.LONG_FHR["rrfs"])) == 84
+    assert max(build.plan_hours(7, build.SHORT_FHR, 84)) == build.SHORT_FHR
     assert build.plan_hours(7)[0] == 0
 
 
@@ -944,3 +945,60 @@ def test_snow_chance_menu_maps_onto_the_two_crystal_gate_settings():
     js, html = _js(), (HERE / "index.html").read_text()
     assert 'value="mix"' in html
     assert "S.cryMix = v === 'mix'; S.cryP = v === 'mix' ? 50 : +v" in js                       # one menu choice: the 50% level plus the snow-sleet mix
+
+
+# ------------------------------------------------------------------------------------------------ longer forecasts, bigger domain
+def test_long_runs_are_48_h_for_hrrr_and_84_h_for_rrfs_and_short_runs_stay_18():
+    assert build.LONG_FHR == dict(hrrr=48, rrfs=84)
+    assert build.plan_hours(12, build.SHORT_FHR, build.LONG_FHR["rrfs"])[-1] == 84
+    assert build.plan_hours(13, build.SHORT_FHR, build.LONG_FHR["hrrr"])[-1] == 18
+
+
+def test_pick_cycle_prefers_a_complete_long_run_over_a_newer_short_one(monkeypatch):
+    from datetime import datetime, timezone
+    have = {(12, 84), (13, 18), (6, 84)}                                   # the 12Z run has not published its last hours yet
+    monkeypatch.setattr(build, "have_hour", lambda model, c, fh: (c.hour, fh) in have and c.day == 30)
+    c, hrs = build.pick_cycle("rrfs", datetime(2026, 11, 30, 14, 0, tzinfo=timezone.utc), 18, 84)
+    assert (c.hour, hrs[-1]) == (12, 84)
+    have.discard((12, 84))
+    c, hrs = build.pick_cycle("rrfs", datetime(2026, 11, 30, 14, 0, tzinfo=timezone.utc), 18, 84)
+    assert (c.hour, hrs[-1]) == (6, 84)                                    # not the newer 13Z cycle, which would stop at 18 h
+
+
+def test_domain_covers_the_whole_northeast():
+    dom, big = build.windows()
+    lam = build.Lambert()
+    j0, j1, i0, i1 = dom
+    ij = lambda lat, lon: lam.ij(np.array([lat]), np.array([lon]))
+    for name, lat, lon in [("Erie PA", 42.1, -80.1), ("Pittsburgh", 40.44, -80.0), ("Cape May", 38.93, -74.9), ("Jamestown NY", 42.1, -79.2),
+                           ("Eastport ME", 44.9, -66.99), ("Fort Kent ME", 47.25, -68.6), ("Massena NY", 44.93, -74.9), ("Philadelphia", 39.95, -75.2)]:
+        i, j = ij(lat, lon)
+        assert i0 <= i[0] < i1 and j0 <= j[0] < j1, name
+    assert (i1 - i0) * (j1 - j0) < 250000                                   # keeps one frame near 16 MB of codes
+
+
+def test_data_files_are_chunks_of_24_frames_and_the_page_loads_them_lazily():
+    assert build.CHUNK == 24
+    js = _js()
+    assert "S.man.chunk" in js and "chunkOf(" in js
+    assert "'.bin?v='" in js and "ck + '.bin" in js
+    assert "function getStack(model, key, fi = 0)" in js
+
+
+def test_chunked_codes_round_trip():
+    rng = np.random.default_rng(5)
+    st = (rng.random((50, 6, 9)) * 20).astype(np.float32)
+    prod = products.BY_KEY["qpf"] if "qpf" in products.BY_KEY else products.PRODUCTS[0]
+    codes = build.quantize(st, prod)
+    assert codes.shape == st.shape and codes.dtype == (np.uint8 if prod.dtype == "u8" else np.uint16)
+    assert build.encode_codes(codes) == build.encode_stack(st, prod)
+    parts = [build.encode_codes(codes[a:a + build.CHUNK]) for a in range(0, 50, build.CHUNK)]
+    assert len(parts) == 3                                                  # 24 + 24 + 2
+
+
+def test_totals_keep_a_model_after_its_forecast_ends():
+    js = _js()
+    assert "function endFrame(" in js and "lag > 0 ? { fe: last, lag }" in js
+    assert "if (!run && n - lag < 1) return null;" in js                     # a fixed window with no hours left is blank for that model only
+    assert "const start = run ? 1 :" in js                                   # the run total stays whole
+    assert "spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread'" in js

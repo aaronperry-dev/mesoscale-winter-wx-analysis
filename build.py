@@ -31,10 +31,12 @@ from products import BY_KEY, GROUPS, PRODUCTS, catalog
 
 HRRR_BASE = "https://noaa-hrrr-bdp-pds.s3.amazonaws.com"
 RRFS_BASE = "https://noaa-rrfs-ops-pds.s3.amazonaws.com"
-DOMAIN = dict(lon0=-75.5, lon1=-66.5, lat0=40.3, lat1=47.6)      # northeastern US
+DOMAIN = dict(lon0=-80.9, lon1=-66.4, lat0=38.8, lat1=47.6)      # the Northeast: Erie and Pittsburgh to Downeast Maine, Cape May to the Canadian border
 MARGIN = 30                                                      # extra cells read around the domain so the smoothed fields (advection uses a 10-cell Gaussian) are right at its edge
-SHORT_FHR, LONG_FHR = 18, 36                                     # every cycle runs to 18 h; 00/06/12/18Z cycles go on to 36 h
-FORMAT_VERSION = 1
+SHORT_FHR = 18                                                   # every cycle runs to 18 h
+LONG_FHR = dict(hrrr=48, rrfs=84)                                # 00/06/12/18Z cycles go on: HRRR to 48 h, deterministic RRFS to 84 h (the 60 h figure is the REFS ensemble)
+CHUNK = 24                                                       # frames per data file: the page downloads only the days it is showing
+FORMAT_VERSION = 2                                               # 2: every product is stored as {model}.{key}.{chunk}.bin, CHUNK frames a file
 SND_STEP = 4                                                     # model soundings are stored on every 4th grid point (12 km) to keep the files small
 
 
@@ -323,11 +325,15 @@ def _worker(args):
         out = _trim(out, dom, win)
         for k in [k for k in out if k.startswith("snd_")]:
             out[k] = np.ascontiguousarray(out[k][::SND_STEP, ::SND_STEP])
+        for prod in PRODUCTS:                       # codes take 1-2 bytes a cell instead of 4: 130 frames of float32 would not fit in a runner's memory
+            if prod.key in out:
+                out[prod.key] = quantize(out[prod.key], prod)
     return m, f, out, msg
 
 
 # ------------------------------------------------------------------------------------------------------ cycles
-def plan_hours(cycle_hour: int, short: int = SHORT_FHR, long: int = LONG_FHR):
+def plan_hours(cycle_hour: int, short: int = SHORT_FHR, long: int = LONG_FHR["hrrr"]):
+    """Forecast hours a cycle should have: the long run on 00/06/12/18Z, the short one on every other hour."""
     return list(range(0, (long if cycle_hour % 6 == 0 else short) + 1))
 
 
@@ -341,16 +347,21 @@ def have_hour(model, cycle, fh):
 
 
 def pick_cycle(model, now, short, long, override=None, back=14):
-    """The newest cycle whose last planned forecast hour is already on the server; failing that, the newest with at least 7 hours."""
+    """Which cycle to show.  The long 00/06/12/18Z runs come first: the newest one that has finished publishing its last hour (HRRR f48, RRFS f84).
+    A short run is newer for the first hours, but it would cut the page off at 18 h, so it is used only when no long run is complete.
+    Failing both, the newest cycle with at least 7 hours."""
     if override is not None:
         hrs = [fh for fh in plan_hours(override.hour, short, long) if have_hour(model, override, fh)]
         return override, hrs
     base = floor_hour(now)
-    for k in range(back):
-        c = base - timedelta(hours=k)
-        hrs = plan_hours(c.hour, short, long)
-        if have_hour(model, c, hrs[-1]):
-            return c, hrs
+    for only_long in (True, False):
+        for k in range(back):
+            c = base - timedelta(hours=k)
+            if only_long and c.hour % 6:
+                continue
+            hrs = plan_hours(c.hour, short, long)
+            if have_hour(model, c, hrs[-1]):
+                return c, hrs
     for k in range(back):
         c = base - timedelta(hours=k)
         got = []
@@ -364,22 +375,28 @@ def pick_cycle(model, now, short, long, override=None, back=14):
 
 
 # ------------------------------------------------------------------------------------------------------ encoding
-def encode_stack(stack: np.ndarray, prod) -> bytes:
-    """(nframes, ny, nx) float array -> deflated bytes.  Values are quantized per the product, delta-coded along x, byte-shuffled."""
-    if prod.dtype == "u8":
-        code_max, dt = 255, np.uint8
-    else:
-        code_max, dt = 65535, np.uint16
+def quantize(stack: np.ndarray, prod) -> np.ndarray:
+    """Float array -> the product's integer codes (the top code means missing)."""
+    code_max, dt = (255, np.uint8) if prod.dtype == "u8" else (65535, np.uint16)
     ok = np.isfinite(stack)
     raw = np.where(ok, np.rint((np.where(ok, stack, 0.0) - prod.offset) / prod.scale), code_max)
-    raw = np.where(ok, np.clip(raw, 0, code_max - 1), code_max).astype(dt)
+    return np.where(ok, np.clip(raw, 0, code_max - 1), code_max).astype(dt)
+
+
+def encode_codes(raw: np.ndarray) -> bytes:
+    """(nframes, ny, nx) integer codes -> deflated bytes: delta-coded along x, byte-shuffled."""
     d = raw.copy()
     d[..., 1:] = raw[..., 1:] - raw[..., :-1]                  # wraps modulo 2**bits, exactly invertible
-    if dt == np.uint16:
+    if raw.dtype == np.uint16:
         b = d.astype("<u2").view(np.uint8).reshape(-1, 2).T.copy()      # all low bytes, then all high bytes
     else:
         b = d
     return zlib.compress(b.tobytes(), 9)
+
+
+def encode_stack(stack: np.ndarray, prod) -> bytes:
+    """(nframes, ny, nx) float array -> deflated bytes.  Values are quantized per the product, delta-coded along x, byte-shuffled."""
+    return encode_codes(quantize(stack, prod))
 
 
 def sounding_vars():
@@ -415,7 +432,7 @@ def write_dataset(out_dir, results, cycles, dom, now):
     lam = Lambert()
     j0, j1, i0, i1 = dom
     manifest = dict(
-        version=FORMAT_VERSION,
+        version=FORMAT_VERSION, chunk=CHUNK,
         generated=_fmt_time(now),
         grid=dict(nx=i1 - i0, ny=j1 - j0, dx=lam.DX, R=lam.R, lat1=lam.LAT1, lov=lam.LOV, x0=lam.x0 + i0 * lam.DX, y0=lam.y0 + j0 * lam.DX),
         domain=DOMAIN,
@@ -428,9 +445,10 @@ def write_dataset(out_dir, results, cycles, dom, now):
         fhs = [fh for fh in hours if fh in frames]
         # hourly accumulated snowfall from the run-total field
         prev = None
+        asnow = BY_KEY["asnow"]
         for fh in fhs:
-            cur = frames[fh]["asnow_cum"]
-            frames[fh]["asnow"] = np.maximum(cur - prev, 0.0).astype(np.float32) if prev is not None else np.zeros_like(cur)
+            cur = frames[fh].pop("asnow_cum")
+            frames[fh]["asnow"] = quantize(np.maximum(cur - prev, 0.0) if prev is not None else np.zeros_like(cur), asnow)
             prev = cur
         info = dict(label=MODELS[model]["label"], cycle=_fmt_time(cycle),
                     frames=[dict(fh=fh, valid=_fmt_time(cycle + timedelta(hours=fh))) for fh in fhs],
@@ -443,11 +461,12 @@ def write_dataset(out_dir, results, cycles, dom, now):
                 stack = frames[fhs[0]][prod.key][None]
             else:
                 stack = np.stack([frames[fh][prod.key] for fh in fhs])
-            blob = encode_stack(stack, prod)
-            name = f"{model}.{prod.key}.bin"
-            with open(os.path.join(out_dir, name), "wb") as fh_:
-                fh_.write(blob)
-            sizes[name] = len(blob)
+            for c, a in enumerate(range(0, len(stack), CHUNK)):
+                blob = encode_codes(stack[a:a + CHUNK])
+                name = f"{model}.{prod.key}.{c}.bin"
+                with open(os.path.join(out_dir, name), "wb") as fh_:
+                    fh_.write(blob)
+                sizes[name] = len(blob)
         if fhs and has_snd:
             for fh in fhs:
                 blob = encode_sounding(frames[fh])
@@ -516,7 +535,7 @@ def main(argv=None):
     ap.add_argument("--procs", type=int, default=max(1, min(4, os.cpu_count() or 1)), help="parallel forecast hours")
     ap.add_argument("--hours", help="comma-separated forecast hours to build (testing)")
     ap.add_argument("--short", type=int, default=SHORT_FHR, help="last forecast hour for off-synoptic cycles")
-    ap.add_argument("--long", type=int, default=LONG_FHR, help="last forecast hour for 00/06/12/18Z cycles")
+    ap.add_argument("--long", type=int, help="last forecast hour for 00/06/12/18Z cycles, both models (default: HRRR 48, RRFS 84)")
     ap.add_argument("--models", default="hrrr,rrfs")
     ap.add_argument("--cycle", action="append", default=[], metavar="MODEL=YYYYMMDDHH", help="force a cycle")
     ap.add_argument("--now", help="pretend it is this UTC time (YYYYMMDDHHMM)")
@@ -535,7 +554,7 @@ def main(argv=None):
         forced[m] = datetime.strptime(v, "%Y%m%d%H").replace(tzinfo=timezone.utc)
     cycles = {}
     for m in args.models.split(","):
-        c, hrs = pick_cycle(m, now, args.short, args.long, forced.get(m))
+        c, hrs = pick_cycle(m, now, args.short, args.long or LONG_FHR[m], forced.get(m))
         if c is None:
             print(f"{m}: no usable cycle found", file=sys.stderr)
             continue

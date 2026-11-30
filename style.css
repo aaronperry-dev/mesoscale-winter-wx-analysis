@@ -1,4 +1,4 @@
-/* Winter Weather Blender: a light, quiet interface with dark mode. One toolbar of dropdowns over a full-width map; extra controls open as dropdown panels. */
+/* RRFS+HRRR Winter Weather Blender Tool: a light, quiet interface with dark mode. One toolbar of dropdowns over a full-width map; extra controls open as dropdown panels. */
 :root {
   --bg: #eef1f5; --surface: #ffffff; --surface-2: #f5f7fa; --border: #d3d9e2; --border-strong: #b9c2cf;
   --text: #1a2230; --muted: #5d6b7d; --accent: #2563d6; --accent-soft: #e3ecfc; --accent-text: #fff;
@@ -23,7 +23,8 @@ html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text);
 
 /* ---- title bar */
 #topbar { display: flex; align-items: center; gap: 12px; padding: 0 12px; min-height: 40px; background: var(--bar); color: var(--bar-text); }
-#topbar .app-title { font-weight: 700; font-size: 15px; letter-spacing: .01em; white-space: nowrap; }
+#topbar .app-title { font-weight: 700; font-size: 15px; letter-spacing: .01em; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+#topbar button { flex: none; }
 #topbar #subtitle { opacity: .72; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #topbar #runinfo { margin-left: auto; font-size: 12.5px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 #topbar .flag { display: inline-block; padding: 1px 8px; margin-left: 8px; border-radius: 10px; background: rgba(255, 255, 255, .16); font-size: 11.5px; }
@@ -207,7 +208,7 @@ body.dark #tip .th { color: #1f6fb0; } body.dark #tip .tq { color: #b85410; }
 @media (max-width: 760px) {
   #topbar { gap: 6px; min-height: 36px; }
   #topbar #subtitle, #topbar .flag { display: none; }
-  #topbar .app-title { font-size: 14px; }
+  #topbar .app-title { font-size: 13px; letter-spacing: 0; flex: 0 0 auto; }
   #topbar #runinfo { font-size: 11px; }
   #topbar button.quiet { padding: 4px 7px; }
   #toolbar { gap: 6px 8px; padding: 7px 8px 8px; }
@@ -235,3 +236,5 @@ body.dark #tip .th { color: #1f6fb0; } body.dark #tip .tq { color: #b85410; }
   #timebar input[type=range] { order: 5; flex-basis: 100%; min-height: 28px; }
   #tip { max-width: 240px; }
 }
+@media (max-width: 430px) { #topbar #runinfo { display: none; } #topbar .app-title { flex: 1 1 auto; } }
+@media (max-width: 395px) { #topbar .app-title { font-size: 11px; } }

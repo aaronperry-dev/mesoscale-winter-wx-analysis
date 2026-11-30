@@ -487,16 +487,18 @@ async function inflate(buf) {
 }
 function productSpec(key) { return S.pby[key]; }
 
-function getStack(model, key) {
-  const ck = model + '.' + key;
+// A product is stored as one file per CHUNK forecast hours ({model}.{key}.{c}.bin), so the page downloads only the days it is showing; a static product (terrain) is one file.
+const chunkOf = (spec, fi) => (spec.static ? 0 : Math.floor(fi / (S.man.chunk || 24)));
+function getStack(model, key, fi = 0) {
+  const spec = productSpec(key), c = chunkOf(spec, fi), ck = model + '.' + key + '.' + c;
   if (stackCache.has(ck)) return touch(stackCache, ck);
   const pr = (async () => {
-    const spec = productSpec(key), mi = S.man.models[model];
+    const mi = S.man.models[model], CH = S.man.chunk || 24;
     if (!mi) throw new Error('no ' + model);
     const r = await fetch(DATA + ck + '.bin?v=' + encodeURIComponent(S.man.generated));
     if (!r.ok) throw new Error(ck + ' ' + r.status);
     const bytes = await inflate(await r.arrayBuffer());
-    const nf = spec.static ? 1 : mi.frames.length, n = G.N, nx = G.nx;
+    const nf = spec.static ? 1 : Math.min(CH, mi.frames.length - c * CH), n = G.N, nx = G.nx;
     let raw;
     if (spec.dtype === 'u8') {
       raw = bytes;
@@ -508,27 +510,28 @@ function getStack(model, key) {
       for (let o = 0; o < hi; o += nx) for (let x = 1; x < nx; x++) raw[o + x] = (raw[o + x] + raw[o + x - 1]) & 65535;
     }
     stackBytes.set(ck, raw.byteLength);
-    return { raw, nf, spec, mx: spec.dtype === 'u8' ? 255 : 65535 };
+    return { raw, nf, spec, mx: spec.dtype === 'u8' ? 255 : 65535, base: c * CH };
   })();
   stackCache.set(ck, pr);
   pr.then(trimStacks, () => { stackCache.delete(ck); stackBytes.delete(ck); });
   return pr;
 }
+const slot = (st, fi) => (st.spec.static ? 0 : fi - st.base);          // frame number within its chunk
 function decodeFrame(st, fi) {
-  const n = G.N, out = new Float32Array(n), base = (st.nf === 1 ? 0 : fi) * n, { raw, mx, spec } = st, sc = spec.scale, off = spec.offset;
+  const n = G.N, out = new Float32Array(n), base = slot(st, fi) * n, { raw, mx, spec } = st, sc = spec.scale, off = spec.offset;
   for (let i = 0; i < n; i++) { const c = raw[base + i]; out[i] = c === mx ? NaN : c * sc + off; }
   return out;
 }
 async function getFrame(model, key, fi) {
   const ck = model + '.' + key + '.' + fi;
   if (frameCache.has(ck)) return touch(frameCache, ck);
-  const f = decodeFrame(await getStack(model, key), fi);
+  const f = decodeFrame(await getStack(model, key, fi), fi);
   frameCache.set(ck, f);
   trim(frameCache, LIM.frame);
   return f;
 }
 async function cellValue(model, key, fi, idx) {
-  const st = await getStack(model, key), c = st.raw[(st.nf === 1 ? 0 : fi) * G.N + idx];
+  const st = await getStack(model, key, fi), c = st.raw[slot(st, fi) * G.N + idx];
   return c === st.mx ? NaN : c * st.spec.scale + st.spec.offset;
 }
 const frameAt = (model, ti) => { const m = S.idx[model]; if (!m) return undefined; return m.get(S.times[ti]); };
@@ -556,20 +559,38 @@ function combine(H, R, mode, method, w) {
   else { const wh = 1 - w; for (let i = 0; i < G.N; i++) { const a = H[i], b = R[i]; o[i] = a !== a ? b : b !== b ? a : a * wh + b * w; } }
   return o;
 }
-function windowFrames(model, ti, hrs) {
+// Where a model's accumulation window ends at valid time ti: its own frame, or, once its forecast has run out, its last frame with the number of hours since.
+function endFrame(model, ti) {
   const fe = frameAt(model, ti);
-  if (fe === undefined) return null;
-  const run = hrs == null && S.accum === 'run', n = hrs != null ? hrs : run ? fe : +S.accum;
-  const start = Math.max(1, fe - n + 1);
+  if (fe !== undefined) return { fe, lag: 0 };
+  const mi = S.man.models[model];
+  if (!mi || !mi.frames.length) return null;
+  const last = mi.frames.length - 1, lag = Math.round((S.times[ti] - Date.parse(mi.frames[last].valid)) / 3600e3);
+  return lag > 0 ? { fe: last, lag } : null;               // before the model's first hour there is nothing to add
+}
+// Frames of the accumulation window ending at ti.  After a model's forecast ends its earlier hours still count: the run total is held at its final value,
+// and a fixed window keeps the hours it still overlaps (and goes blank for that model only once none are left).
+function windowFrames(model, ti, hrs) {
+  const e = endFrame(model, ti);
+  if (!e) return null;
+  const { fe, lag } = e, run = hrs == null && S.accum === 'run', n = hrs != null ? hrs : run ? fe : +S.accum;
+  if (!run && n - lag < 1) return null;
+  const start = run ? 1 : Math.max(1, fe - (n - lag) + 1);
   const out = [];
   for (let f = start; f <= fe; f++) out.push(f);
-  return { frames: out, truncated: !run && fe - n + 1 < 1 && fe >= 1 && n > fe, fe };
+  return { frames: out, truncated: !run && lag === 0 && fe - n + 1 < 1 && fe >= 1 && n > fe, ended: lag > 0, fe };
 }
-const stacksOf = (model, parts) => Promise.all(parts.flatMap((p) => [getStack(model, p.key)].concat(typeof p.mult === 'string' ? [getStack(model, p.mult), getStack(model, 'slr')] : [])));
+// every file a sum over these frames needs, requested together
+const stacksOf = (model, parts, frames) => {
+  const keys = new Set(parts.flatMap((p) => [p.key].concat(typeof p.mult === 'string' ? [p.mult, 'slr'] : [])));
+  const reqs = [];
+  for (const k of keys) for (const f of new Map(frames.map((x) => [chunkOf(productSpec(k), x), x])).values()) reqs.push(getStack(model, k, f));
+  return Promise.all(reqs);
+};
 async function accumulate(model, parts, ti, hrs) {
   const win = windowFrames(model, ti, hrs);
   if (!win) return null;
-  await stacksOf(model, parts);                                  // every file the sum needs is requested at once, not one after another
+  await stacksOf(model, parts, win.frames);                      // every file the sum needs is requested at once, not one after another
   const out = new Float32Array(G.N);
   for (const f of win.frames) {
     for (const p of parts) {
@@ -584,6 +605,7 @@ async function accumulate(model, parts, ti, hrs) {
     }
   }
   out.truncated = win.truncated;
+  out.ended = win.ended;
   return out;
 }
 // ---- snow likelihood: several snow signals folded into one 0-100 index. The weights and thresholds are judgment calls, not fitted to observations.
@@ -657,25 +679,31 @@ async function precipMask(model, fi) {
 }
 async function modelField(spec, model, ti) {
   const fi = frameAt(model, ti);
-  if (fi === undefined) return null;
+  if (fi === undefined && !(spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread')) return null;     // totals carry on after a forecast ends; everything else needs a frame
   if (spec.kind === 'precip') return accumulate(model, partsOf(spec), ti, spec.hrs);
   if (spec.kind === 'ratio') {
     const [n, d] = [await accumulate(model, spec.num, ti), await accumulate(model, spec.den, ti)], o = new Float32Array(G.N);
+    if (!n || !d) return null;
     for (let i = 0; i < G.N; i++) o[i] = d[i] >= 0.01 ? n[i] / d[i] : NaN;
     o.truncated = n.truncated;
+    o.ended = n.ended;
     return o;
   }
   if (spec.kind === 'spread') {
     const mx = new Float32Array(G.N).fill(-Infinity), mn = new Float32Array(G.N).fill(Infinity), o = new Float32Array(G.N);
-    let trunc = false;
-    await stacksOf(model, spec.methods.flat());
+    let trunc = false, ended = false;
+    const win = windowFrames(model, ti);
+    if (!win) return null;
+    await stacksOf(model, spec.methods.flat(), win.frames);
     for (const parts of spec.methods) {
       const a = await accumulate(model, parts, ti);
       trunc = trunc || !!a.truncated;
+      ended = ended || !!a.ended;
       for (let i = 0; i < G.N; i++) { const v = a[i]; if (v > mx[i]) mx[i] = v; if (v < mn[i]) mn[i] = v; }
     }
     for (let i = 0; i < G.N; i++) o[i] = mx[i] < 0.1 ? NaN : spec.stat === 'max' ? mx[i] : spec.stat === 'min' ? mn[i] : mx[i] - mn[i];
     o.truncated = trunc;
+    o.ended = ended;
     return o;
   }
   if (spec.kind === 'snowlik') {
@@ -786,9 +814,9 @@ async function compose(key, ti, opts = {}) {
     res = { kind: 'ptrefl', spec, P: T.P, Z: combine(zh, zr, mode === 'diff' ? 'blend' : mode, S.method, S.w), avail: T.avail };
   } else {
     const [H, R] = await Promise.all(MODELS.map((m) => modelField(spec, m, ti).catch(() => null)));
-    const B = combine(H, R, mode, S.method, S.w);
+    const B = combine(H, R, mode, S.method, S.w), totals = spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread';
     if (mode === 'diff' && B && H && R && (spec.kind === 'precip' || spec.mask_precip || spec.mask_snow)) for (let i = 0; i < G.N; i++) if (H[i] === 0 && R[i] === 0) B[i] = NaN;   // nothing to compare where both are dry
-    res = { kind: 'scalar', spec, H, R, B, avail: { hrrr: frameAt('hrrr', ti) !== undefined, rrfs: frameAt('rrfs', ti) !== undefined } };
+    res = { kind: 'scalar', spec, H, R, B, avail: totals ? { hrrr: !!H, rrfs: !!R } : { hrrr: frameAt('hrrr', ti) !== undefined, rrfs: frameAt('rrfs', ti) !== undefined } };
   }
   _composeCache.set(ck, res);
   trim(_composeCache, 8);
@@ -1259,6 +1287,9 @@ function coverageNote(res, spec) {
   if (res.kind === 'scalar' && (spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread')) {
     const tr = [];
     for (const m of MODELS) if (res[m === 'hrrr' ? 'H' : 'R'] && res[m === 'hrrr' ? 'H' : 'R'].truncated) tr.push(MLABEL[m]);
+    const en = [];
+    for (const m of MODELS) { const f = res[m === 'hrrr' ? 'H' : 'R']; if (f && f.ended) en.push(MLABEL[m] + ' (f' + String(S.man.models[m].frames[S.man.models[m].frames.length - 1].fh).padStart(2, '0') + ')'); }
+    if (en.length) notes.push(en.join(' and ') + (en.length > 1 ? ' forecasts end' : ' forecast ends') + ' before this time: ' + (spec.hrs || S.accum !== 'run' ? 'its total counts only the hours of the window it has' : 'its run total stays at the final value'));
     if (tr.length) notes.push(tr.join(' and ') + (tr.length > 1 ? ' have' : ' has') + (spec.hrs ? ` fewer than ${spec.hrs} h of forecast at this time` : ' fewer forecast hours than the window') + ': total covers the hours it has');
   }
   return notes.length ? `<div class="cov">${notes.join('<br>')}</div>` : '';
@@ -1916,8 +1947,8 @@ function initMap(h) {
   map.attributionControl.setPrefix(false);
   BM.init(map);
   setScale(S.scale);
-  const v = h.view || [43.4, -71.0, 7];
-  map.setView([v[0], v[1]], v[2]);
+  if (h.view) map.setView([h.view[0], h.view[1]], h.view[2]);
+  else map.fitBounds([[38.9, -80.8], [47.5, -66.5]]);                  // the whole Northeast, from Erie to Downeast Maine and Cape May to the border
   map.setMaxBounds([[36.0, -83.0], [50.5, -60.0]]);
   wx = createWxLayer();
   const redraw = () => { render(); saveHash(); };
