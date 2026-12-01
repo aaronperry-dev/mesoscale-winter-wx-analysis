@@ -163,12 +163,12 @@ PRODUCTS: list[Product] = [
       decimals=0, why="540 dam is the traditional rain-snow thickness; the critical value rises with elevation and marine influence."),
     P("thk1000850", "1000-850 hPa thickness", "aloft", "m", "u8", 1, 1150, "Thickness", 1240, 1360, contours=[[1290, "1290"], [1300, "1300"], [1310, "1310"]],
       decimals=0, why="Low-level partial thickness. About 1290-1310 m is the rain-snow range; it sees thin warm layers that 1000-500 misses."),
-    P("thk850700", "850-700 hPa thickness", "aloft", "m", "u8", 1, 1400, "Thickness", 1500, 1600, contours=[[1540, "1540"]],
+    P("thk850700", "850-700 hPa thickness", "aloft", "m", "u8", 1, 1400, "Thickness", 1440, 1620, contours=[[1540, "1540"]],
       decimals=0, why="Mid-layer partial thickness. 1540 m separates snow from a warm nose aloft (sleet or freezing rain risk)."),
 
     # ------------------------------------------------------------------------------------------- layers
     P("fzlvl", "Freezing level (model)", "layers", "ft", "u8", 60, 0, "Spectral", 0, 10000, reverse=True, decimals=0,
-      why="Height of the 0°C isotherm above sea level."),
+      why="Height of the 0°C isotherm above sea level. Where the surface is already below freezing the model extrapolates the level down below the ground with a standard lapse rate (0 ft where that falls under sea level), so a value under the terrain height just means freezing at the surface; use the Melting level for the real warm layer aloft."),
     P("wbz", "Wet-bulb zero height", "layers", "ft AGL", "u8", 24, 0, "Spectral", 0, 4000, reverse=True, decimals=0,
       why="Depth of the near-surface layer with wet-bulb above 0°C. Zero means the surface wet-bulb is already at or below freezing; large values mean rain or melting snow."),
     P("bb_ht", "Melting level (radar bright band)", "layers", "ft MSL", "u8", 60, 0, "Spectral", 0, 10000, reverse=True, decimals=0, mask_precip=True,
@@ -235,7 +235,7 @@ PRODUCTS: list[Product] = [
     P("lr_87", "850-700 hPa lapse rate", "stab", "°C/km", "u8", 0.1, -5, "Lapse", 3, 9, contours=[[6.5, "6.5"]], decimals=1),
     P("lr_75", "700-500 hPa lapse rate", "stab", "°C/km", "u8", 0.1, -5, "Lapse", 3, 9, contours=[[7, "7"]], decimals=1,
       why="Mid-level lapse rate; values above 7°C/km over a frontal zone point to elevated convection and heavier bands."),
-    P("dthe", "Theta-e change 850-500 hPa", "stab", "K", "u8", 0.25, -30, "ThetaE", -15, 15, contours=[[0, "0"]], decimals=1, diverging=True,
+    P("dthe", "Theta-e change 850-500 hPa", "stab", "K", "u8", 0.25, -30, "ThetaE", -10, 30, contours=[[0, "0"]], decimals=1, diverging=True,
       why="Theta-e at 500 hPa minus theta-e at 850 hPa. Theta-e is the temperature a parcel would have if all its moisture condensed and it were brought to 1000 hPa, so it measures heat plus moisture. When it falls with height (negative, red) the 850-500 hPa layer is potentially unstable: if something lifts the layer to saturation, the lower air becomes buoyant and ascent is released in embedded convective cells, which is how heavy snow bursts, snow squalls with thunder and narrow high-rate bands arise. Near zero is neutral; positive is stable and snow is steady and layered. It compares two levels only, needs lift to act, and says nothing about shallow surface-based instability; the moist PV product covers instability to slanted motion."),
 
     # ------------------------------------------------------------------------------------------- snow squalls

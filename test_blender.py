@@ -1520,3 +1520,42 @@ def test_new_squall_lift_and_ice_products_are_catalogued_and_derived():
     src = open("derive.py").read()
     assert 'out["ice_risk"] = th.ice_risk(' in src and 'out["sq_conv"]' in src
     assert "legendNote" in __import__("dataclasses").asdict(r)
+
+
+# ------------------------------------------------------------------------------------------------ audit: ramps, ranges and frontogenesis smoothing
+def test_every_unclassed_ramp_is_ordered_centered_and_stored_in_range():
+    """A diverging ramp's neutral value must sit inside its range, and the range must be something the stored bytes can hold."""
+    for k, s in products.BY_KEY.items():
+        if s.breaks or getattr(s, "vmin", None) is None:
+            continue
+        assert s.vmin < s.vmax, k
+        if s.center is not None:
+            assert s.vmin < s.center < s.vmax, k
+        top = s.offset + (254 if s.dtype == "u8" else 65534) * s.scale
+        assert s.offset - 1e-6 <= s.vmin and s.vmax <= top + 1e-6, k
+
+
+def test_ramps_cover_what_real_hrrr_winter_air_produces():
+    """Real HRRR hours (Dec 2026) put 850-500 hPa theta-e change at +15 to +30 K and the 850-700 hPa thickness down to about 1450 m: the ramps used to clip all of the first
+    and a quarter of the second, so the maps were one flat color."""
+    d, t = products.BY_KEY["dthe"], products.BY_KEY["thk850700"]
+    assert d.vmin <= -5 and d.vmax >= 28 and d.center == 0
+    assert t.vmin <= 1450 and t.vmax >= 1600 and t.center == 1540
+    assert "below the ground" in products.BY_KEY["fzlvl"].why
+
+
+def test_frontogenesis_smoothing_cuts_the_extremes_but_keeps_the_pattern():
+    ny, nx = 80, 120
+    y, x = np.mgrid[0:ny, 0:nx].astype(np.float32)
+    rng = np.random.default_rng(3)
+    theta = 280.0 + 6.0 * np.tanh((x - 60) / 6.0) + rng.normal(0, 0.15, (ny, nx))          # a front with grid-scale noise
+    u, v = -4.0 * np.ones((ny, nx), np.float32), 0.05 * x
+    assert th.frontogenesis.__defaults__[1] == 3.0
+    sharp, smooth = th.frontogenesis(theta, u, v, sigma=2.0), th.frontogenesis(theta, u, v, sigma=4.0)
+    assert np.abs(smooth).max() < np.abs(sharp).max()
+    assert np.corrcoef(sharp.ravel(), smooth.ravel())[0, 1] > 0.5
+
+
+def test_deploy_workflow_ships_service_worker_and_stamps():
+    y = (HERE / ".github" / "workflows" / "update.yml").read_text()
+    assert " sw.js site/" in y and "python stamp.py site" in y

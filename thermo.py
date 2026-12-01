@@ -281,10 +281,14 @@ def theta(tc, p):
     return ((tc + T0) * (1000.0 / p) ** 0.2854).astype(np.float32)
 
 
-def frontogenesis(th, u, v, dx=3000.0, sigma=2.0):
+def frontogenesis(th, u, v, dx=3000.0, sigma=3.0):
     """Petterssen 2-D frontogenesis (K / 100 km / 3 h) of potential temperature th for the horizontal wind (u, v), on a grid with spacing dx (m).
 
     Inputs are Gaussian-smoothed (sigma in grid cells) first.  u, v must be in the same (grid) coordinates as the derivatives.  The grid is y-up.
+
+    Frontogenesis is a gradient of a gradient, so it is very sensitive to the smoothing.  On a real HRRR 925 hPa hour the extreme values fall by about 30 percent going from
+    sigma 2 to 3 cells, 50 percent at 4 and 75 percent at 6, with the pattern itself staying put (correlation 0.96-0.99 between neighbouring settings).  3 cells (9 km on the
+    3 km grids) keeps real fronts and bands and removes most of the terrain-scale noise that sigma 2 leaves in the 925 hPa field.
     """
     th, u, v = (ndimage.gaussian_filter(x.astype(np.float64), sigma, mode="nearest") for x in (th, u, v))
     dthy, dthx = np.gradient(th, dx)

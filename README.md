@@ -216,6 +216,17 @@ Points from the report that shaped the products (it describes cases from winter 
 
 Not built, and worth considering next: a hodograph and CAPE-style indices on the sounding, an ensemble or REFS blend, and radar-style ice accretion with elevated-object geometry.
 
+## Audit notes (products, ramps, speed)
+
+Checked against two real HRRR hours (Dec 2026, one cycle: a look for errors and implausible values, not a verification against observations).
+
+- **Internal consistency held:** dew point at or below wet bulb at or below air temperature (to within 0.5 °F in 1 percent of cells, a rounding mismatch in the model's own 2 m fields), wind chill never above air temperature and equal to it outside 3 mph / 50 °F, wet-bulb-zero height 0 wherever the 2 m wet bulb is at or below freezing, wind speed equal to the hypotenuse of the components, ranges for every field physically plausible.
+- **Ramp ranges fixed:** the 850-500 hPa theta-e change runs +15 to +30 K in cold-season air, so a -15 to +15 ramp painted the whole map one color (now -10 to +30, neutral at 0); the 850-700 hPa thickness fell below its 1500 m ramp floor in a quarter of cells (now 1440 to 1620 m).
+- **Frontogenesis smoothing:** 3 grid cells (9 km) instead of 2. The extremes of the 925 hPa field fall about 30 percent from 2 to 3 cells, 50 percent at 4 and 75 percent at 6 while the pattern stays put (correlation 0.96-0.99 between neighboring settings), so 2 cells left mostly terrain-scale noise.
+- **Model freezing level:** where the surface is already below freezing the model extrapolates the level under the ground (0 ft where that falls below sea level), so about a fifth of cold cells show a level lower than the terrain. That is "freezing at the surface", and the legend help now says so; the Melting level product is the one for a real warm layer aloft.
+- **Not confirmed against a primary source:** the Cobb layer table and the KAKQ thickness coefficients (both marked provisional in `thermo.py`), and the Bourgouin thresholds beyond what the paper states. Hourly liquid precipitation is stored in steps of 0.004 in up to 1.016 in per hour, so a rain rate above that is clipped (not a winter-snow concern; widening the step would drop light drizzle to zero).
+- **Speed:** a cold load is about 23 requests and 2.6 MB decoded (the 1.4 MB basemap is the biggest piece and is cached by content hash), switching products takes one 15-75 kB chunk, and the build spends about 5 s fetching and 2.6 s deriving per forecast hour. The deploy workflow now ships `sw.js` and runs `stamp.py`, so those hashes are real on the live site.
+
 ## Limits and things to know
 
 - This is model guidance computed from 25 hPa pressure-level data, not observations. Heights are rebuilt by hypsometric integration and match native model heights to about 2 m RMS in testing. Profiles are coarser than a sounding, so thin warm noses and shallow layers can be missed.
