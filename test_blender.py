@@ -1340,3 +1340,27 @@ def test_gif_export_stamps_every_frame_with_title_init_valid_time_and_the_credit
     html = open("index.html", encoding="utf-8").read()
     for i in ("btnGif", "popGif", "selGifFrom", "selGifTo", "selGifStep", "selGifSpeed", "selGifSize", "selGifQual", "btnGifMake", "gifResult", "gifPrev", "gifMeta", "gifDl", "gifSummary", "gifBusy", "gifBusyTitle", "gifBusyText", "gifBar", "gifCancel"):
         assert f'id="{i}"' in html, i
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------- axis and legend labels
+def test_nice_ticks_give_round_values_inside_the_range_with_matching_decimals():
+    js = _js()
+    fn = re.search(r"function niceTicks\(.*?\n}\n", js, re.S).group(0) + re.search(r"const tickLabel = .*?\n", js).group(0)
+    prog = fn + """
+const t = (lo, hi, n) => { const r = niceTicks(lo, hi, n); return [r.vs, r.vs.map((v) => tickLabel(v, r.step))]; };
+console.log(JSON.stringify([t(-2, 47, 6), t(0, 0.9, 5), t(0, 36, 12), t(-30, 40, 8), t(0.01, 0.07, 6), t(5, 5, 4), t(1000, 1000.5, 3)]));"""
+    out = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
+    assert out[0][0] == [0, 10, 20, 30, 40]                                   # the wind-gust chart that had -2, 10, 22, 33, 45
+    assert out[1][0] == [0, 0.2, 0.4, 0.6, 0.8] and out[1][1] == ["0", "0.2", "0.4", "0.6", "0.8"]
+    assert out[2][0] == [0, 5, 10, 15, 20, 25, 30, 35]                        # every value inside [0, 36], none beyond it
+    assert out[3][0] == [-30, -20, -10, 0, 10, 20, 30, 40]
+    assert out[4][1] == ["0.01", "0.02", "0.03", "0.04", "0.05", "0.06", "0.07"]    # no float noise, enough decimals that neighbours differ
+    assert out[5][0] == [5]                                                   # a flat range has one tick, not an infinite loop
+    assert all(lo <= v for lo, v in zip([-2] * 5, out[0][0])) and out[0][0][-1] <= 47
+
+
+def test_legend_labels_every_step_when_they_fit_and_staggers_when_tight():
+    js = _js()
+    assert "const k1 = Math.ceil(need / cw), k2 = Math.ceil(need / (2 * cw));" in js          # one line if it fits, two staggered lines if that labels more steps, a stride only as the last resort
+    assert "sparse" not in js.split("function drawLegend")[1].split("function drawCrystalLegend")[0]   # the old "label every other step above 12 steps" rule is gone
+    assert "drawTimeAxis(ctx" in js and js.count("drawTimeAxis(ctx, {") == 2                 # series and crystal strip share the dated hour axis

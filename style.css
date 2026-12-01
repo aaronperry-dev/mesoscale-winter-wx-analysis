@@ -114,23 +114,26 @@ body.dark #tip .th { color: #1f6fb0; } body.dark #tip .tq { color: #b85410; }
 #legend .lu { font-weight: normal; color: var(--muted); }
 #legend canvas { display: block; width: 100%; height: 11px; border: 1px solid var(--border); border-radius: 3px; }
 #legend .ticks { display: flex; justify-content: space-between; font-size: 11px; margin-top: 2px; }
+#legend .lgbar { max-width: 100%; }
 #legend .sw { display: flex; flex-wrap: wrap; gap: 3px 11px; }
 #legend .sw span { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
 #legend .sw i { width: 15px; height: 11px; border: 1px solid var(--border-strong); display: inline-block; border-radius: 2px; }
-#legend .bk { display: flex; }
-#legend .bk div { flex: 1; text-align: center; font-size: 10.5px; min-width: 24px; }
+#legend .bk { display: flex; padding: 0 var(--pad, 0px); }
+#legend .bk.two { padding-bottom: 12px; }
+#legend .bk div { flex: 0 0 var(--cw, 24px); text-align: center; font-size: 10.5px; min-width: 0; white-space: nowrap; }
+#legend .bk .bl { display: flex; justify-content: center; position: relative; }
+#legend .bk .bl.lo { top: 12px; }
+#legend .bk .bl.lo::before { content: ""; position: absolute; left: 50%; top: -11px; width: 1px; height: 8px; background: var(--muted); }
 #legend .bk i { display: block; height: 10px; border: 1px solid var(--border); border-left-width: 0; }
-#legend .bk.dense div { min-width: 0; font-size: 10px; white-space: nowrap; overflow: visible; }
-#legend .bk.dense div:last-child { transform: translateX(-30%); }          /* the last label would run past the legend box */
 #legend .rl .rr { display: flex; align-items: center; gap: 6px; font-size: 11.5px; line-height: 1.35; }
 #legend .rl .rr b { width: 56px; white-space: nowrap; font-weight: 600; flex: none; }
-#legend .rl .rbar { display: flex; flex: 1; min-width: 150px; }
+#legend .rl .rbar { display: flex; flex: 0 0 var(--rw, 240px); min-width: 0; }
 #legend .rl .rbar i { flex: 1; height: 9px; }
-#legend .rl .rtk { position: relative; display: block; height: 12px; flex: 1; font-size: 10px; color: var(--muted); min-width: 150px; }
+#legend .rl .rtk { position: relative; display: block; height: 12px; flex: 0 0 var(--rw, 240px); font-size: 10px; color: var(--muted); min-width: 0; }
 #legend .rl .rtk span, #legend .ticks.abs span { position: absolute; transform: translateX(-50%); }
-#legend .ticks.abs { display: block; position: relative; height: 14px; }
-#legend .ticks.abs span:first-child { transform: none; }
-#legend .ticks.abs span:last-child { transform: translateX(-100%); }
+#legend .ticks.abs { display: block; position: relative; height: 18px; margin-top: 0; }
+#legend .ticks.abs i.tk { position: absolute; top: 0; width: 1px; height: 4px; background: var(--muted); }
+#legend .ticks.abs span { top: 4px; white-space: nowrap; }
 #legend .lmin { min-height: 26px; min-width: 26px; padding: 0 5px; line-height: 1; border-radius: 7px; }
 #legend .cry { display: grid; grid-template-columns: 1fr 1fr; gap: 1px 8px; }
 #legend .cry .cr { display: flex; align-items: center; gap: 6px; padding: 2px 4px; border: 1px solid transparent; border-radius: 8px; background: none; text-align: left; font-size: 12px; min-height: 30px; }
@@ -150,7 +153,7 @@ body.dark #tip .th { color: #1f6fb0; } body.dark #tip .tq { color: #b85410; }
 #point { position: absolute; right: 10px; bottom: 22px; z-index: 1100; width: 350px; max-width: calc(100% - 20px); background: var(--legend-bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 3px 14px var(--shadow); display: none; overflow: hidden; }
 #point .ph { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 8px 5px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-weight: 700; font-size: 13px; }
 #point .ph button { min-height: 26px; padding: 0 9px; border-radius: 7px; }
-#point canvas { display: block; width: 100%; height: 170px; }
+#point canvas { display: block; width: 100%; height: 196px; }
 #point .pm { display: flex; gap: 3px; flex: none; }
 #point .pm button.on, #point .pm button.on:hover:not(:disabled) { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 #point .ph #pointTitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }

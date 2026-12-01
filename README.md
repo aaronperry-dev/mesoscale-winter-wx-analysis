@@ -141,6 +141,11 @@ The **GIF** button, after **Display**, saves what the map shows as an animated G
 - **Base maps:** the vector base maps are always fine. The Esri tile base maps are drawn too, but only because those tiles are requested with CORS; if a browser refuses to let the page read them, the export says so and asks you to choose a vector base map.
 - **Code:** the pure encoder is between `// <gif-block>` and `// </gif-block>` in `app.js` (tested in `test_blender.py` with a separate decoder), the compositor and panel between `// <gif-ui>` and `// </gif-ui>`.
 
+## Legend and chart labels
+
+- **Map legends** label every color step when the bar is wide enough. When it is not, the labels alternate between two lines (with a small tick down to the swatch), and only if that is still too tight does the legend label every 2nd or 3rd step. The first and last values are kept. Continuous bars (temperature, wind chill, reflectivity...) get as many round values as fit without touching, plus the two end values when there is room, each with a tick mark. The widths come from the real label text and the legend's real maximum width, so a phone gets the same treatment in less space. The reflectivity-by-type legend labels every 5 dBZ when there is room and every 10 otherwise.
+- **Point charts** (click the map): the y axis has round values about every 22 px with the unit written along the side; the x axis shows the local hour under every gridline, at a step that keeps the labels apart (hourly to 24 hourly), a second row with the day and date under each day's stretch, and a stronger line at midnight. The crystal strip uses the same axis. The sounding labels pressure every 50 hPa from 1000 to 500, temperature every 5 &deg;C, and says which pressure the temperature axis is drawn at.
+
 ## Base map
 
 The old CARTO tile layer now requires an API key, so the base map is drawn by `basemap.js` from `basemap.json` and nothing can expire. Cartographic choices:

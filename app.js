@@ -1216,13 +1216,41 @@ function tickFmt(spec, v) {
   const x = Math.abs(v) >= 100 || d === 0 ? Math.round(v) : +v.toFixed(Math.max(0, Math.min(d, 2)));
   return String(x);
 }
-const T10 = (a, b) => { const r = []; for (let v = a; v <= b; v += 10) r.push(v); return r; };
-const LEGEND_TICKS = {
-  refc: [10, 20, 30, 40, 50, 60, 70],
-  t2m: T10(-20, 70), td2m: T10(-20, 70), tw2m: T10(-20, 70), wchill: T10(-30, 40), ctt: T10(-40, 40),
-  tadv925: [-16, -8, 0, 8, 16], tadv850: [-16, -8, 0, 8, 16], tadv_925_850: [-16, -8, 0, 8, 16],
-  t925: [-25, -20, -15, -10, -5, 0, 5, 10], t850: [-25, -20, -15, -10, -5, 0, 5, 10], t700: [-30, -25, -20, -15, -10, -5, 0, 5],
-};      // products whose legend labels sit at round values rather than evenly spaced fractions
+// Round tick values for an axis: about maxN of them, a step of 1, 2 or 5 times a power of ten, every one inside [lo, hi]. step tells how many decimals a label needs.
+function niceTicks(lo, hi, maxN) {
+  const span = hi - lo;
+  if (!(span > 0) || maxN < 2) return { vs: [lo], step: 1 };
+  const raw = span / maxN, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 5, 10].map((m) => m * mag).find((x) => x >= raw - 1e-12), vs = [];
+  for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + step * 1e-9; v += step) vs.push(+v.toFixed(10));
+  return { vs, step };
+}
+const tickLabel = (v, step) => { const d = Math.max(0, -Math.floor(Math.log10(step) + 1e-9)); return String(+v.toFixed(Math.min(d, 4))); };
+let _lgCx = null;
+function lgTextW(str, px) {          // how wide a legend label is, in CSS px
+  if (!_lgCx) _lgCx = document.createElement('canvas').getContext('2d');
+  _lgCx.font = `${px}px ${getComputedStyle(document.body).fontFamily}`;
+  return _lgCx.measureText(str).width;
+}
+const lgAvail = () => {          // room for a color bar inside the legend box: its max width (as the stylesheet sets it, a phone gets a share of the map) less padding and border
+  const wrap = $('#mapwrap').clientWidth, mw = getComputedStyle($('#legend')).maxWidth;
+  const cap = /%$/.test(mw) ? parseFloat(mw) / 100 * wrap : parseFloat(mw);
+  return Math.min(380, wrap - 20, cap > 0 ? cap : 380) - 24;
+};
+// Ticks for a continuous color bar W px wide: as many round values as fit without touching, then the two ends if there is room for them too.
+function lgTicks(vmin, vmax, W) {
+  const px = (v) => (v - vmin) / (vmax - vmin) * W;
+  let out = null;
+  for (let maxN = 16; maxN >= 2 && !out; maxN--) {
+    const { vs, step } = niceTicks(vmin, vmax, maxN), labs = vs.map((v) => tickLabel(v, step)), need = Math.max(...labs.map((t) => lgTextW(t, 11))) + 9;
+    if (vs.length < 2 || vs.every((v, i) => !i || px(v) - px(vs[i - 1]) >= need)) out = { vs, labs, step, need };
+  }
+  if (!out) { const st = (vmax - vmin) / 4; out = { vs: [vmin, vmax], labs: [tickLabel(vmin, st), tickLabel(vmax, st)], step: st, need: 40 }; }
+  const st = out.step;
+  const end = (v) => { if (out.vs.some((q) => Math.abs(px(q) - px(v)) < out.need)) return; out.vs.push(v); out.labs.push(tickLabel(v, st / 10)); };
+  end(vmin); end(vmax);
+  return out.vs.map((v, i) => ({ v, t: out.labs[i] })).sort((x, y) => x.v - y.v);
+}
 function drawLegend(spec, sv, res) {
   const box = $('#legend');
   box.classList.remove('interactive');
@@ -1234,22 +1262,34 @@ function drawLegend(spec, sv, res) {
     body = '<div class="sw">' + items.map((it) => `<span><i style="background:${TYPE_COLORS[it[0]]}"></i>${it[1]}</span>`).join('') + '</div>';
   } else if (res.kind === 'ptrefl') {
     const dz = []; for (let v = 10; v <= 70; v += 2) dz.push(v);            // 31 cells, 10 to 70 dBZ
-    const tk = [10, 20, 30, 40, 50, 60, 70].map((v) => `<span style="left:${((v - 10) / 2 + 0.5) / dz.length * 100}%">${v}</span>`).join('');
-    body = '<div class="rl">' + [['rain', 'Rain'], ['snow', 'Snow'], ['sleet', 'Sleet'], ['zr', 'Frz rain']].map((t) => `<div class="rr"><b>${t[1]}</b><span class="rbar">` + dz.map((v) => `<i style="background:${REFL_BY_TYPE[t[0]][v - REFL_MIN]}"></i>`).join('') + '</span></div>').join('') +
+    const rw = Math.max(150, Math.min(240, lgAvail() - 62)), tst = rw * 5 / 60 >= 17 ? 5 : 10;          // bar width; a label every 5 dBZ when that leaves room, else every 10
+    const tk = Array.from({ length: 60 / tst + 1 }, (_, i) => 10 + i * tst).map((v) => `<span style="left:${((v - 10) / 2 + 0.5) / dz.length * 100}%">${v}</span>`).join('');
+    body = `<div class="rl" style="--rw:${rw}px">` + [['rain', 'Rain'], ['snow', 'Snow'], ['sleet', 'Sleet'], ['zr', 'Frz rain']].map((t) => `<div class="rr"><b>${t[1]}</b><span class="rbar">` + dz.map((v) => `<i style="background:${REFL_BY_TYPE[t[0]][v - REFL_MIN]}"></i>`).join('') + '</span></div>').join('') +
       `<div class="rr"><b></b><span class="rtk">${tk}</span></div></div>`;
   } else if (sv.info.discrete) {
     const br = spec.breaks, list = RAMPS[spec.ramp] || RAMPS.Blues;
-    const sparse = br.length > 12;                 // long ramps (QPF, snowfall) label every other step so the bar fits a phone
-    body = `<div class="bk${sparse ? ' dense' : ''}">` + br.map((b, k) => { const c = lerpList(list, k / (br.length - 1)); return `<div><i style="background:rgb(${c.map(Math.round)})"></i>${sparse && (k % 2 || (br.length > 16 && k === br.length - 3)) ? '&nbsp;' : (spec.kind === 'precip' && spec.decimals != null ? b.toFixed(spec.decimals) : b)}</div>`; }).join('') + '</div>';
+    const n = br.length, txt = br.map((x) => String(spec.kind === 'precip' && spec.decimals != null ? x.toFixed(spec.decimals) : x));
+    const need = Math.max(...txt.map((t) => lgTextW(t, 10.5))) + 6, avail = lgAvail();
+    // every step gets its label when the bar is wide enough; otherwise the labels alternate between two lines (with a small tick to the swatch), and only if even that is too tight does it label every 2nd, 3rd... step
+    let cw = Math.max(need, 24), two = false, stride = 1, pad = 0;
+    if (n * cw > avail) {
+      pad = Math.ceil(need / 2); cw = Math.max(8, (avail - 2 * pad) / n);
+      const k1 = Math.ceil(need / cw), k2 = Math.ceil(need / (2 * cw));
+      if (k2 < k1) { two = true; stride = k2; } else stride = k1;
+    }
+    let j = 0;
+    body = `<div class="bk${two ? ' two' : ''}" style="--cw:${cw.toFixed(2)}px;--pad:${pad}px">` + br.map((x, k) => {
+      const c = lerpList(list, k / (n - 1)), on = (n - 1 - k) % stride === 0 || (k === 0 && (n - 1) % stride >= stride * 0.6);
+      return `<div><i style="background:rgb(${c.map(Math.round)})"></i>${on ? `<span class="bl${two && j++ % 2 ? ' lo' : ''}">${txt[k]}</span>` : ''}</div>`;
+    }).join('') + '</div>';
   } else {
     const cv = document.createElement('canvas'); cv.width = 256; cv.height = 1;
     const cx = cv.getContext('2d'), im = cx.createImageData(256, 1), b32 = new Uint32Array(im.data.buffer);
     for (let i = 0; i < 256; i++) b32[i] = sv.info.lut[Math.round(i / 255 * (LUT_N - 1))];
     cx.putImageData(im, 0, 0);
-    const n = 5, ticks = [], fixed = LEGEND_TICKS[spec.key];
-    if (fixed) for (const v of fixed) ticks.push(`<span style="left:${(v - sv.vmin) / (sv.vmax - sv.vmin) * 100}%">${v}</span>`);
-    else for (let i = 0; i <= n; i++) ticks.push(`<span>${tickFmt(spec, sv.vmin + (sv.vmax - sv.vmin) * i / n)}</span>`);
-    body = `<canvas id="lgCanvas" width="256" height="1"></canvas><div class="ticks${fixed ? ' abs' : ''}">${ticks.join('')}</div>`;
+    const W = Math.max(200, Math.min(lgAvail(), 340)), tk = lgTicks(sv.vmin, sv.vmax, W), px = (v) => (v - sv.vmin) / (sv.vmax - sv.vmin) * W;
+    const ticks = tk.map((o) => { const w = lgTextW(o.t, 11), x = Math.max(w / 2, Math.min(W - w / 2, px(o.v))); return `<i class="tk" style="left:${px(o.v).toFixed(1)}px"></i><span style="left:${x.toFixed(1)}px">${o.t}</span>`; });
+    body = `<div class="lgbar" style="width:${W}px"><canvas id="lgCanvas" width="256" height="1"></canvas><div class="ticks abs">${ticks.join('')}</div></div>`;
     box.innerHTML = title + body + legendNote(spec) + coverageNote(res, spec);
     box.querySelector('#lgCanvas').getContext('2d').putImageData(im, 0, 0);
     return;
@@ -1566,6 +1606,34 @@ function windBarb(ctx, x, y, u, v) {
   if (r >= 5) { if (pos === 0) pos = 3; const a = at(pos); ctx.moveTo(a[0], a[1]); ctx.lineTo(a[0] + bx * 3.5, a[1] + by * 3.5); }
   ctx.stroke();
 }
+// Time axis for the point charts, in the viewer's local time: the hour under a gridline at a step that keeps the labels apart, then a second row with the day and date under the span of each
+// day, and a stronger line at every midnight.
+function drawTimeAxis(ctx, o) {
+  const w = o.x1 - o.x0, span = (o.t1 - o.t0) || 1, hrs = span / HOUR, X = (t) => o.x0 + (t - o.t0) / span * w;
+  const step = [1, 2, 3, 6, 12, 24].find((q) => q * w / hrs >= 24) || 24;
+  ctx.save();
+  ctx.font = '10.5px "DejaVu Sans", Arial, sans-serif'; ctx.textBaseline = 'top'; ctx.textAlign = 'center'; ctx.lineWidth = 1;
+  const h0 = new Date(o.t0); h0.setMinutes(0, 0, 0);
+  for (let t = h0.getTime(); t <= o.t1; t += HOUR) {
+    if (t < o.t0) continue;
+    const hr = new Date(t).getHours();
+    if (hr % step) continue;
+    ctx.strokeStyle = o.grid; ctx.globalAlpha = 1; ctx.beginPath(); ctx.moveTo(X(t), o.yTop); ctx.lineTo(X(t), o.yBot); ctx.stroke();
+    ctx.fillStyle = o.fg; ctx.globalAlpha = 0.85; ctx.fillText(String(hr).padStart(2, '0'), X(t), o.yLab);
+  }
+  const rowY = o.yLab + 14;
+  const day = new Date(o.t0); day.setHours(0, 0, 0, 0);
+  ctx.globalAlpha = 1;
+  for (; day.getTime() <= o.t1; day.setDate(day.getDate() + 1)) {
+    const nx = new Date(day); nx.setDate(nx.getDate() + 1);
+    const a = Math.max(day.getTime(), o.t0), b = Math.min(nx.getTime(), o.t1);
+    if (day.getTime() > o.t0) { ctx.strokeStyle = o.fg; ctx.globalAlpha = 0.55; ctx.beginPath(); ctx.moveTo(X(day.getTime()), o.yTop); ctx.lineTo(X(day.getTime()), rowY + 12); ctx.stroke(); ctx.globalAlpha = 1; }
+    const full = `${GIF_DOW[day.getDay()]} ${day.getMonth() + 1}/${day.getDate()}`, short = `${day.getMonth() + 1}/${day.getDate()}`, room = X(b) - X(a) - 6;
+    const txt = ctx.measureText(full).width <= room ? full : ctx.measureText(short).width <= room ? short : '';
+    if (txt) { ctx.fillStyle = o.fg; ctx.font = 'bold 10.5px "DejaVu Sans", Arial, sans-serif'; ctx.fillText(txt, (X(a) + X(b)) / 2, rowY); ctx.font = '10.5px "DejaVu Sans", Arial, sans-serif'; }
+  }
+  ctx.restore();
+}
 async function drawSounding() {
   const pt = S.point; if (!pt) return;
   const cv = $('#pointChart'), info = $('#pointInfo');
@@ -1586,7 +1654,7 @@ async function drawSounding() {
   }
   if (S.point !== pt) return;
   if (!profs.length) { msg('No model sounding at this point and time.'); return; }
-  const pbot = 1050, ptop = 500, SK = 45, TX0 = -32, TX1 = 28, L0 = 30, R0 = profs.length > 1 ? 58 : 34, BH = 25, T0 = 10 + profs.length * (BH + 3), B0 = 28, w = W - L0 - R0, h = H - T0 - B0;
+  const pbot = 1050, ptop = 500, SK = 45, TX0 = -32, TX1 = 28, L0 = 30, R0 = profs.length > 1 ? 58 : 34, BH = 25, T0 = 10 + profs.length * (BH + 3), B0 = 40, w = W - L0 - R0, h = H - T0 - B0;
   const Y = (p) => T0 + h * (Math.log(p) - Math.log(ptop)) / (Math.log(pbot) - Math.log(ptop));
   const X = (t, p) => L0 + w * ((t + SK * Math.log(pbot / p)) - TX0) / (TX1 - TX0);
   // precipitation type at the surface estimated from this profile (Revised Bourgouin), one banner per model
@@ -1619,7 +1687,7 @@ async function drawSounding() {
     } }
   ctx.lineWidth = 1; ctx.strokeStyle = grid;
   for (let t = -120; t <= 40; t += 10) { ctx.beginPath(); ctx.moveTo(X(t, pbot), Y(pbot)); ctx.lineTo(X(t, ptop), Y(ptop)); ctx.stroke(); }
-  for (const p of [1000, 925, 850, 700, 600]) { ctx.beginPath(); ctx.moveTo(L0, Y(p)); ctx.lineTo(L0 + w, Y(p)); ctx.stroke(); }
+  for (const p of [1000, 925, 850, 800, 750, 700, 650, 600, 550]) { ctx.beginPath(); ctx.moveTo(L0, Y(p)); ctx.lineTo(L0 + w, Y(p)); ctx.stroke(); }
   ctx.strokeStyle = dark ? '#8fb4ff' : '#2f5fbf'; ctx.lineWidth = 1.6; ctx.setLineDash([5, 3]);
   ctx.beginPath(); ctx.moveTo(X(0, pbot), Y(pbot)); ctx.lineTo(X(0, ptop), Y(ptop)); ctx.stroke(); ctx.setLineDash([]);
   const COL = { t: '#d62728', td: '#2ca02c', tw: dark ? '#4fd1e0' : '#118ab2' };
@@ -1632,9 +1700,10 @@ async function drawSounding() {
   ctx.restore();
   ctx.strokeStyle = fg; ctx.lineWidth = 1; ctx.strokeRect(L0, T0, w, h);
   ctx.fillStyle = fg; ctx.font = '10px "DejaVu Sans", Arial, sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-  for (const p of [1000, 925, 850, 700, 600, 500]) ctx.fillText(String(p), L0 - 3, Y(p));
+  for (const p of [1000, 925, 850, 800, 750, 700, 650, 600, 550, 500]) ctx.fillText(String(p), L0 - 3, Y(p));
   ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-  for (let t = -30; t <= 30; t += 10) { const x = X(t, pbot); if (x > L0 + 4 && x < L0 + w - 4) ctx.fillText(t === 0 ? '0°C' : String(t), x, H - B0 + 4); }
+  for (let t = -30; t <= 30; t += 5) { const x = X(t, pbot); if (x > L0 + 4 && x < L0 + w - 4) { ctx.globalAlpha = t % 10 ? 0.7 : 1; ctx.fillText(t === 0 ? '0°C' : String(t), x, H - B0 + 4); } }
+  ctx.globalAlpha = 1; ctx.textAlign = 'right'; ctx.fillText('\u00b0C at 1050 hPa', L0 + w, H - B0 + 15); ctx.textAlign = 'center';
   // wind barbs, one column per model, drawn at the pressure of each wind level
   ctx.lineWidth = 1.2; ctx.textBaseline = 'middle';
   profs.forEach((o, k) => {
@@ -1673,7 +1742,7 @@ async function drawCrystalStrip(pt, ctx, W, H, fg, grid) {
   if (S.point !== pt) return;
   for (let ti = 0; ti < nT; ti++) rows.blend[ti] = crystalVote(has.hrrr ? rows.hrrr[ti] : 0, has.rrfs ? rows.rrfs[ti] : 0, w[0], w[1], tie);
   ctx.clearRect(0, 0, W, H);
-  const L0 = 46, R0 = 8, T0 = 14, B0 = 24, gw = W - L0 - R0, names = S.mode === 'blend' || S.mode === 'diff' ? ['hrrr', 'rrfs', 'blend'] : [S.mode], rh = Math.min(38, (H - T0 - B0) / names.length - 4);
+  const L0 = 46, R0 = 8, T0 = 14, B0 = 44, gw = W - L0 - R0, names = S.mode === 'blend' || S.mode === 'diff' ? ['hrrr', 'rrfs', 'blend'] : [S.mode], rh = Math.min(38, (H - T0 - B0) / names.length - 4);
   const t0 = S.times[0], t1 = S.times[nT - 1] || t0 + 1, bw = Math.max(1, gw / nT), X = (ti) => L0 + (nT > 1 ? ti / nT * gw : 0);
   ctx.font = '10.5px "DejaVu Sans", Arial, sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'right';
   names.forEach((m, r) => {
@@ -1687,8 +1756,7 @@ async function drawCrystalStrip(pt, ctx, W, H, fg, grid) {
     }
   });
   ctx.strokeStyle = grid; ctx.lineWidth = 1; ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-  const step = (t1 - t0) > 30 * HOUR ? 6 : 3;
-  for (let t = Math.ceil(t0 / (step * HOUR)) * step * HOUR; t <= t1; t += step * HOUR) { const x = L0 + (t - t0) / (t1 - t0 || 1) * gw; ctx.beginPath(); ctx.moveTo(x, T0 + names.length * (rh + 4) - 2); ctx.lineTo(x, T0 + names.length * (rh + 4) + 2); ctx.stroke(); ctx.fillText(String(new Date(t).getHours()).padStart(2, '0'), x, T0 + names.length * (rh + 4) + 3); }
+  drawTimeAxis(ctx, { x0: L0, x1: L0 + gw, t0, t1, yTop: T0, yBot: T0 + names.length * (rh + 4), yLab: T0 + names.length * (rh + 4) + 3, fg, grid });
   ctx.strokeStyle = fg; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(X(S.ti) + bw / 2, T0 - 3); ctx.lineTo(X(S.ti) + bw / 2, T0 + names.length * (rh + 4)); ctx.stroke();
   const nm = (c) => (c ? CRYSTALS[c - 1].label : 'no snow'), ti = S.ti;
   $('#pointInfo').innerHTML = (names.includes('hrrr') ? `<span class="c-hrrr"><b>HRRR</b> ${has.hrrr ? nm(rows.hrrr[ti]) : '—'}</span> &nbsp; ` : '') + (names.includes('rrfs') ? `<span class="c-rrfs"><b>RRFS</b> ${has.rrfs ? nm(rows.rrfs[ti]) : '—'}</span> &nbsp; ` : '') + (names.includes('blend') ? `<b>Blend</b> ${nm(rows.blend[ti])} &nbsp; ` : '') + '<small>hours are local time; grey = no snow</small>';
@@ -1722,14 +1790,15 @@ async function drawPoint() {
   if (spec.kind === 'snowlik' || spec.kind === 'tsnow' || spec.kind === 'ltgidx') { lo = 0; hi = Math.max(hi, 100); }
   if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
   const padv = (hi - lo) * 0.08; hi += padv; if (spec.kind !== 'precip') lo -= padv;
-  const L0 = 40, R0 = 8, T0 = 14, B0 = 28, w = W - L0 - R0, h = H - T0 - B0;
+  const unit = spec.unit && spec.unit !== 'type' ? spec.unit : '', L0 = unit ? 52 : 40, R0 = 8, T0 = 14, B0 = 46, w = W - L0 - R0, h = H - T0 - B0;
   const t0 = S.times[0], t1 = S.times[S.times.length - 1] || t0 + 1;
   const X = (t) => L0 + (t - t0) / (t1 - t0 || 1) * w, Y = (v) => T0 + (1 - (v - lo) / (hi - lo)) * h;
   ctx.font = '10.5px "DejaVu Sans", Arial, sans-serif'; ctx.fillStyle = fg; ctx.strokeStyle = grid; ctx.lineWidth = 1; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-  for (let k = 0; k <= 4; k++) { const v = lo + (hi - lo) * k / 4, y = Y(v); ctx.beginPath(); ctx.moveTo(L0, y); ctx.lineTo(W - R0, y); ctx.stroke(); ctx.fillText(tickFmt(spec, v), L0 - 4, y); }
+  { const { vs, step } = niceTicks(lo, hi, Math.max(3, Math.floor(h / 22)));          // round values about every 22 px
+    for (const v of vs) { const y = Y(v); ctx.beginPath(); ctx.moveTo(L0, y); ctx.lineTo(W - R0, y); ctx.stroke(); ctx.fillText(tickLabel(v, step), L0 - 4, y); }
+    if (unit) { ctx.save(); ctx.translate(11, T0 + h / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(unit, 0, 0); ctx.restore(); ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; } }
   ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-  const step = (t1 - t0) > 30 * HOUR ? 6 : 3;
-  for (let t = Math.ceil(t0 / (step * HOUR)) * step * HOUR; t <= t1; t += step * HOUR) { ctx.fillText(String(new Date(t).getHours()).padStart(2, '0'), X(t), H - B0 + 4); ctx.beginPath(); ctx.moveTo(X(t), T0); ctx.lineTo(X(t), T0 + h); ctx.stroke(); }
+  drawTimeAxis(ctx, { x0: L0, x1: W - R0, t0, t1, yTop: T0, yBot: T0 + h, yLab: T0 + h + 4, fg, grid });
   if (spec.center != null) { ctx.setLineDash([4, 3]); ctx.strokeStyle = fg; ctx.globalAlpha = 0.55; ctx.beginPath(); ctx.moveTo(L0, Y(spec.center)); ctx.lineTo(W - R0, Y(spec.center)); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1; }
   const line = (arr, color, lw) => {
     ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.beginPath(); let pen = false;
@@ -3183,5 +3252,5 @@ function wire() {
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 // exposed for tests and for poking around in the console
-window.WX = { gifExport, gifPalette, gifDrawLegend, gifCompose, gifGeom, drawCrystalLegend, GF, getMap: () => map, S, HZ, hzUpdate, hzWhere, hzCtx, hzGo, hzClearFocus, hzLayer: () => hzLayer, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
+window.WX = { niceTicks, tickLabel, drawTimeAxis, lgTicks, gifExport, gifPalette, gifDrawLegend, gifCompose, gifGeom, drawCrystalLegend, GF, getMap: () => map, S, HZ, hzUpdate, hzWhere, hzCtx, hzGo, hzClearFocus, hzLayer: () => hzLayer, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
 })();
