@@ -23,7 +23,7 @@ const S = {
   opacity: 0.85, smooth: true, accum: '6', ratio: 'kuchera', thr: 0.003,
   base: 'light', theme: 'light', states: true, counties: false, labels: true, relief: false, grat: false, scale: true, shore: true, self: true, lines: {},
   playing: false, cur: null, view: null, point: null,
-  sqLines: { fgen925: true },          // snow squall map: the companion lines that are on (925 hPa frontogenesis to begin with)
+  sqLines: { sq_conv: true },          // snow squall map: the companion lines that are on (low-level convergence to begin with)
   cryP: 50, cryMix: false, cryOnly: 0, legendMin: !!(window.matchMedia && matchMedia('(max-width: 760px)').matches),          // snow crystal map: P(snow) needed, snow-sleet mix allowed, isolated class code (0 = all), legend collapsed
 };
 
@@ -92,6 +92,7 @@ const RAMPS = {
   // lightning / thundersnow indices 10 / 25 / 40 / 60 / 75 / 90: pale violet to deep violet
   Thunder: ['#efe6f7', '#d3b8ec', '#b387df', '#8f58c9', '#6a2fa8', '#3b0f78'],
   Drizzle: ['#f4a6c8', '#a4126e'],
+  IceRisk: ['#9ecae1', '#3182bd', '#756bb1', '#b10026'],          // frost / black ice risk: low, moderate, high, extreme
   // snow likelihood index 10 / 25 / 40 / 60 / 75 / 90: pale lavender (marginal) through blue to deep purple (snow, good growth support)
   SnowLik: ['#e4e0f0', '#bcc9e8', '#7fa9dc', '#3b78c4', '#1b4b9b', '#3f0f7a'],
   Spread: ['#ffffcc', '#ffeda0', '#fed976', '#feb24c', '#fd8d3c', '#fc4e2a', '#e31a1c', '#bd0026', '#800026'],
@@ -1130,13 +1131,14 @@ const LINE_STYLE = {
 const LINE_KEYS = ['t2m', 'tw2m', 't925', 't850', 't700', 'thk1000500', 'thk1000850', 'thk850700', 'mslp'];
 // Snow squall companions: black contour lines of the fields that show what the SNSQ number cannot, the lift, the boundary and the instability. Each has its own dash pattern so several can be read at once.
 const SQUALL_LINES = [
-  { key: 'fgen925', short: '925 hPa fgen', name: '925 hPa frontogenesis', width: 2.4, dash: [] },
-  { key: 'fgen', short: '850–700 fgen', name: '850–700 hPa frontogenesis', width: 1.9, dash: [10, 4] },
-  { key: 'om700', short: '700 hPa lift', name: '700 hPa lift (ω)', width: 1.9, dash: [6, 2, 1.5, 2] },
+  { key: 'sq_conv', short: 'Convergence', name: 'Low-level convergence', width: 2.6, dash: [] },
+  { key: 'om700', short: '700 hPa lift', name: '700 hPa lift (\u03c9)', width: 1.9, dash: [6, 2, 1.5, 2] },
   { key: 'maxuvv', short: 'Max updraft', name: 'Hourly max updraft', width: 1.9, dash: [14, 4] },
   { key: 'sbcape', short: 'Surface CAPE', name: 'Surface CAPE', width: 1.9, dash: [2, 3] },
-  { key: 'sq_dthe', short: 'θe drop', name: 'θe change, surface to 2 km', width: 1.9, dash: [4, 4] },
-  { key: 'lr_s7', short: 'Steep lapse', name: 'Surface–700 hPa lapse rate', width: 1.9, dash: [9, 3, 2, 3] },
+  { key: 'sq_dthe', short: '\u03b8e drop', name: '\u03b8e change, surface to 2 km', width: 1.9, dash: [4, 4] },
+  { key: 'lr_s7', short: 'Steep lapse', name: 'Surface\u2013700 hPa lapse rate', width: 1.9, dash: [9, 3, 2, 3] },
+  { key: 'fgen925', short: '925 fgen', name: '925 hPa frontogenesis', width: 1.9, dash: [10, 3, 3, 3] },
+  { key: 'fgen', short: '850\u2013700 fgen', name: '850\u2013700 hPa frontogenesis', width: 1.9, dash: [12, 5] },
 ];
 const SQUALL_BY = Object.fromEntries(SQUALL_LINES.map((o) => [o.key, o]));
 function overlayStyle(k) {          // how an overlay line is drawn; on the squall map the companions are black
@@ -1384,7 +1386,7 @@ function crystalTable() {
 function updateAbout(spec) {
   const kindNote = {
     precip: spec.hrs ? `Sum of the hourly model output for the ${spec.hrs} hours ending at the valid time. The Window menu does not apply to this product.` : 'Totals are the sum of hourly model output over the period set in the Window menu.',
-    snsq: 'Computed for each model at the valid time from its 0-2 km humidity, theta-e and wind, then blended. Not limited to precipitation, as in the NWS Burlington maps, and hidden below 0.1. The black lines (switch them under the legend) show what the number cannot: 925 and 850-700 hPa frontogenesis and 700 hPa lift mark the boundary that does the lifting, surface CAPE, the theta-e fall and the surface-700 hPa lapse rate mark the instability, and the hourly maximum updraft shows where it is already rising. A squall needs a high SNSQ and a line of lift on top of it.',
+    snsq: 'Computed for each model at the valid time from its 0-2 km humidity, theta-e and wind, then blended. Not limited to precipitation, as in the NWS Burlington maps, and hidden below 0.1. It has no lift term in it: it says where the air is moist, unstable and fast, not where something is lifting it. The black lines (switch them under the legend) add that: the low-level convergence line, where the wind near the ground piles together, is the one to read first (on by default; contours at 4, 8 and 12); 700 hPa lift and the hourly maximum updraft show how much of it reaches up, and surface CAPE, the theta-e fall and the surface-700 hPa lapse rate show the instability. The frontogenesis lines are at the end of the list: the model\'s frontogenesis is a broader, mid-level signal, and on the test hours it did not line up with the high-SNSQ areas.',
     ltgidx: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the minimum precip rate (Display menu). An uncalibrated screening index: it ranks where lightning is more or less plausible and is not a probability or a flash rate.',
     tsnow: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the minimum precip rate (Display menu) and the type is snow. An uncalibrated screening index: it ranks where thundersnow is more or less plausible and is not a probability.',
     snowlik: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the minimum precip rate (Display menu).',
@@ -3204,7 +3206,7 @@ function hashEncode(o) {
   if (o.theme === 'dark') add('theme', 'dark');
   if (o.cryP !== 50) add('crystal_snow_chance', o.cryP);
   if (o.cryMix) add('crystal_mix', 'yes');
-  if (o.product === 'v_snsq' && o.sqLines) add('squall_lines', o.sqLines.join(','));
+  if (o.product === 'v_snsq' && o.sqLines) add('squall_lines', o.sqLines.length ? o.sqLines.join(',') : 'none');          // 'none' so that switching every line off is remembered
   add('layers', HASH_LAYERS.filter((x) => o.layers[x[0]]).map((x) => x[1]).join(','));
   return q.join('&');
 }
@@ -3229,7 +3231,7 @@ function hashDecode(str) {
   if (p.get('theme') === 'dark' || p.get('d')) h.dark = true;
   if (['30', '50', '70'].includes(cp)) h.cryP = +cp;
   if (p.get('crystal_mix') === 'yes' || p.get('cm') === '1') h.cryMix = true;
-  if (p.has('squall_lines')) h.sq = p.get('squall_lines').split(',').filter(Boolean);
+  if (p.has('squall_lines')) h.sq = p.get('squall_lines').split(',').filter((k) => k && k !== 'none');
   if (p.has('layers')) {          // kept in the older one-letter form the page applies: s c n r g k, x = no shoreline, - = explicit
     const on = new Set(p.get('layers').split(','));
     h.ov = HASH_LAYERS.filter((x) => x[0] !== 'shore' && on.has(x[1])).map((x) => ({ states: 's', counties: 'c', labels: 'n', relief: 'r', grat: 'g', scale: 'k' })[x[0]]).join('') + (on.has('shoreline') ? '' : 'x') + '-';

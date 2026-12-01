@@ -1424,8 +1424,8 @@ console.log(JSON.stringify(res));"""
 def test_snow_squall_companion_lines_are_real_contoured_products_and_travel_in_the_link():
     js = _js()
     keys = re.findall(r"\{ key: '(\w+)', short: ", js.split("const SQUALL_LINES = [", 1)[1].split("];", 1)[0])
-    assert keys[0] == "fgen925" and len(keys) == len(set(keys)) >= 5
-    for k in keys:                                   # each companion is a catalogued field with contour levels, or the line could never be drawn
+    assert keys[0] == "sq_conv" and keys[-2:] == ["fgen925", "fgen"] and len(keys) == len(set(keys)) >= 5          # convergence first (on by default), the frontogenesis lines last
+    for k in keys:                                   # each companion is a catalogued field with contour levels, or the line could never be drawn (sq_conv is derived in derive.py)
         assert getattr(products.BY_KEY[k], "contours", None), k
     # every companion has its own dash pattern (solid for the first), so several can be told apart in black
     dashes = re.findall(r"dash: (\[[^\]]*\])", js.split("const SQUALL_LINES = [", 1)[1].split("];", 1)[0])
@@ -1481,3 +1481,42 @@ def test_phone_legend_keeps_title_and_bar_and_puts_the_words_behind_a_button():
     assert "GF.busy" in leg                                                                     # an export always draws the whole legend
     assert ".hzfocus .hzfm, .hzfocus .hzmore { display: none; }" in css                       # one-line hazard card on a phone
     assert "legendMin: !!(window.matchMedia" in js                                              # starts collapsed on a phone
+
+
+def test_low_level_convergence_is_positive_where_wind_piles_up_and_smoothed_over_noise():
+    ny, nx = 60, 80
+    x = np.arange(nx, dtype=np.float32)
+    u = np.tile(np.where(x < 40, 5.0, -5.0), (ny, 1)).astype(np.float32)          # wind toward x = 40 from both sides: a line of convergence
+    v = np.zeros_like(u)
+    c = th.convergence(u, v, 3000.0, 3.0)
+    assert c[30, 40] > 5 and abs(c[30, 10]) < 0.05 and abs(c[30, 70]) < 0.05           # about 3e-3 /s per 9 km smoothed step, in 1e-5 /s units: strongest on the line, zero in uniform flow
+    assert th.convergence(-u, v, 3000.0, 3.0)[30, 40] < -5                              # the same line with the flow reversed is divergence
+    rng = np.random.default_rng(1)
+    noisy = th.convergence(rng.normal(0, 1, (ny, nx)), rng.normal(0, 1, (ny, nx)), 3000.0, 3.0)
+    assert np.abs(noisy).max() < np.abs(th.convergence(rng.normal(0, 1, (ny, nx)), rng.normal(0, 1, (ny, nx)), 3000.0, 0.0)).max() / 4          # smoothing takes the 3 km noise down
+
+
+def test_frost_and_black_ice_risk_levels_follow_the_surface_temperature_and_the_moisture_on_it():
+    def risk(ts, t2, td, wind=5.0, qpf=0.0, rain=False, zr=False, vis=10.0, snow=0.0):
+        a = lambda x: np.array([x], np.float32)
+        return float(th.ice_risk(a(ts), a(t2), a(td), a(wind), a(qpf), np.array([rain]), np.array([zr]), a(vis), a(snow))[0])
+    assert risk(40, 42, 30) == 0 and risk(33, 35, 20) == 0                    # surface above freezing: nothing, however damp
+    assert risk(28, 31, 15) == 0                                                # frozen but dry: nothing
+    assert risk(28, 31, 26) == 1                                                # within 3 F of the dew point: possible
+    assert risk(28, 30, 29) == 2 and risk(28, 30, 29, wind=20) == 1             # surface below the dew point with light wind: frost forming; a stiff wind keeps it at 1
+    assert risk(30, 33, 20, qpf=0.02, rain=True) == 3                           # rain on a frozen surface, even with a dry dew point
+    assert risk(30, 33, 20, qpf=0.0, rain=True) == 0                            # the rain flag without any hourly liquid does not count
+    assert risk(28, 30, 29, snow=6.0) == 0 and risk(30, 33, 20, qpf=0.02, rain=True, snow=6.0) == 3          # over snow cover the frost levels go, rain on a frozen surface stays
+    assert risk(31, 31, 30.5, vis=0.25) == 3                                    # dense freezing fog
+    assert risk(30, 33, 29, qpf=0.02, zr=True) == 4                             # freezing rain
+    assert np.isnan(th.ice_risk(np.array([np.nan], np.float32), np.array([30.0]), np.array([29.0]), np.array([5.0]), np.array([0.0]), np.array([False]), np.array([False]), np.array([10.0]))[0])
+
+
+def test_new_squall_lift_and_ice_products_are_catalogued_and_derived():
+    keys = {p.key: p for p in products.PRODUCTS}
+    assert keys["sq_conv"].group == "squall" and keys["sq_conv"].contours and keys["sq_conv"].clear_below == 1
+    r = keys["ice_risk"]
+    assert r.group == "sfc" and r.breaks == [1, 2, 3, 4] and r.ramp == "IceRisk" and r.legendNote and "IceRisk" in _js()
+    src = open("derive.py").read()
+    assert 'out["ice_risk"] = th.ice_risk(' in src and 'out["sq_conv"]' in src
+    assert "legendNote" in __import__("dataclasses").asdict(r)

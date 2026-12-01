@@ -230,6 +230,12 @@ def derive(inp: dict, dx: float = 3000.0) -> dict:
         out["sq_wind"] = th.layer_mean(zw, np.stack(sw), zs, 2000.0) * MS_TO_MPH
         fg925 = th.frontogenesis(th.theta(T[li[925]], 925.0), np.asarray(U[925], np.float32), np.asarray(V[925], np.float32), dx)
         out["fgen925"] = np.where(above(925), fg925, np.nan).astype(np.float32)
+    # low-level lift: convergence of the 10 m wind and, where the 925 hPa level is above ground, of the 925 hPa wind, averaged (smoothed to about 9 km)
+    c10 = th.convergence(_get(inp, "u10", t2), _get(inp, "v10", t2), dx)
+    out["sq_conv"] = c10
+    if 925 in U and 925 in V:
+        c925 = th.convergence(U[925], V[925], dx)
+        out["sq_conv"] = np.where(above(925), 0.5 * (c10 + c925), c10).astype(np.float32)
     out["sbcape"] = _get(inp, "sbcape", t2)
 
     # wind, visibility, radar, snow depth
@@ -259,6 +265,8 @@ def derive(inp: dict, dx: float = 3000.0) -> dict:
     out["refmx263"] = np.maximum(_get(inp, "refmx263", t2), -20.0)
     out.update(lightning_ingredients(inp.get("HYD") if inp.get("OM") else None, T, OM, ps, t2.shape))
     out["zr_ice"] = th.ice_flat(t2c, d2c, out["wind10"] / MS_TO_MPH, ps, out["zr_le"])
+    # frost and black ice: the surface (skin) temperature against freezing, the dew point, and the liquid falling on it
+    out["ice_risk"] = th.ice_risk(out["tsfc"], out["t2m"], out["td2m"], out["wind10"], qpf, flags[0], flags[3], out["vis"], out["snod"])
     out["slr"] = th.kuchera_slr(prof["t"])
     out["slr_cobb"] = th.cobb_slr(prof["t"], prof["rh"], prof["om"], prof["dz"])
     out["slr_kakq"] = th.kakq_slr(out["thk850700"])

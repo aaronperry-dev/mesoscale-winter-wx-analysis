@@ -145,19 +145,23 @@ The **GIF** button, after **Display**, saves what the map shows as an animated G
 
 ## Snow squall companion lines
 
-The squall parameter (SNSQ) says where the air is moist, unstable and windy, but not where something lifts it. On the **Snow squall parameter** map the legend therefore carries **Overlay lines**, black contours drawn over the colors, each with its own dash pattern and listed with its levels in a key under the legend (the key is in the GIF too; the on/off chips are not):
+The squall parameter (SNSQ) has **no lift in it**: it is only 0-2 km humidity, the theta-e fall and the 0-2 km wind, so it says where the air is moist, unstable and fast, not where something is lifting it. On the **Snow squall parameter** map the legend therefore carries **Overlay lines**, black contours drawn over the colors, each with its own dash pattern and listed with its levels in a key under the legend (the key is in the GIF too; the on/off chips are not):
 
 | Line | What it adds | Levels |
 |---|---|---|
-| 925 hPa frontogenesis (solid, on by default) | the low-level boundary that does the lifting | 2, 5, 10 K/100 km/3 h |
-| 850-700 hPa frontogenesis | deeper forcing | 2, 5, 10 |
-| 700 hPa lift (omega) | broad rising motion | -10, -20, -30 µb/s |
-| Hourly max updraft | where it is already rising | 1, 2, 4 m/s |
-| Surface CAPE | surface-based instability, the convective part of a squall | 25, 50, 100 J/kg |
-| Theta-e fall, surface to 2 km | the instability inside the SNSQ itself | 0, -4 K |
+| Low-level convergence (solid, **on by default**) | the line of lift itself: convergence of the 10 m and 925 hPa winds, smoothed to about 9 km | 4, 8, 12 (10⁻⁵ /s) |
+| 700 hPa lift (omega) | how far up the lift reaches | -5, -10, -20 µb/s |
+| Hourly max updraft | where air is already rising | 0.5, 1, 2 m/s |
+| Surface CAPE | surface-based instability | 10, 25, 50 J/kg |
+| Theta-e fall, surface to 2 km | the instability inside SNSQ itself | 0, -4 K |
 | Surface-700 hPa lapse rate | steep low-level lapse rates | 7 °C/km |
+| 925 hPa and 850-700 hPa frontogenesis | broader forcing (last in the list) | 2, 5, 10 |
 
-A squall needs a high SNSQ **and** a line of lift lying across it. The chosen lines are kept in the page address (`squall_lines=fgen925,om700`). They use the same overlay machinery as the Layers contours, so a line that cannot load is left out and the map still draws. The contour levels for the new lines (CAPE, updraft, omega, theta-e fall) are in `products.py`, so they appear after the next data build; until then those lines are skipped.
+Why convergence and not frontogenesis: I first offered the frontogenesis lines, and in use they did not line up with the squalls. I then tested on real HRRR output (the 18Z run of December 1, 2026, forecast hours 3 and 6), asking how often a feature's strongest 5 percent of the domain sat within about 12 km of an SNSQ of 0.5 or more, compared with how much of the domain it covered. Frontogenesis was at or below chance (0.4 to 0.9 times); low-level convergence was 1.5 to 4.5 times chance at 3 to 8 x 10⁻⁵ /s, and surface CAPE did far better still (7 to 11 times), but CAPE largely repeats the theta-e term already inside SNSQ, so convergence is the independent lift term. That was two hours of one cycle on one day, not a verification study; the lines are a reading aid, and a high SNSQ with a convergence line across it is the setup, not a forecast. The chosen lines are kept in the page address (`squall_lines=sq_conv,om700`, or `none`). A line that cannot load is left out and the map still draws. The convergence is also a map of its own (**Low-level convergence**, in the squall group). The new fields (convergence, CAPE, updraft, omega, theta-e fall levels) appear after the next data build.
+
+## Frost / black ice risk
+
+A **Frost / black ice risk** map (Surface group) gives a level 0-4 for each hour from the model's surface (skin) temperature, the 2 m dew point, the wind and what is falling: 1 low (surface at or below 32 F and within 3 F of the dew point), 2 moderate (at or below the dew point with 12 mph or less wind: frost or dew-turned-ice forming), 3 high (rain or drizzle falling on the frozen surface, or dense freezing fog), 4 extreme (the model's freezing-rain flag with precipitation). Levels 1 and 2 are not drawn where the model has 2 in or more of snow on the ground. The model's ground temperature stands in for the road, so it knows nothing of road treatment, traffic, sun on pavement, bridges, or how wet the road already was from earlier hours: a first screen for where to look, not a road-condition forecast. It needs the next data build (the surface temperature field is new).
 
 ## Phones
 

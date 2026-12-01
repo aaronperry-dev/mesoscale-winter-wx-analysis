@@ -296,6 +296,47 @@ def frontogenesis(th, u, v, dx=3000.0, sigma=2.0):
     return (np.nan_to_num(f) * 1e5 * 10800.0).astype(np.float32)
 
 
+def convergence(u, v, dx=3000.0, sigma=3.0):
+    """Horizontal convergence (-div V, 1e-5 per second; positive = air piling together, which is lift) of the wind (u, v) on a grid with spacing dx (m).
+
+    The wind is Gaussian-smoothed first (sigma in grid cells; 3 cells is about 9 km on the 3 km grids), because a squall line is a line of convergence some
+    10 to 30 km wide and a raw 3 km field is mostly terrain and noise.  The grid is y-up.
+    """
+    u, v = (ndimage.gaussian_filter(np.nan_to_num(np.asarray(x, np.float64)), sigma, mode="nearest") for x in (u, v))
+    return (-(np.gradient(u, dx, axis=1) + np.gradient(v, dx, axis=0)) * 1e5).astype(np.float32)
+
+
+def rh_from_t_td(t_f, td_f):
+    """Relative humidity (percent) from temperature and dew point, both in degF (Magnus formula over water)."""
+    tc, tdc = (np.asarray(t_f, np.float64) - 32.0) / 1.8, (np.asarray(td_f, np.float64) - 32.0) / 1.8
+    es = lambda x: np.exp(17.625 * x / (243.04 + x))
+    return np.clip(100.0 * es(tdc) / es(tc), 0.0, 100.0).astype(np.float32)
+
+
+def ice_risk(tsfc_f, t2_f, td_f, wind_mph, qpf_in, rain, zr, vis_mi, snow_in=None):
+    """Frost and black ice risk level, 0-4, for one forecast hour (all temperatures degF).  NaN where the surface temperature is missing.
+
+      1 low        surface at or below 32 F and within 3 F of the 2 m dew point: damp enough that frost or a thin film of ice is possible
+      2 moderate   surface at or below 32 F and at or below the dew point (+0.5 F), wind 12 mph or less: moisture is condensing or depositing on a frozen surface
+      3 high       surface at or below 32 F and rain or drizzle is falling (at least 0.004 in in the hour), or dense freezing fog (visibility 1/2 mile or less, RH 95 percent or more)
+      4 extreme    surface at or below 32 F and the model's freezing-rain flag is on with precipitation: glaze
+    Levels 1 and 2 are left out where the model has 2 inches of snow or more on the ground (snow_in): there its surface is the snowpack, not pavement.
+    The model's skin temperature stands in for the road surface; the rules know nothing of road treatment, traffic, sun on pavement, bridges, or how wet the road already was
+    from earlier hours.
+    """
+    ts, td = np.asarray(tsfc_f, np.float32), np.asarray(td_f, np.float32)
+    frozen = ts <= 32.0
+    wet = np.nan_to_num(qpf_in) >= 0.004
+    fog = (np.nan_to_num(np.asarray(vis_mi, np.float32), nan=10.0) <= 0.5) & (rh_from_t_td(t2_f, td_f) >= 95.0)
+    lvl = np.zeros(ts.shape, np.float32)
+    bare = np.ones(ts.shape, bool) if snow_in is None else np.nan_to_num(np.asarray(snow_in, np.float32)) < 2.0
+    lvl = np.where(frozen & bare & (ts <= td + 3.0), 1.0, lvl)
+    lvl = np.where(frozen & bare & (ts <= td + 0.5) & (np.nan_to_num(wind_mph) <= 12.0), 2.0, lvl)
+    lvl = np.where(frozen & ((np.asarray(rain, bool) & wet) | fog), 3.0, lvl)
+    lvl = np.where(frozen & np.asarray(zr, bool) & wet, 4.0, lvl)
+    return np.where(np.isnan(ts) | np.isnan(td), np.nan, lvl).astype(np.float32)
+
+
 def lapse_rate(t_lo, t_hi, z_lo, z_hi):
     """Environmental lapse rate (degC/km) between two levels; positive = temperature falls with height."""
     dzk = (z_hi - z_lo) / 1000.0

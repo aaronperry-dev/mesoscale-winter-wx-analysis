@@ -41,6 +41,7 @@ class Product:
     clear_below: float | None = None                   # values under this are transparent
     clear_above: float | None = None                   # values over this are transparent
     mask_precip: bool = False                          # draw only where the model has precipitation
+    legendNote: str = ""                               # one line under the legend: what the numbers or classes mean
     mask_snow: bool = False                            # draw only where the model has precipitation and snow is the likely type (Revised Bourgouin; see the snow crystal options)
 
 
@@ -143,6 +144,9 @@ PRODUCTS: list[Product] = [
       why="The 32°F line separates frozen from liquid accumulation at the ground."),
     P("tsfc", "Surface (skin) temperature", "sfc", "°F", "u8", 0.6, -45, "Temp", -10, 60, contours=[[32, "32°F"]], decimals=0,
       why="The temperature of the ground, snow or water surface itself, not the air 2 m above it (the 2 m temperature is the one forecasts quote). On a clear, calm night the surface can be several degrees colder than the air, so frost, black ice and refreezing show first here; with sun, wind or falling snow the two stay close. Over snow cover it tends to stay at or below 32°F, the melting point. 32°F contour drawn."),
+    P("ice_risk", "Frost / black ice risk", "sfc", "level", "u8", 1, 0, "IceRisk", 0, 4, decimals=0, breaks=[1, 2, 3, 4],
+      legendNote="1 low: damp, surface at or below 32°F · 2 moderate: frost forming · 3 high: rain or freezing fog on a frozen surface · 4 extreme: freezing rain",
+      why="Where the surface (skin) temperature is at or below 32°F and there is moisture to freeze on it. Levels 1 and 2 are not drawn over snow cover (2 in or more of model snow depth), where the model's surface is the snowpack, not pavement. 1: within 3°F of the 2 m dew point. 2: at or below the dew point with light wind, so frost or a film of dew-turned-ice is forming. 3: rain or drizzle falling on the frozen surface, or dense fog. 4: the model's freezing-rain flag with precipitation. The model's ground temperature stands in for the road, so the rules know nothing about road treatment, traffic, sun on pavement, bridges (which run colder) or how wet the road already was from earlier hours. A first screen for where to look, not a road-condition forecast."),
     P("td2m", "2 m dew point", "sfc", "°F", "u8", 0.5, -35, "Temp", -10, 60, contours=[[32, "32°F"]], decimals=0),
     P("tw2m", "2 m wet-bulb temperature", "sfc", "°F", "u8", 0.5, -35, "Temp", -10, 60, contours=[[32, "32°F"], [34, "34°F"]], decimals=0,
       why="Wet-bulb accounts for evaporative cooling; 32-34°F is the usual rain-snow transition, better than dry-bulb when the air is dry."),
@@ -198,7 +202,7 @@ PRODUCTS: list[Product] = [
       why="CAPE of the most unstable parcel in the lowest 255 hPa above ground, so it finds elevated instability above a cold, stable surface layer, which surface-based CAPE misses. Snowstorms with lightning often have only tens of J/kg, far below summer values."),
     P("ltng", "Model lightning threat", "thunder", "fl/km²/5min", "u8", 0.01, 0, "YlOrRd", 0, 1.0, decimals=2, clear_below=0.1,
       why="The model's own lightning diagnostic, built from graupel and ice in the updraft and tuned on warm-season thunderstorms. HRRR gives the value at the valid time; RRFS gives the largest value in the last hour, so RRFS looks more active. Values under 0.1 are background and not drawn. It has not been checked against thundersnow."),
-    P("maxuvv", "Hourly maximum updraft (100-1000 hPa)", "thunder", "m/s", "u8", 0.1, 0, "YlGnBu", 0, 6, decimals=1, clear_below=0.5, contours=[[1, "1"], [2, "2"], [4, "4"]],
+    P("maxuvv", "Hourly maximum updraft (100-1000 hPa)", "thunder", "m/s", "u8", 0.1, 0, "YlGnBu", 0, 6, decimals=1, clear_below=0.5, contours=[[0.5, "0.5"], [1, "1"], [2, "2"]],
       why="Strongest upward vertical velocity in the column during the last hour. Thundersnow needs strong lift to charge the mixed-phase layer at -10 to -20 C; ordinary heavy snow shows about 1 m/s or less, convective cells several."),
     P("refd263", "Reflectivity at the -10°C level", "thunder", "dBZ", "u8", 1, -20, "YlGnBu", 0, 50, decimals=0, clear_below=10,
       why="Simulated reflectivity where the model air is at -10 C, the lower edge of the charging zone. The model's lightning scheme leans on this level, since ice and graupel sharing the updraft there make lightning."),
@@ -220,7 +224,7 @@ PRODUCTS: list[Product] = [
       why="Same as above for the lower 850-700 hPa layer, where lift near the front sets the band position."),
     P("band_n", "Banding checklist (0-4)", "dyn", "of 4", "u8", 1, 0, "Spectral", 0, 4, decimals=0, mask_precip=True,
       why="Counts four ingredients: 850-700 hPa frontogenesis of 5 K/100 km/3 h or more, 3000 ft or more of saturated DGZ, DGZ omega of -10 µb/s or stronger, and 700-500 hPa moist PV of 0.25 PVU or less. Thresholds are rules of thumb. A 3 or 4 over a narrow strip marks where a heavy band is plausible; it is not a probability."),
-    P("om700", "700 hPa omega", "dyn", "µb/s", "u8", 1, -128, "Omega", -40, 10, reverse=True, decimals=0, contours=[[-10, "-10"], [-20, "-20"], [-30, "-30"]]),
+    P("om700", "700 hPa omega", "dyn", "µb/s", "u8", 1, -128, "Omega", -40, 10, reverse=True, decimals=0, contours=[[-5, "-5"], [-10, "-10"], [-20, "-20"]]),
     P("rh700", "700 hPa relative humidity", "dyn", "%", "u8", 0.5, 0, "BuGn", 40, 100, decimals=0),
     P("ws850", "850 hPa wind speed", "dyn", "mph", "u8", 1, 0, "YlGnBu", 0, 80, decimals=0,
       why="Low-level jet and moisture transport into the storm."),
@@ -241,7 +245,9 @@ PRODUCTS: list[Product] = [
       why="Theta-e at 2 km above ground minus theta-e at the surface. Negative (red) means low-level potential instability, which is what lets shallow convective squalls form once a front lifts the air. Second term of the snow squall parameter: (4 - change) / 4, so it is 1 at zero, 2 at -4 K and zero at +4 K. Squall cases in the Burlington study had a median of about -1 K; ordinary days had +4 to +15 K."),
     P("sq_wind", "0-2 km mean wind speed", "squall", "mph", "u8", 0.5, 0, "Wind", 0, 141, decimals=0,
       why="Mean wind speed from the surface to 2 km above ground, made from the 10 m wind and the 925, 850 and 700 hPa winds. Third term of the snow squall parameter: speed / 9 m/s (20 mph). Strong low-level flow makes the squall line move fast and brings gusts to the surface; squall cases had a median of about 26 mph."),
-    P("sbcape", "Surface-based CAPE", "squall", "J/kg", "u8", 2, 0, "YlOrRd", 0, 150, decimals=0, clear_below=5, contours=[[25, "25"], [50, "50"], [100, "100"]],
+    P("sq_conv", "Low-level convergence (10 m and 925 hPa)", "squall", "10⁻⁵/s", "u8", 0.4, -20, "YlGnBu", 0, 20, decimals=1, clear_below=1, contours=[[4, "4"], [8, "8"], [12, "12"]],
+      why="Convergence of the wind near the ground (mean of the 10 m and the 925 hPa winds, smoothed to about 9 km). Air piling together has to rise, so this is the lift that the snow squall parameter lacks: a squall is a narrow line of convergence along or ahead of an arctic front or trough. A line of 8 or more lying across a high SNSQ is the setup. Lifts are weak and noisy over mountains, and the model's own 3 km grid cannot resolve the narrowest lines. Hidden under 1."),
+    P("sbcape", "Surface-based CAPE", "squall", "J/kg", "u8", 2, 0, "YlOrRd", 0, 150, decimals=0, clear_below=5, contours=[[10, "10"], [25, "25"], [50, "50"]],
       why="CAPE of a parcel lifted from the surface. Values are tiny by summer standards, but in the NWS Burlington study it was the best single discriminator between snow squall days and ordinary winter days (median 36 J/kg in squall cases, under 50 for most). Hidden under 5 J/kg."),
     P("fgen925", "925 hPa frontogenesis", "squall", "K/100km/3h", "u8", 0.25, -32, "Fgen", -10, 20, decimals=1, diverging=True,
       contours=[[2, "2"], [5, "5"], [10, "10"]],
