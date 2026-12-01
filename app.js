@@ -3020,42 +3020,65 @@ function setTheme(t) {
   render(); saveHash();
 }
 let hashTimer = null;
+// The address after # keeps the view you are looking at, in plain words: #product=v_snow&model=blend&rrfs_weight=50&basemap=light&window=6h&snow_ratio=kuchera&opacity=85&lat=44.570&lon=-70.630&zoom=8&time=2026-12-01T18Z
+// (plus contours=, theme=dark, crystal_snow_chance=, crystal_mix=yes and layers=). The older short names (p, m, w, b, a, r, o, ll, l, t, d, cp, cm, ov) are still read, so saved links keep working.
+const HASH_LAYERS = [['states', 'states'], ['counties', 'counties'], ['labels', 'labels'], ['relief', 'relief'], ['grat', 'graticule'], ['scale', 'scalebar'], ['shore', 'shoreline']];
+const hashEnc = (v) => encodeURIComponent(v).replace(/%2C/g, ',').replace(/%3A/g, ':');
+function hashEncode(o) {
+  const q = [];
+  const add = (k, v) => q.push(k + '=' + hashEnc(v));
+  add('product', o.product); add('model', o.mode);
+  if (o.mode === 'blend') add('rrfs_weight', Math.round(o.w * 100));
+  add('basemap', o.base); add('window', o.accum === 'run' ? 'run' : o.accum + 'h'); add('snow_ratio', o.ratio); add('opacity', Math.round(o.opacity * 100));
+  if (o.lat != null) { add('lat', o.lat.toFixed(3)); add('lon', o.lon.toFixed(3)); add('zoom', o.zoom); }
+  if (o.lines && o.lines.length) add('contours', o.lines.join(','));
+  if (o.time != null) add('time', new Date(o.time).toISOString().slice(0, 13) + 'Z');
+  if (o.theme === 'dark') add('theme', 'dark');
+  if (o.cryP !== 50) add('crystal_snow_chance', o.cryP);
+  if (o.cryMix) add('crystal_mix', 'yes');
+  add('layers', HASH_LAYERS.filter((x) => o.layers[x[0]]).map((x) => x[1]).join(','));
+  return q.join('&');
+}
+function hashDecode(str) {
+  const p = new URLSearchParams(String(str).replace(/^#/, '')), h = {};
+  const get = (n, old) => { const v = p.get(n); return v != null && v !== '' ? v : p.get(old); };
+  const product = get('product', 'p'), mode = get('model', 'm'), w = get('rrfs_weight', 'w'), base = get('basemap', 'b'), op = get('opacity', 'o'), t = get('time', 't');
+  const acc = (get('window', 'a') || '').replace(/h$/, ''), ratio = get('snow_ratio', 'r'), lines = get('contours', 'l'), cp = get('crystal_snow_chance', 'cp');
+  if (product) h.product = product;
+  if (['hrrr', 'rrfs', 'blend', 'diff'].includes(mode)) h.mode = mode;
+  if (w != null && w !== '' && isFinite(+w)) h.w = clamp(+w / 100, 0, 1);
+  if (base) h.base = base;
+  if (['1', '3', '6', '12', '24', 'run'].includes(acc)) h.accum = acc;
+  if (ratio && ['12', '13', 'kuchera', 'cobb', 'kakq', 'model'].includes(ratio)) h.ratio = ratio;
+  if (op && isFinite(+op)) h.opacity = clamp(+op / 100, 0.2, 1);
+  if (lines) h.lines = lines.split(',').filter(Boolean);
+  const tm = t && /^(\d{4}-\d{2}-\d{2}T\d{2})(?::\d{2})?Z?$/.exec(t);
+  if (tm) h.t = tm[1];
+  const lat = p.get('lat'), lon = p.get('lon'), zoom = p.get('zoom');
+  if (lat != null && lon != null && zoom != null && [lat, lon, zoom].every((x) => x !== '' && isFinite(+x))) h.view = [+lat, +lon, +zoom];
+  else if (p.get('ll')) { const a = p.get('ll').split(',').map(Number); if (a.length === 3 && a.every((x) => isFinite(x))) h.view = a; }
+  if (p.get('theme') === 'dark' || p.get('d')) h.dark = true;
+  if (['30', '50', '70'].includes(cp)) h.cryP = +cp;
+  if (p.get('crystal_mix') === 'yes' || p.get('cm') === '1') h.cryMix = true;
+  if (p.has('layers')) {          // kept in the older one-letter form the page applies: s c n r g k, x = no shoreline, - = explicit
+    const on = new Set(p.get('layers').split(','));
+    h.ov = HASH_LAYERS.filter((x) => x[0] !== 'shore' && on.has(x[1])).map((x) => ({ states: 's', counties: 'c', labels: 'n', relief: 'r', grat: 'g', scale: 'k' })[x[0]]).join('') + (on.has('shoreline') ? '' : 'x') + '-';
+  } else if (p.get('ov')) h.ov = p.get('ov');
+  return h;
+}
 function saveHash() {
   if (hashTimer) return;
   hashTimer = setTimeout(() => {
     hashTimer = null;
     if (!map) return;
-    const c = map.getCenter(), p = new URLSearchParams();
-    p.set('p', S.product); p.set('m', S.mode); p.set('w', Math.round(S.w * 100)); p.set('b', S.base); p.set('a', S.accum); p.set('r', S.ratio);
-    p.set('o', Math.round(S.opacity * 100)); p.set('ll', `${c.lat.toFixed(3)},${c.lng.toFixed(3)},${map.getZoom()}`);
-    const l = Object.keys(S.lines).filter((k) => S.lines[k]); if (l.length) p.set('l', l.join(','));
-    if (S.times[S.ti] != null) p.set('t', new Date(S.times[S.ti]).toISOString().slice(0, 13));
-    if (S.theme === 'dark') p.set('d', '1');
-    if (S.cryP !== 50) p.set('cp', S.cryP);
-    if (S.cryMix) p.set('cm', '1');
-    p.set('ov', (S.states ? 's' : '') + (S.counties ? 'c' : '') + (S.labels ? 'n' : '') + (S.relief ? 'r' : '') + (S.grat ? 'g' : '') + (S.scale ? 'k' : '') + (S.shore ? '' : 'x') + '-');
-    try { history.replaceState(null, '', '#' + p.toString()); } catch (e) { /* ignore */ }
+    const c = map.getCenter();
+    try {
+      history.replaceState(null, '', '#' + hashEncode({ product: S.product, mode: S.mode, w: S.w, base: S.base, accum: S.accum, ratio: S.ratio, opacity: S.opacity, lat: c.lat, lon: c.lng, zoom: map.getZoom(),
+        lines: Object.keys(S.lines).filter((k) => S.lines[k]), time: S.times[S.ti], theme: S.theme, cryP: S.cryP, cryMix: S.cryMix, layers: S }));
+    } catch (e) { /* ignore */ }
   }, 500);
 }
-function loadHash() {
-  const p = new URLSearchParams(location.hash.replace(/^#/, ''));
-  const h = {};
-  if (p.get('p')) h.product = p.get('p');
-  if (['hrrr', 'rrfs', 'blend', 'diff'].includes(p.get('m'))) h.mode = p.get('m');
-  if (p.get('w') != null && p.get('w') !== '') h.w = clamp(+p.get('w') / 100, 0, 1);
-  if (p.get('b')) h.base = p.get('b');
-  if (['1', '3', '6', '12', '24', 'run'].includes(p.get('a'))) h.accum = p.get('a');
-  if (p.get('r') && ['12', '13', 'kuchera', 'cobb', 'kakq', 'model'].includes(p.get('r'))) h.ratio = p.get('r');
-  if (p.get('o')) h.opacity = clamp(+p.get('o') / 100, 0.2, 1);
-  if (p.get('l')) h.lines = p.get('l').split(',');
-  if (p.get('t')) h.t = p.get('t');
-  if (p.get('ll')) { const a = p.get('ll').split(',').map(Number); if (a.length === 3 && a.every((x) => isFinite(x))) h.view = a; }
-  if (p.get('d')) h.dark = true;
-  if (['30', '50', '70'].includes(p.get('cp'))) h.cryP = +p.get('cp');
-  if (p.get('cm') === '1') h.cryMix = true;
-  if (p.get('ov')) h.ov = p.get('ov');
-  return h;
-}
+function loadHash() { return hashDecode(location.hash); }
 
 function toast(msg, action) {
   const t = $('#toast');

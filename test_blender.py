@@ -1364,3 +1364,32 @@ def test_legend_labels_every_step_when_they_fit_and_staggers_when_tight():
     assert "const k1 = Math.ceil(need / cw), k2 = Math.ceil(need / (2 * cw));" in js          # one line if it fits, two staggered lines if that labels more steps, a stride only as the last resort
     assert "sparse" not in js.split("function drawLegend")[1].split("function drawCrystalLegend")[0]   # the old "label every other step above 12 steps" rule is gone
     assert "drawTimeAxis(ctx" in js and js.count("drawTimeAxis(ctx, {") == 2                 # series and crystal strip share the dated hour axis
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------- readable page address
+def _run_hash(body):
+    js = _js()
+    part = re.search(r"const HASH_LAYERS = .*?\nfunction saveHash", js, re.S).group(0).rsplit("function saveHash", 1)[0]
+    clamp = "const clamp = (v, a, b) => Math.max(a, Math.min(b, v));\n"
+    return json.loads(subprocess.run(["node", "-e", clamp + part + body], capture_output=True, text=True, check=True).stdout)
+
+
+def test_page_address_uses_plain_names_and_round_trips():
+    out = _run_hash(r"""
+const st = { product: 'v_blizz', mode: 'blend', w: 0.5, base: 'light', accum: '6', ratio: 'kuchera', opacity: 0.85, lat: 44.57, lon: -70.63, zoom: 8.5, lines: ['t850', 'mslp'], time: Date.UTC(2026, 11, 1, 18), theme: 'dark', cryP: 70, cryMix: true,
+  layers: { states: true, counties: false, labels: true, relief: false, grat: false, scale: true, shore: true } };
+const s = hashEncode(st), d = hashDecode('#' + s), s2 = hashEncode({ ...st, mode: 'hrrr', accum: 'run', theme: 'light', cryP: 50, cryMix: false, lines: [], layers: { shore: false } });
+console.log(JSON.stringify({ s, d, s2, d2: hashDecode(s2) }));""")
+    assert out["s"] == ("product=v_blizz&model=blend&rrfs_weight=50&basemap=light&window=6h&snow_ratio=kuchera&opacity=85&lat=44.570&lon=-70.630&zoom=8.5&contours=t850,mslp"
+                        "&time=2026-12-01T18Z&theme=dark&crystal_snow_chance=70&crystal_mix=yes&layers=states,labels,scalebar,shoreline")
+    d = out["d"]
+    assert d["product"] == "v_blizz" and d["mode"] == "blend" and d["w"] == 0.5 and d["accum"] == "6" and d["view"] == [44.57, -70.63, 8.5] and d["lines"] == ["t850", "mslp"]
+    assert d["t"] == "2026-12-01T18" and d["dark"] and d["cryP"] == 70 and d["cryMix"] and d["ov"] == "snk-"
+    # no blend weight outside the blend, "run" window, no layers but no shoreline either
+    assert "rrfs_weight" not in out["s2"] and "window=run" in out["s2"] and out["s2"].endswith("layers=") and out["d2"]["ov"] == "x-" and out["d2"]["accum"] == "run"
+
+
+def test_old_short_links_still_open_the_same_view():
+    out = _run_hash(r"""console.log(JSON.stringify(hashDecode('#p=v_blizz&m=blend&w=50&b=light&a=6&r=kuchera&o=85&ll=44.570,-70.630,8&l=t850&t=2026-12-01T18&d=1&cp=30&cm=1&ov=snk-')));""")
+    assert out == {"product": "v_blizz", "mode": "blend", "w": 0.5, "base": "light", "accum": "6", "ratio": "kuchera", "opacity": 0.85, "lines": ["t850"], "t": "2026-12-01T18",
+                   "view": [44.57, -70.63, 8], "dark": True, "cryP": 30, "cryMix": True, "ov": "snk-"}
