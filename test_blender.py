@@ -1153,3 +1153,46 @@ console.log(JSON.stringify({
     assert out["vis"]["blocks"] == [1, 2] and out["vis"]["levels"] == [2, 3] and out["vis"]["peakB"] == 2   # 0.2 mi and 0.05 mi, lowest wins
     assert out["missing"]["blocks"] == [] and out["unknown"]["blocks"] == []
     assert out["rrfsOnlyLater"]["blocks"] == [0, 2] and out["rrfsOnlyLater"]["peakV"] == 70    # HRRR has no frame: the RRFS value alone
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_conus_mask_separates_us_land_from_canada_and_open_ocean_with_the_real_basemap():
+    prog = _hazard_prog("""
+const bm = JSON.parse(require('fs').readFileSync(%r, 'utf8'));
+const lat0 = 38, lon0 = -80, d = 0.03, B = 8, nx = 600, ny = 380;                 // a plain lat/lon grid of about 3 km over the Northeast
+const toLL = (i, j) => [lat0 + j * d, lon0 + i * d];
+const geo = hzMakeGeo(nx, ny, B, toLL);
+const t0 = Date.now(), mask = hzConusMask(geo, toLL, bm.land, bm.border[0]), ms = Date.now() - t0;
+const at = (lat, lon) => mask[Math.floor(Math.floor((lat - lat0) / d) / B) * geo.NBX + Math.floor(Math.floor((lon - lon0) / d) / B)];
+const places = %s;
+const out = {}; for (const [k, [la, lo]] of Object.entries(places)) out[k] = at(la, lo);
+console.log(JSON.stringify({ out, ms, n: mask.reduce((a, b) => a + b, 0), NB: geo.NB }));
+""" % (str(HERE / "basemap.json"), json.dumps({
+        "boston": [42.36, -71.06], "fryeburg": [44.02, -70.98], "caribou": [46.86, -68.01], "lubec": [44.84, -66.99], "eastport": [44.91, -66.99], "buffalo": [42.9, -78.88],
+        "burlington": [44.48, -73.2], "albany": [42.65, -73.76], "pittsburgh": [40.44, -80.0 + 0.1], "mid_lake_ontario_us": [43.35, -77.6], "mid_lake_erie_us": [42.2, -79.3], "cape_cod": [41.7, -70.0],
+        "toronto": [43.7, -79.4], "ottawa": [45.42, -75.7], "montreal": [45.5, -73.57], "quebec_city": [46.9, -71.2], "sherbrooke": [45.4, -71.9], "fredericton": [45.96, -66.64],
+        "yarmouth_ns": [43.84, -66.12], "halifax": [44.65, -63.6], "gulf_of_maine": [43.0, -68.5], "atlantic": [39.0, -70.0], "north_ontario": [48.0, -79.0],
+    })))
+    got = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
+    for k in ("boston", "fryeburg", "caribou", "lubec", "eastport", "buffalo", "burlington", "albany", "pittsburgh", "mid_lake_ontario_us", "mid_lake_erie_us", "cape_cod"):
+        assert got["out"][k] == 1, k
+    for k in ("toronto", "ottawa", "montreal", "quebec_city", "sherbrooke", "fredericton", "yarmouth_ns", "halifax", "gulf_of_maine", "atlantic", "north_ontario"):
+        assert got["out"][k] == 0, k
+    assert 0 < got["n"] < got["NB"] and got["ms"] < 3000
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_hazard_where_and_the_flags_treat_non_conus_blocks_as_drawn_only():
+    out = _run_hazard("""
+const NB = 4, mk = (v) => ({ M: { gust: Float32Array.from(v) } }), D = { hrrr: mk([50, 80, 60, 20]), rrfs: null };
+const us = Uint8Array.from([1, 0, 1, 0]), all = Int32Array.from([0, 1, 2, 3]), usOnly = Int32Array.from([0, 2]);
+const base = { D, NB, frameAt: (m, ti) => ti, mode: 'hrrr', w: 0.5, method: 'weighted', nT: 1 };
+const w = hzWhere({ ...base, region: usOnly, regionAll: all, us }, 'gust', 0);
+const s = hzSummarize({ ...base, region: usOnly }).groups[0];
+const none = hzWhere({ ...base, region: Int32Array.from([]), regionAll: Int32Array.from([1, 3]), us }, 'gust', 0);
+console.log(JSON.stringify({ blocks: w.blocks, inUs: w.inUs, level: w.level, levelAll: w.levelAll, nUs: w.nUs, peakB: w.peakB, peakV: w.peakV, flagLevel: s.level, flagPeak: s.primary.peak,
+  none: { blocks: none.blocks, level: none.level, levelAll: none.levelAll, nUs: none.nUs, peakB: none.peakB } }));""")
+    # block 1 (80 mph) is the strongest, but it is outside the CONUS: drawn (level 3), never counted (the CONUS level is 2, peak 60 at block 2)
+    assert out["blocks"] == [0, 1, 2] and out["inUs"] == [1, 0, 1] and out["levelAll"] == 3 and out["level"] == 2 and out["nUs"] == 2
+    assert out["peakB"] == 2 and out["peakV"] == 60 and out["flagLevel"] == 2 and out["flagPeak"] == 60
+    assert out["none"]["blocks"] == [1] and out["none"]["level"] == 0 and out["none"]["levelAll"] == 3 and out["none"]["nUs"] == 0 and out["none"]["peakB"] == -1

@@ -264,10 +264,14 @@
     try {
       const r = await fetch(url, { priority: 'low' });          // the weather data is what the first screen waits for; the coastlines can arrive a moment later
       if (!r.ok) throw new Error('basemap.json ' + r.status);
-      data = prep(await r.json());
+      const j = await r.json();
+      BM.geo = { land: j.land, border: j.border };          // lon/lat, for the page's CONUS test of the winter hazard flags (prep() below makes its own copies)
+      data = prep(j);
       BM.redraw();
+      if (BM.onGeo) BM.onGeo(BM.geo);
       return true;
-    } catch (e) { console.warn(e); return false; }
+    } catch (e) { console.warn(e); BM.geo = false; if (BM.onGeo) BM.onGeo(false); return false; }
   };
+  BM.geo = null;          // null while loading, then { land, border }, or false if the file could not be read
   BM.ready = () => !!data;
 })();

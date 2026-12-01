@@ -15,7 +15,7 @@ const HOUR = 3600e3;
 // if basemap.js did not load (stale cache, or a deploy that missed it) the weather data must still work, just on a plain background
 if (!window.BM) {
   console.warn('basemap.js did not load: drawing weather data without the vector basemap');
-  window.BM = { opt: {}, init() {}, set() {}, load: async () => false, setRelief() {}, redraw() {}, ready: () => false };
+  window.BM = { opt: {}, init() {}, set() {}, load: async () => false, setRelief() {}, redraw() {}, ready: () => false, geo: false };
 }
 
 const S = {
@@ -1800,6 +1800,45 @@ function hzRegion(geo, bounds) {
   return Int32Array.from(out);
 }
 
+// ---- the CONUS: the flags count only blocks that hold land of the contiguous United States (the Great Lakes on the US side included). Blocks over open ocean or in Canada can still be outlined on the
+// map, but they never reach the flags. "land" and "border" are the base map's Natural Earth land polygons and its US-Canada border line, as [lon, lat].
+function hzRays(rings, lat0, lat1, n) {          // an even-odd inside test with the edges sorted into latitude bands, so a point only meets the few edges near its latitude
+  const bands = Array.from({ length: n }, () => []), h = (lat1 - lat0) / n;
+  for (const r of rings) for (let i = 0; i < r.length; i++) {
+    const p = r[i], q = r[(i + 1) % r.length];
+    if (p[1] === q[1]) continue;
+    const lo = Math.max(0, Math.floor((Math.min(p[1], q[1]) - lat0) / h)), hi = Math.min(n - 1, Math.floor((Math.max(p[1], q[1]) - lat0) / h));
+    for (let b = lo; b <= hi; b++) bands[b].push(p[0], p[1], q[0], q[1]);
+  }
+  return { bands, lat0, h, n };
+}
+function hzInside(ix, lon, lat) {
+  const b = Math.floor((lat - ix.lat0) / ix.h);
+  if (!(b >= 0 && b < ix.n)) return false;
+  const e = ix.bands[b];
+  let c = false;
+  for (let k = 0; k < e.length; k += 4) {
+    const y1 = e[k + 1], y2 = e[k + 3];
+    if ((y1 > lat) !== (y2 > lat) && lon < (e[k + 2] - e[k]) * (lat - y1) / (y2 - y1) + e[k]) c = !c;
+  }
+  return c;
+}
+// 1 for every block that has US land in it: nine sample points per block must include one on land and on the US side of the border. The side of the border is "south of the border line",
+// closed past its eastern end (the St. Croix River) by a line down the Passamaquoddy Bay boundary, so Lubec and Eastport count and Campobello and Grand Manan do not (approximate, to a few km).
+function hzConusMask(geo, toLL, land, border) {
+  const last = border[border.length - 1], first = border[0];
+  const south = hzRays([border.concat([[last[0] + 0.326, last[1] - 0.399], [last[0] + 0.326, 15], [-130, 15], [-130, first[1]]])], 15, 60, 900), ground = hzRays(land, 15, 60, 900);
+  const mask = new Uint8Array(geo.NB), F = [0.1, 0.5, 0.9];
+  for (let b = 0; b < geo.NB; b++) {
+    const bx = b % geo.NBX, by = (b / geo.NBX) | 0, i0 = bx * geo.B - 0.5, i1 = Math.min(geo.nx, bx * geo.B + geo.B) - 0.5, j0 = by * geo.B - 0.5, j1 = Math.min(geo.ny, by * geo.B + geo.B) - 0.5;
+    scan: for (const fj of F) for (const fi of F) {
+      const ll = toLL(i0 + (i1 - i0) * fi, j0 + (j1 - j0) * fj);
+      if (hzInside(south, ll[1], ll[0]) && hzInside(ground, ll[1], ll[0])) { mask[b] = 1; break scan; }
+    }
+  }
+  return mask;
+}
+
 // ---- the scan: one forecast hour of one model, every cell, reduced to one number per block per metric
 const _hz = {};
 const hzScratch = (name, Type, n) => { let a = _hz[name]; if (!a || a.length < n) a = _hz[name] = new Type(n); return a; };
@@ -1930,9 +1969,11 @@ function hzProcessFrame(st, fi, F, M, geo, snsqFn) {
 // ctx = { nT, frameAt(model, ti), D: {hrrr: {M}, rrfs: {M}}, NB, region, mode, w, method }. In the Difference view the blend is used.
 // one block's value from the two models, like the map: the weighted mean, or the larger / smaller of the two; a model without a value defers to the other
 const hzMix = (a, c, method, w) => (a !== a ? c : c !== c ? a : method === 'max' ? (a > c ? a : c) : method === 'min' ? (a < c ? a : c) : a * (1 - w) + c * w);
-// where one metric is flagged at one time step: every block of the region that reaches a level, its blended value, and the most extreme one. ctx as for hzSummarize.
+// where one metric is flagged at one time step: every block that reaches a level, its blended value, and whether it is in the CONUS. ctx as for hzSummarize, plus regionAll (every block in view, in
+// or out of the CONUS; defaults to region) and us (1 per block in the CONUS; none = all). level and the peak count only CONUS blocks, like the flags; levelAll counts every block drawn.
 function hzWhere(ctx, key, ti) {
-  const { D, NB, region, mode, w, method } = ctx, m = HZ_METRICS.find((x) => x.key === key), out = { m, blocks: [], levels: [], vals: [], level: 0, peakB: -1, peakV: NaN };
+  const { D, NB, mode, w, method } = ctx, region = ctx.regionAll || ctx.region, m = HZ_METRICS.find((x) => x.key === key);
+  const out = { m, blocks: [], levels: [], vals: [], inUs: [], level: 0, levelAll: 0, nUs: 0, peakB: -1, peakV: NaN };
   if (!m) return out;
   const useH = mode !== 'rrfs' && D.hrrr, useR = mode !== 'hrrr' && D.rrfs;
   const fh = useH ? ctx.frameAt('hrrr', ti) : undefined, fr = useR ? ctx.frameAt('rrfs', ti) : undefined;
@@ -1941,7 +1982,11 @@ function hzWhere(ctx, key, ti) {
   for (let r = 0; r < region.length; r++) {
     const b = region[r], v = hzMix(A ? A[fh * NB + b] : NaN, B ? B[fr * NB + b] : NaN, method, w), l = hzLevel(m, v);
     if (!l) continue;
-    out.blocks.push(b); out.levels.push(l); out.vals.push(v);
+    const us = !ctx.us || ctx.us[b] === 1;
+    out.blocks.push(b); out.levels.push(l); out.vals.push(v); out.inUs.push(us ? 1 : 0);
+    if (l > out.levelAll) out.levelAll = l;
+    if (!us) continue;
+    out.nUs++;
     if (l > out.level) out.level = l;
     if (out.peakB < 0 || (m.low ? v < out.peakV : v > out.peakV)) { out.peakB = b; out.peakV = v; }
   }
@@ -1994,7 +2039,7 @@ function hzSummarize(ctx) {
 // </hazard-block>
 
 // ---- the page side: scan driver, toolbar text and the details panel
-const HZ = { geo: null, D: { hrrr: null, rrfs: null }, state: 'idle', token: 0, done: 0, total: 0, failed: 0, res: null, region: null, area: 'view', ok: false, focus: null };
+const HZ = { geo: null, D: { hrrr: null, rrfs: null }, state: 'idle', token: 0, done: 0, total: 0, failed: 0, res: null, region: null, regionAll: null, us: null, usState: 'wait', area: 'view', ok: false, focus: null };
 const hzConn = () => navigator.connection || navigator.mozConnection || null;
 const hzTick = () => new Promise((r) => setTimeout(r, 0));
 const hzShort = (ti) => new Date(S.times[ti]).toLocaleString(undefined, { weekday: 'short', hour: 'numeric' });
@@ -2006,6 +2051,7 @@ function hzInit() {
   if (!metrics.some((m) => !m.ctx)) { $('#ctlHaz').hidden = true; return; }          // data from before these fields existed: leave the section out rather than fail
   HZ.ok = true;
   HZ.geo = hzMakeGeo(G.nx, G.ny, HZ_B, (ci, cj) => lamInv(G.x0 + ci * G.dx, G.y0 + cj * G.dx));
+  hzUsInit();
   try { const a = localStorage.getItem('wxb-hzarea'); if (a === 'view' || a === 'domain') HZ.area = a; } catch (e) { /* private mode */ }
   $('#selHzArea').value = HZ.area;
   $('#hzNotes').innerHTML = hzNotesHtml(metrics);
@@ -2066,18 +2112,29 @@ async function hzLoad(model, key, c) {
 }
 
 let hzTimer = 0;
+// the CONUS limit needs the base map's land and border; the flags wait for it (it is usually there first), and without it they cover every block
+function hzUsInit() {
+  const g = window.BM && BM.geo;
+  if (g === null) { BM.onGeo = hzUsInit; HZ.usState = 'wait'; return; }
+  HZ.us = null; HZ.usState = 'none';
+  if (g && g.land && g.border && g.border[0]) {
+    try { HZ.us = hzConusMask(HZ.geo, (ci, cj) => lamInv(G.x0 + ci * G.dx, G.y0 + cj * G.dx), g.land, g.border[0]); HZ.usState = 'ok'; } catch (e) { console.warn(e); }
+  }
+  hzUpdate();
+}
 function hzUpdateSoon(ms) { clearTimeout(hzTimer); hzTimer = setTimeout(hzUpdate, ms == null ? 150 : ms); }
 function hzBounds() {
   if (HZ.area !== 'view' || !map) return null;
   const b = map.getBounds();
   return { s: b.getSouth(), w: b.getWest(), n: b.getNorth(), e: b.getEast() };
 }
-const hzCtx = () => ({ nT: S.times.length, frameAt: (m, ti) => frameAt(m, ti), D: HZ.D, NB: HZ.geo.NB, region: HZ.region, mode: S.mode, w: weights()[1], method: S.method });
+const hzCtx = () => ({ nT: S.times.length, frameAt: (m, ti) => frameAt(m, ti), D: HZ.D, NB: HZ.geo.NB, region: HZ.region, regionAll: HZ.regionAll, us: HZ.us, mode: S.mode, w: weights()[1], method: S.method });
 function hzUpdate() {
   if (!HZ.ok || !HZ.geo) return;
   clearTimeout(hzTimer);
-  if (HZ.done > 0 && S.times.length) {
-    HZ.region = hzRegion(HZ.geo, hzBounds());
+  if (HZ.done > 0 && S.times.length && HZ.usState !== 'wait') {
+    HZ.regionAll = hzRegion(HZ.geo, hzBounds());
+    HZ.region = HZ.us ? HZ.regionAll.filter((b) => HZ.us[b] === 1) : HZ.regionAll;          // the flags cover the CONUS part of the view
     HZ.res = hzSummarize(hzCtx());
   }
   hzPaint();
@@ -2099,7 +2156,8 @@ function hzPaint() {
     const pending = scanning || HZ.state === 'idle';          // idle: the scan starts in a moment, once the first map is up
     if (pending) html += `<span class="hzprog">${pct ? 'Scanning ' + pct + '%' : 'Scanning forecast\u2026'}</span>`;
     const res = HZ.res;
-    if (res && HZ.region && !HZ.region.length) { html += '<span class="hzmsg">No model data in this view</span>'; summary = 'No model data in this view'; }
+    if (res && HZ.regionAll && !HZ.regionAll.length) { html += '<span class="hzmsg">No model data in this view</span>'; summary = 'No model data in this view'; }
+    else if (res && HZ.region && !HZ.region.length) { html += '<span class="hzmsg">This view is outside the CONUS, so nothing is flagged</span>'; summary = 'Outside the CONUS'; }
     else if (res) {
       const fl = hzFlagged();
       if (fl.length) {
@@ -2109,7 +2167,7 @@ function hzPaint() {
         html += `<span class="hzmsg">No impactful winter weather flagged through ${hzLong(S.times.length - 1)}</span>`;
         summary = 'Nothing flagged';
       } else html += '<span class="hzmsg">nothing flagged so far</span>';
-    } else if (!pending) html += '<span class="hzmsg">Hazard flags need model data</span>';
+    } else if (!pending) html += `<span class="hzmsg">${HZ.usState === 'wait' ? 'Loading the base map\u2026' : 'Hazard flags need model data'}</span>`;
   }
   html += '<span class="hzchip hzmore" hidden></span>';
   box.innerHTML = html;
@@ -2146,6 +2204,7 @@ function hzNotesHtml(metrics) {
   }).join('');
   return `<table class="hztab"><tr><th></th><th>Notable</th><th>Significant</th><th>Major</th><th>Extreme</th></tr>${rows}</table>
     <p>Levels are rules of thumb loosely modeled on criteria the National Weather Service uses in the Northeast. They mark model hours worth a look; they are not warnings and not calibrated to observed impacts. Each value is the highest (lowest for wind chill and visibility) found in any 24 km block of the area, from the model chosen in the Model menu. Mountain summits can flag wind and cold in nearly every storm: zoom in and the flags follow the view.</p>
+    <p><b>CONUS only:</b> the flags count only 24 km blocks that hold land of the contiguous United States (the Great Lakes on the US side included). Hazards in Canada or over the open ocean are never flagged, but <b>Show on map</b> still outlines them with dashed lines.</p>
     <p><b>Snowfall</b> uses the Kuchera ratio and ignores the Snow ratio menu. <b>Flash freeze</b>: 2 m temperature 33&deg;F or warmer three hours earlier and 30&deg;F or colder now, a fall of 10&deg;F or more, and at least 0.01 in of liquid precipitation in the previous six hours. <b>Snow squall</b>: the SNSQ parameter, only where the model has precipitation. <b>Blizzard</b>: visibility of a quarter mile or less with gusts of 35 mph or more, counted in consecutive hours (the NWS asks for 3). <b>Freezing rain</b>: model freezing-rain liquid and the flat-surface ice estimate over 24 h. <b>Freezing drizzle</b>: the cloud-top rule of the Freezing drizzle potential map, at its strongest setting.</p>`;
 }
 function hzRowHtml(g) {
@@ -2170,7 +2229,7 @@ function hzAxisHtml() {          // a weekday label at each local midnight (and 
 function hzRenderPop() {
   const res = HZ.res, meta = $('#hzMeta'), list = $('#hzList');
   const scanning = HZ.state === 'scanning', pct = HZ.total ? Math.round(100 * HZ.done / HZ.total) : 0;
-  let m = `${hzModeText()} &middot; ${HZ.area === 'view' ? 'map view' : 'whole domain'}`;
+  let m = `${hzModeText()} &middot; ${HZ.area === 'view' ? 'map view' : 'whole domain'}${HZ.us ? ' &middot; CONUS only' : ''}`;
   if (scanning) m += ` &middot; scanning ${pct}%<span class="hzbar"><i style="width:${pct}%"></i></span>`;
   else if (HZ.state === 'lean') m += ' &middot; not scanned yet';
   else if (HZ.state === 'error') m += ' &middot; scan failed';
@@ -2178,7 +2237,8 @@ function hzRenderPop() {
   if (HZ.failed) m += `<br><span class="hzwarn">${HZ.failed} data file${HZ.failed > 1 ? 's' : ''} could not be read, so some hours may be missing.</span>`;
   meta.innerHTML = m;
   if (!res) { list.innerHTML = `<p class="note">${scanning ? 'The first hours will appear here in a moment.' : 'Nothing scanned yet.'}</p>`; return; }
-  if (HZ.region && !HZ.region.length) { list.innerHTML = '<p class="note">The map view is outside the model area.</p>'; return; }
+  if (HZ.regionAll && !HZ.regionAll.length) { list.innerHTML = '<p class="note">The map view is outside the model area.</p>'; return; }
+  if (HZ.region && !HZ.region.length) { list.innerHTML = '<p class="note">The map view has no part of the contiguous United States, so nothing is counted here. Hazards outside the CONUS are only drawn on the map, never flagged. Pan to the US or choose the whole domain.</p>'; return; }
   const fl = hzFlagged(), quiet = res.groups.filter((g) => !g.level);
   let html = fl.length ? hzAxisHtml() + fl.map(hzRowHtml).join('') : `<p class="note">${scanning ? 'Nothing flagged so far.' : 'Nothing flagged: no model hour in this area reaches the lowest level of any hazard.'}</p>`;
   if (quiet.length) html += '<p class="hzquiet"><b>Not flagged:</b> ' + quiet.map((g) => { const p = g.primary; return g.name + (p.peakTi >= 0 && p.m.fmt(p.peak) ? ` <small>(${p.m.low ? 'lowest' : 'peak'} ${p.m.fmt(p.peak)})</small>` : ''); }).join(' &middot; ') + '</p>';
@@ -2210,10 +2270,11 @@ function hzBlockRing(b) {
 }
 function hzFocusPick() {          // of the group's metrics, the one to show now: the clicked one if it is flagged at this hour, else the highest level
   const f = HZ.focus, ctx = hzCtx(), got = HZ_METRICS.filter((m) => m.group === f.group && !m.ctx).map((m) => hzWhere(ctx, m.key, S.ti));
+  const rank = (r) => r.level * 10 + r.levelAll;          // what the flags count first, then anything that is only drawn
   let best = null;
-  for (const r of got) if (r.m && (!best || r.level > best.level || (r.level === best.level && r.m.key === f.pref))) best = r;
+  for (const r of got) if (r.m && (!best || rank(r) > rank(best) || (rank(r) === rank(best) && r.m.key === f.pref))) best = r;
   const pref = got.find((r) => r.m && r.m.key === f.pref);
-  return pref && pref.level > 0 ? pref : best || got[0];
+  return pref && pref.levelAll > 0 && (pref.level > 0 || !best || best.level === 0) ? pref : best || got[0];
 }
 function hzDrawFocus(fit) {
   const box = $('#hzFocus');
@@ -2221,25 +2282,26 @@ function hzDrawFocus(fit) {
   if (!HZ.focus || !HZ.ok || !HZ.geo || !HZ.region || !map || !S.times.length) { if (box) box.hidden = true; return; }
   const r = hzFocusPick(), g = HZ.res && HZ.res.groups.find((x) => x.key === HZ.focus.group), name = (HZ_GROUPS.find((x) => x.key === HZ.focus.group) || {}).name || '';
   if (!r || !r.m) { box.hidden = true; return; }
-  const css = getComputedStyle(document.body), col = (l) => css.getPropertyValue('--hz' + l).trim() || '#d02a1c', rings = [[], [], [], [], []], parts = [];
-  r.blocks.forEach((b, k) => rings[r.levels[k]].push(hzBlockRing(b)));
+  const css = getComputedStyle(document.body), col = (l) => css.getPropertyValue('--hz' + l).trim() || '#d02a1c', rings = [[], [], [], [], []], outside = [], parts = [];
+  r.blocks.forEach((b, k) => (r.inUs[k] ? rings[r.levels[k]] : outside).push(hzBlockRing(b)));
   hzLayer = L.layerGroup();
+  if (outside.length) hzLayer.addLayer(L.polygon(outside, { pane: 'hz', interactive: false, color: css.getPropertyValue('--muted').trim() || '#6b7686', weight: 1.4, opacity: 0.9, dashArray: '4 4', fillColor: css.getPropertyValue('--muted').trim() || '#6b7686', fillOpacity: 0.1, lineJoin: 'round' }));          // outside the CONUS: drawn, never flagged
   for (let l = 1; l <= 4; l++) if (rings[l].length) hzLayer.addLayer(L.polygon(rings[l], { pane: 'hz', interactive: false, color: col(l), weight: 1.5, opacity: 0.9, fillColor: col(l), fillOpacity: 0.3, lineJoin: 'round' }));
   if (r.peakB >= 0) {
     const c = HZ.geo, txt = r.m.fmt(r.peakV) || 'met';
     hzLayer.addLayer(L.marker([c.lat[r.peakB], c.lon[r.peakB]], { interactive: false, keyboard: false, icon: L.divIcon({ className: 'hzpeak', html: `<span class="l${hzLevel(r.m, r.peakV)}">${txt}</span>`, iconSize: [0, 0] }) }));
   }
   hzLayer.addTo(map);
-  const n = r.blocks.length, when = hzLong(S.ti);
+  const n = r.nUs, nOut = outside.length, when = hzLong(S.ti), cname = HZ.us ? ' in the CONUS' : '', pl = (k) => `${k} block${k > 1 ? 's' : ''}`;
   parts.push(`<i class="hzdot l${r.level || 1}"></i><b>${name}</b><span class="hzfm">${r.m.label}</span>`);
-  parts.push(n ? `<span class="hzfn">${n} block${n > 1 ? 's' : ''} of 24 km &middot; ${when}</span>` : `<span class="hzfn">none flagged at ${when}</span>`);
+  parts.push(`<span class="hzfn">${n ? `${pl(n)} of 24 km${cname} &middot; ${when}` : `none flagged${cname} at ${when}`}${nOut ? ` &middot; ${pl(nOut)} outside (dashed, not counted)` : ''}</span>`);
   const row = g && g.rows.find((o) => o.m.key === r.m.key);
   if (row && row.peakTi >= 0 && row.peakTi !== S.ti) parts.push(`<button type="button" class="lnk" data-act="peak" data-t="${row.peakTi}" data-k="${r.m.prod}" data-m="${r.m.key}">Go to peak</button>`);
   parts.push('<button type="button" class="hzx" data-act="clear" aria-label="Clear the hazard outline" title="Clear">&times;</button>');
   box.innerHTML = parts.join('');
   box.hidden = false;
   if (fit && n) {          // bring the whole hazard into view if some of it is off screen, but never zoom in on it
-    const pts = r.blocks.flatMap((b) => hzBlockRing(b)), bb = L.latLngBounds(pts);
+    const pts = r.blocks.filter((b, k) => r.inUs[k]).flatMap((b) => hzBlockRing(b)), bb = L.latLngBounds(pts);
     if (!map.getBounds().contains(bb)) map.fitBounds(bb, { padding: [60, 60], maxZoom: Math.max(map.getZoom(), 5), animate: false });
   }
 }
@@ -2622,5 +2684,5 @@ function wire() {
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 // exposed for tests and for poking around in the console
-window.WX = { getMap: () => map, S, HZ, hzUpdate, hzGo, hzClearFocus, hzLayer: () => hzLayer, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
+window.WX = { getMap: () => map, S, HZ, hzUpdate, hzWhere, hzCtx, hzGo, hzClearFocus, hzLayer: () => hzLayer, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
 })();
