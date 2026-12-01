@@ -23,6 +23,7 @@ const S = {
   opacity: 0.85, smooth: true, accum: '6', ratio: 'kuchera', thr: 0.003,
   base: 'light', theme: 'light', states: true, counties: false, labels: true, relief: false, grat: false, scale: true, shore: true, self: true, lines: {},
   playing: false, cur: null, view: null, point: null,
+  sqLines: { fgen925: true },          // snow squall map: the companion lines that are on (925 hPa frontogenesis to begin with)
   cryP: 50, cryMix: false, cryOnly: 0, legendMin: !!(window.matchMedia && matchMedia('(max-width: 760px)').matches),          // snow crystal map: P(snow) needed, snow-sleet mix allowed, isolated class code (0 = all), legend collapsed
 };
 
@@ -1036,7 +1037,8 @@ function createWxLayer() {
       ctx.stroke();
       ctx.strokeStyle = style.color; ctx.lineWidth = lw; ctx.beginPath();
       for (let s = 0; s < segs.length; s += 4) { ctx.moveTo(segs[s], segs[s + 1]); ctx.lineTo(segs[s + 2], segs[s + 3]); }
-      ctx.stroke();
+      if (style.dash && style.dash.length) ctx.setLineDash(style.dash.map((d) => d * g.res));          // the dash pattern runs along each little segment, so it reads as a texture rather than exact dashes
+      ctx.stroke(); ctx.setLineDash([]);
       // labels: a few well-spaced segment midpoints
       if (style.labels !== false && lv[1]) {
         const taken = [], minD = 230 * g.res, W = g.W, H = g.H;
@@ -1126,6 +1128,26 @@ const LINE_STYLE = {
   mslp: { color: '#37474f', width: 1.2 }, fgen: { color: '#a50026', width: 1.5 }, gust: { color: '#bd0026', width: 1.5 }, fzlvl: { color: '#08519c', width: 1.5 },
 };
 const LINE_KEYS = ['t2m', 'tw2m', 't925', 't850', 't700', 'thk1000500', 'thk1000850', 'thk850700', 'mslp'];
+// Snow squall companions: black contour lines of the fields that show what the SNSQ number cannot, the lift, the boundary and the instability. Each has its own dash pattern so several can be read at once.
+const SQUALL_LINES = [
+  { key: 'fgen925', short: '925 hPa fgen', name: '925 hPa frontogenesis', width: 2.4, dash: [] },
+  { key: 'fgen', short: '850–700 fgen', name: '850–700 hPa frontogenesis', width: 1.9, dash: [10, 4] },
+  { key: 'om700', short: '700 hPa lift', name: '700 hPa lift (ω)', width: 1.9, dash: [6, 2, 1.5, 2] },
+  { key: 'maxuvv', short: 'Max updraft', name: 'Hourly max updraft', width: 1.9, dash: [14, 4] },
+  { key: 'sbcape', short: 'Surface CAPE', name: 'Surface CAPE', width: 1.9, dash: [2, 3] },
+  { key: 'sq_dthe', short: 'θe drop', name: 'θe change, surface to 2 km', width: 1.9, dash: [4, 4] },
+  { key: 'lr_s7', short: 'Steep lapse', name: 'Surface–700 hPa lapse rate', width: 1.9, dash: [9, 3, 2, 3] },
+];
+const SQUALL_BY = Object.fromEntries(SQUALL_LINES.map((o) => [o.key, o]));
+function overlayStyle(k) {          // how an overlay line is drawn; on the squall map the companions are black
+  const sq = S.product === 'v_snsq' && SQUALL_BY[k];
+  return sq ? { color: '#000', width: sq.width, dash: sq.dash } : (LINE_STYLE[k] || {});
+}
+function overlayKeys(spec) {          // the overlay lines on now: those ticked in Layers, and on the squall map the companions
+  const ks = Object.keys(S.lines).filter((k) => S.lines[k]);
+  if (S.product === 'v_snsq') for (const o of SQUALL_LINES) if (S.sqLines[o.key] && !ks.includes(o.key)) ks.push(o.key);
+  return ks.filter((k) => productSpec(k) && productSpec(k).contours && !(S.self && k === S.product && !CAT_KINDS.has(spec.kind)));
+}
 
 // ================================================================================== rendering
 let renderToken = 0;
@@ -1162,9 +1184,8 @@ async function render() {
   const token = ++renderToken, spec = productSpec(S.product), ti = S.ti;
   setLoading(true);
   try {
-    const lineKeys = Object.keys(S.lines).filter((k) => S.lines[k] && productSpec(k) && productSpec(k).contours && !(S.self && k === S.product && !CAT_KINDS.has(spec.kind)));
-    const lineP = lineKeys.map((k) => compose(k, ti, { mode: S.mode === 'diff' ? 'blend' : S.mode }));       // started now, in parallel with the map itself
-    lineP.forEach((p) => p.catch(() => {}));
+    const lineKeys = overlayKeys(spec);
+    const lineP = lineKeys.map((k) => compose(k, ti, { mode: S.mode === 'diff' ? 'blend' : S.mode }).catch((e) => { console.warn('overlay ' + k, e); return null; }));       // started now, in parallel with the map itself; a line that cannot load is left out, the map is not
     const res = await compose(S.product, ti);
     const lres = await Promise.all(lineP);
     if (token !== renderToken) return;
@@ -1190,7 +1211,7 @@ async function render() {
     }
     lineKeys.forEach((k, n) => {
       const r2 = lres[n];
-      if (r2 && r2.B) wx.drawContours(r2.B, productSpec(k).contours, Object.assign({ color: '#111', width: 1.6, halo: mapDark() ? 'rgba(0,0,0,.6)' : 'rgba(255,255,255,.75)' }, LINE_STYLE[k] || {}));
+      if (r2 && r2.B) wx.drawContours(r2.B, productSpec(k).contours, Object.assign({ color: '#111', width: 1.6, halo: mapDark() ? 'rgba(255,255,255,.8)' : 'rgba(255,255,255,.75)' }, overlayStyle(k)));
     });
     syncControls();
     updateTimeLabel();
@@ -1253,7 +1274,7 @@ function lgTicks(vmin, vmax, W) {
 }
 function drawLegend(spec, sv, res) {
   const box = $('#legend');
-  box.classList.remove('interactive');
+  box.classList.toggle('interactive', S.product === 'v_snsq');
   const title = `<div class="lt">${productTitle(spec)} <span class="lu">${spec.unit && spec.unit !== 'type' ? '(' + spec.unit + ')' : ''}</span></div>`;
   if (res.kind === 'crystal') { drawCrystalLegend(spec, res); return; }
   let body = '';
@@ -1290,11 +1311,11 @@ function drawLegend(spec, sv, res) {
     const W = Math.max(200, Math.min(lgAvail(), 340)), tk = lgTicks(sv.vmin, sv.vmax, W), px = (v) => (v - sv.vmin) / (sv.vmax - sv.vmin) * W;
     const ticks = tk.map((o) => { const w = lgTextW(o.t, 11), x = Math.max(w / 2, Math.min(W - w / 2, px(o.v))); return `<i class="tk" style="left:${px(o.v).toFixed(1)}px"></i><span style="left:${x.toFixed(1)}px">${o.t}</span>`; });
     body = `<div class="lgbar" style="width:${W}px"><canvas id="lgCanvas" width="256" height="1"></canvas><div class="ticks abs">${ticks.join('')}</div></div>`;
-    box.innerHTML = title + body + legendNote(spec) + coverageNote(res, spec);
+    box.innerHTML = title + body + legendNote(spec) + coverageNote(res, spec) + legendExtras(spec);
     box.querySelector('#lgCanvas').getContext('2d').putImageData(im, 0, 0);
     return;
   }
-  box.innerHTML = title + body + legendNote(spec) + coverageNote(res, spec);
+  box.innerHTML = title + body + legendNote(spec) + coverageNote(res, spec) + legendExtras(spec);
 }
 // Crystal legend: one row per class (drawn icon, name, share of the snow cells). Click a row to isolate that class on the map and click again to clear it. Classes with no cell on the map
 // are dimmed. The little button at the right collapses the list to a strip of the classes that are present, which is what a phone wants.
@@ -1313,8 +1334,25 @@ function drawCrystalLegend(spec, res) {
   }
   const head = `<div class="lt"><span>${spec.label}</span><button class="lmin" id="lgMin" aria-label="${min ? 'Expand legend' : 'Collapse legend'}" aria-expanded="${!min}">${min ? '&#9652;' : '&#9662;'}</button></div>`;
   const hint = min ? '' : `<div class="lnote">${n ? 'Share of snow cells. Click a class to show only it.' : 'No snow at this time.'}</div>`;
-  box.innerHTML = head + body + hint + coverageNote(res, spec);
+  box.innerHTML = head + body + hint + coverageNote(res, spec) + legendExtras(spec);
   box.classList.add('interactive');
+}
+// Under every legend: a key for the overlay lines that are on and, on the squall map, the chips that switch the companion lines on and off (the chips are for the screen; the GIF export leaves them out).
+function legendExtras(spec) {
+  let h = '';
+  const keys = overlayKeys(spec);
+  if (keys.length) {
+    h += '<div class="lkey">' + keys.map((k) => {
+      const sp = productSpec(k), st = overlayStyle(k), sq = S.product === 'v_snsq' && SQUALL_BY[k], lv = sp.contours.map((c) => c[1]);
+      const sw = Math.max(2, st.width || 1.6), da = st.dash && st.dash.length ? ` stroke-dasharray="${st.dash.map((d) => Math.max(1, d * 0.9)).join(' ')}"` : '';
+      return `<div><svg class="lksw" width="30" height="8" viewBox="0 0 30 8" aria-hidden="true"><line x1="0" y1="4" x2="30" y2="4" stroke="${st.color || '#111'}" stroke-width="${sw}"${da}/></svg><span>${sq ? sq.name : sp.label}${sp.unit && sp.unit !== 'type' ? ' (' + sp.unit + ')' : ''}${lv.length && lv.length <= 4 ? ': ' + lv.join(' · ') : ''}</span></div>`;
+    }).join('') + '</div>';
+  }
+  if (S.product === 'v_snsq') {
+    h += '<div class="lgchips noexport"><span>Overlay lines</span>' + SQUALL_LINES.filter((o) => productSpec(o.key) && productSpec(o.key).contours).map((o) =>
+      `<button type="button" class="lgchip${S.sqLines[o.key] ? ' on' : ''}" data-k="${o.key}" aria-pressed="${!!S.sqLines[o.key]}" title="${o.name}">${o.short}</button>`).join('') + '</div>';
+  }
+  return h;
 }
 const legendNote = (spec) => spec.legendNote ? `<div class="lnote">${spec.legendNote}</div>` : '';
 function coverageNote(res, spec) {
@@ -1342,7 +1380,7 @@ function crystalTable() {
 function updateAbout(spec) {
   const kindNote = {
     precip: spec.hrs ? `Sum of the hourly model output for the ${spec.hrs} hours ending at the valid time. The Window menu does not apply to this product.` : 'Totals are the sum of hourly model output over the period set in the Window menu.',
-    snsq: 'Computed for each model at the valid time from its 0-2 km humidity, theta-e and wind, then blended. Not limited to precipitation, as in the NWS Burlington maps, and hidden below 0.1.',
+    snsq: 'Computed for each model at the valid time from its 0-2 km humidity, theta-e and wind, then blended. Not limited to precipitation, as in the NWS Burlington maps, and hidden below 0.1. The black lines (switch them under the legend) show what the number cannot: 925 and 850-700 hPa frontogenesis and 700 hPa lift mark the boundary that does the lifting, surface CAPE, the theta-e fall and the surface-700 hPa lapse rate mark the instability, and the hourly maximum updraft shows where it is already rising. A squall needs a high SNSQ and a line of lift on top of it.',
     ltgidx: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the minimum precip rate (Display menu). An uncalibrated screening index: it ranks where lightning is more or less plausible and is not a probability or a flash rate.',
     tsnow: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the minimum precip rate (Display menu) and the type is snow. An uncalibrated screening index: it ranks where thundersnow is more or less plausible and is not a probability.',
     snowlik: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the minimum precip rate (Display menu).',
@@ -2628,19 +2666,30 @@ async function gifDrawLegend(ctx, ox, oyBottom, ls, maxW) {
   const r0 = box.getBoundingClientRect();
   if (!r0.width || !r0.height) return;
   if (r0.width * ls > maxW) ls = maxW / r0.width;
-  const X = (x) => ox + (x - r0.left) * ls, Y = (y) => oyBottom - (r0.bottom - y) * ls;
+  let trim = 0;          // room taken by screen-only parts (the squall chips) at the bottom of the card: the exported card is that much shorter
+  const skip = [...box.querySelectorAll('.noexport')];
+  if (skip.length) {
+    const padB = parseFloat(getComputedStyle(box).paddingBottom) || 0;
+    const keep = [...box.children].filter((c) => !c.classList.contains('noexport') && c.getBoundingClientRect().height > 0);
+    if (keep.length) trim = Math.max(0, r0.bottom - padB - Math.max(...keep.map((c) => c.getBoundingClientRect().bottom)) - 0) - 0;
+    if (trim > 0 && skip.every((c) => c.getBoundingClientRect().top >= Math.max(...keep.map((k) => k.getBoundingClientRect().bottom)) - 1)) trim = Math.max(0, r0.bottom - padB - Math.max(...keep.map((c) => c.getBoundingClientRect().bottom)));
+    else trim = 0;
+  }
+  const rb = r0.bottom - trim;
+  const X = (x) => ox + (x - r0.left) * ls, Y = (y) => oyBottom - (rb - y) * ls;
   const rng = document.createRange(), els = [box, ...box.querySelectorAll('*')];
   ctx.save();
   ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
   for (const el of els) {
     if (el !== box && el.closest('svg') !== null && el.tagName.toLowerCase() !== 'svg') continue;
+    if (el.closest('.noexport')) continue;
     const cs = getComputedStyle(el);
     if (cs.display === 'none' || cs.visibility === 'hidden') continue;
     let op = 1; for (let e = el; e; e = e === box ? null : e.parentElement) op *= parseFloat(getComputedStyle(e).opacity);
     if (op <= 0) continue;
     const r = el.getBoundingClientRect();
     if (r.width <= 0 && r.height <= 0) continue;
-    const x = X(r.left), y = Y(r.top), w = r.width * ls, h = r.height * ls, rad = (parseFloat(cs.borderTopLeftRadius) || 0) * ls;
+    const x = X(r.left), y = Y(r.top), w = r.width * ls, h = (el === box ? r.height - trim : r.height) * ls, rad = (parseFloat(cs.borderTopLeftRadius) || 0) * ls;
     ctx.globalAlpha = op;
     if (el.tagName === 'CANVAS') { ctx.imageSmoothingEnabled = true; ctx.drawImage(el, x, y, w, h); }
     else if (el.tagName.toLowerCase() === 'svg') {
@@ -2694,11 +2743,30 @@ function gifMapLayers() {
   return out;
 }
 // geometry shared by every frame of one export
-function gifGeom(wpx) {
+// The picture is header band + map + credit band. With a ratio (4:3, 5:4, 16:9...) the WHOLE picture has that shape, and the map part shows the biggest centered piece of the map view that has the shape the map part needs
+// (the dashed frame on the map shows it), so the view is never stretched or padded. Without a ratio the picture follows the map as it is on screen.
+const GIF_SHAPES = { '4:3': 4 / 3, '5:4': 5 / 4, '16:9': 16 / 9, '1:1': 1, '3:4': 3 / 4, '4:5': 4 / 5, screen: null };
+function gifGeom(wpx, ratio) {
   const mr = $('#map').getBoundingClientRect(), mapW = Math.round(mr.width), mapH = Math.round(mr.height);
-  const W = Math.max(240, Math.min(wpx, mapW)), k = W / mapW, s = clamp(W / 1000, 0.8, 1.35), wide = W >= 560;
-  const hh = Math.round((wide ? 68 : 84) * s), ft = Math.round(26 * s), mh = Math.round(mapH * k);
-  return { W, H: hh + mh + ft, k, s, wide, hh, ft, mh, mapW, mapH, mr };
+  const dims = (W) => { const s = clamp(W / 1000, 0.8, 1.35); return { s, wide: W >= 560, hh: Math.round((W >= 560 ? 68 : 84) * s), ft: Math.round(26 * s) }; };
+  let W = Math.max(240, Math.min(wpx, mapW)), d = dims(W), crop, H, mh;
+  if (!ratio) {
+    mh = Math.round(mapH * W / mapW); H = d.hh + mh + d.ft; crop = { x: 0, y: 0, w: mapW, h: mapH };
+  } else {
+    for (let it = 0; it < 5; it++) {
+      d = dims(W); H = Math.round(W / ratio); mh = Math.max(40, H - d.hh - d.ft);
+      const a = W / mh;
+      let cw, ch; if (mapW / mapH > a) { ch = mapH; cw = mapH * a; } else { cw = mapW; ch = mapW / a; }
+      crop = { x: (mapW - cw) / 2, y: (mapH - ch) / 2, w: cw, h: ch };
+      let nn = 1; while (nn < 16 && Math.abs(nn / ratio - Math.round(nn / ratio)) > 1e-9) nn++;
+      const gcd = (x, y) => (y ? gcd(y, x % y) : x), step = nn * 8 / gcd(nn, 8);          // a width that is a multiple of the ratio's numerator (and of 8), so the height is a whole number of pixels
+      const Wn = Math.max(step * 8, Math.floor(Math.min(wpx, cw) / step) * step);          // and never more output pixels than the crop has
+      if (Wn === W) break;
+      W = Wn;
+    }
+    d = dims(W); H = Math.round(W / ratio); mh = Math.max(40, H - d.hh - d.ft);
+  }
+  return { W, H, k: W / crop.w, s: d.s, wide: d.wide, hh: d.hh, ft: d.ft, mh, mapW, mapH, mr, crop };
 }
 async function gifCompose(ctx, g, ti, pos, n) {
   const th = { bg: gifCss('--surface', '#fff'), text: gifCss('--text', '#111'), muted: gifCss('--muted', '#667'), line: gifCss('--border', '#ccd'), accent: gifCss('--accent', '#26d'), map: gifCss('--map-bg', '#cdd5da') };
@@ -2715,12 +2783,13 @@ async function gifCompose(ctx, g, ti, pos, n) {
   for (const L of gifMapLayers()) {
     const r = L.el.getBoundingClientRect();
     ctx.globalAlpha = L.op;
-    ctx.drawImage(L.el, (r.left - now.left) * k, hh + (r.top - now.top) * k, r.width * k, r.height * k);
+    ctx.drawImage(L.el, (r.left - now.left - g.crop.x) * k, hh + (r.top - now.top - g.crop.y) * k, r.width * k, r.height * k);
   }
   ctx.restore();
   ctx.globalAlpha = 1;
   const lr = $('#legend').getBoundingClientRect(), ls = clamp(k, 0.8, 1.4);
-  await gifDrawLegend(ctx, (lr.left - now.left) * k, hh + (lr.bottom - now.top) * k, ls, W - 2 * (lr.left - now.left) * k);
+  const lx = (lr.left - now.left) * k, lb = (now.bottom - lr.bottom) * k;          // the legend keeps its margins from the left and bottom edges of the picture's map part
+  await gifDrawLegend(ctx, lx, hh + mh - lb, ls, W - 2 * lx);
   // title band
   ctx.globalAlpha = 1; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
   ctx.fillStyle = th.bg; ctx.fillRect(0, 0, W, hh);
@@ -2780,7 +2849,7 @@ function gifFrameList(o) {
 // opts: from, to (indexes into S.times), step, delay (1/100 s), hold (1/100 s on the last frame), width (px), quality ('max' | 'opt' | 'small')
 async function gifExport(opts) {
   if (GF.busy) throw new Error('An export is already running.');
-  const o = Object.assign({ from: 0, to: S.times.length - 1, step: 1, delay: 50, hold: 150, width: 960, quality: 'opt' }, opts || {});
+  const o = Object.assign({ from: 0, to: S.times.length - 1, step: 1, delay: 50, hold: 150, width: 960, ratio: 4 / 3, quality: 'opt' }, opts || {});
   const list = gifFrameList(o);
   if (list.length < 2) throw new Error('Pick at least two hours.');
   GF.busy = true; GF.cancel = false;
@@ -2789,7 +2858,7 @@ async function gifExport(opts) {
   $('#gifBusy').hidden = false; $('#gifCancel').disabled = false; $('#gifBusyTitle').textContent = 'Making your GIF';
   let res = null, err = null;
   try {
-    const g = gifGeom(o.width);
+    const g = gifGeom(o.width, o.ratio);
     const cv = document.createElement('canvas'); cv.width = g.W; cv.height = g.H;
     const ctx = cv.getContext('2d', { willReadFrequently: true });
     await gifWaitBase();
@@ -2831,14 +2900,23 @@ async function gifExport(opts) {
 }
 const gifTimeLabel = (t) => { const d = new Date(t), z = gifZ(t); return `${d.toLocaleString(undefined, { weekday: 'short', hour: 'numeric' })} · ${z.z} ${z.md}`; };
 function gifOptions() {
-  return { from: +$('#selGifFrom').value, to: +$('#selGifTo').value, step: +$('#selGifStep').value, delay: +$('#selGifSpeed').value, width: GIF_SIZES[$('#selGifSize').value], quality: $('#selGifQual').value };
+  return { from: +$('#selGifFrom').value, to: +$('#selGifTo').value, step: +$('#selGifStep').value, delay: +$('#selGifSpeed').value, width: GIF_SIZES[$('#selGifSize').value], ratio: GIF_SHAPES[$('#selGifShape').value], quality: $('#selGifQual').value };
 }
 function gifSummary() {
-  const o = gifOptions(), n = gifFrameList(o).length, g = gifGeom(o.width);
+  const o = gifOptions(), n = gifFrameList(o).length, g = gifGeom(o.width, o.ratio);
   const slow = n > 72 || n * g.W * g.H > 120e6;
-  $('#gifSummary').innerHTML = `<b>${n} frame${n === 1 ? '' : 's'}</b> &middot; ${g.W}&times;${g.H} px` +
+  $('#gifSummary').innerHTML = `<b>${n} frame${n === 1 ? '' : 's'}</b> &middot; ${g.W}&times;${g.H} px${o.ratio ? ' &middot; ' + $('#selGifShape').value : ''}` +
     (slow ? '<br><span class="gifwarn">That is a lot of picture. Try a larger step or a smaller size to keep the file easy to share.</span>' : '');
   $('#btnGifMake').disabled = n < 2 || GF.busy;
+  gifFrameUpdate();
+}
+// the dashed frame on the map: the part of the view that goes into the picture
+function gifFrameUpdate() {
+  const f = $('#gifFrame');
+  if (openPop !== 'gif') { f.hidden = true; return; }
+  const o = gifOptions(), g = gifGeom(o.width, o.ratio), wr = $('#mapwrap').getBoundingClientRect();
+  if (!o.ratio || (g.crop.w >= g.mapW - 1 && g.crop.h >= g.mapH - 1)) { f.hidden = true; return; }
+  f.style.left = (g.mr.left - wr.left + g.crop.x) + 'px'; f.style.top = (g.mr.top - wr.top + g.crop.y) + 'px'; f.style.width = g.crop.w + 'px'; f.style.height = g.crop.h + 'px'; f.hidden = false;
 }
 function gifOpen() {
   const n = S.times.length;
@@ -2929,6 +3007,7 @@ const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
 function closePops() {
   for (const k of Object.keys(POPS)) { $(POPS[k][1]).hidden = true; $(POPS[k][0]).setAttribute('aria-expanded', 'false'); }
   $('#scrim').classList.remove('on'); openPop = null;
+  $('#gifFrame').hidden = true;
 }
 function togglePop(name) {
   const was = openPop;
@@ -3036,6 +3115,7 @@ function hashEncode(o) {
   if (o.theme === 'dark') add('theme', 'dark');
   if (o.cryP !== 50) add('crystal_snow_chance', o.cryP);
   if (o.cryMix) add('crystal_mix', 'yes');
+  if (o.product === 'v_snsq' && o.sqLines) add('squall_lines', o.sqLines.join(','));
   add('layers', HASH_LAYERS.filter((x) => o.layers[x[0]]).map((x) => x[1]).join(','));
   return q.join('&');
 }
@@ -3060,6 +3140,7 @@ function hashDecode(str) {
   if (p.get('theme') === 'dark' || p.get('d')) h.dark = true;
   if (['30', '50', '70'].includes(cp)) h.cryP = +cp;
   if (p.get('crystal_mix') === 'yes' || p.get('cm') === '1') h.cryMix = true;
+  if (p.has('squall_lines')) h.sq = p.get('squall_lines').split(',').filter(Boolean);
   if (p.has('layers')) {          // kept in the older one-letter form the page applies: s c n r g k, x = no shoreline, - = explicit
     const on = new Set(p.get('layers').split(','));
     h.ov = HASH_LAYERS.filter((x) => x[0] !== 'shore' && on.has(x[1])).map((x) => ({ states: 's', counties: 'c', labels: 'n', relief: 'r', grat: 'g', scale: 'k' })[x[0]]).join('') + (on.has('shoreline') ? '' : 'x') + '-';
@@ -3074,7 +3155,7 @@ function saveHash() {
     const c = map.getCenter();
     try {
       history.replaceState(null, '', '#' + hashEncode({ product: S.product, mode: S.mode, w: S.w, base: S.base, accum: S.accum, ratio: S.ratio, opacity: S.opacity, lat: c.lat, lon: c.lng, zoom: map.getZoom(),
-        lines: Object.keys(S.lines).filter((k) => S.lines[k]), time: S.times[S.ti], theme: S.theme, cryP: S.cryP, cryMix: S.cryMix, layers: S }));
+        lines: Object.keys(S.lines).filter((k) => S.lines[k]), time: S.times[S.ti], theme: S.theme, cryP: S.cryP, cryMix: S.cryMix, sqLines: Object.keys(S.sqLines).filter((k) => S.sqLines[k]), layers: S }));
     } catch (e) { /* ignore */ }
   }, 500);
 }
@@ -3144,6 +3225,7 @@ async function boot() {
   S.theme = theme; $('#btnTheme').textContent = theme === 'dark' ? 'Light' : 'Dark';
   if (h.mode) S.mode = h.mode; if (h.w != null) S.w = h.w; if (h.accum) S.accum = h.accum; if (h.ratio) S.ratio = h.ratio; if (h.opacity) S.opacity = h.opacity;
   if (h.lines) h.lines.forEach((k) => { S.lines[k] = true; });
+  if (h.sq) { S.sqLines = {}; h.sq.forEach((k) => { if (SQUALL_BY[k]) S.sqLines[k] = true; }); }
   if (h.ov) { const o = h.ov; S.states = o.includes('s'); S.counties = o.includes('c'); S.labels = o.includes('n'); S.relief = o.includes('r'); S.grat = o.includes('g'); S.scale = o.includes('k'); S.shore = !o.includes('x'); }
   if (h.product) S.product = h.product;
   if (h.cryP) S.cryP = h.cryP; if (h.cryMix) { S.cryMix = true; S.cryP = 50; }          // "Snow or snow/sleet mix" is one choice in the menu: the 50% snow level plus the mix
@@ -3211,8 +3293,9 @@ function wire() {
   for (const k of Object.keys(POPS)) $(POPS[k][0]).addEventListener('click', () => togglePop(k));
   document.querySelectorAll('.popclose').forEach((b) => b.addEventListener('click', closePops));
   $('#scrim').addEventListener('click', closePops);
-  for (const id of ['#selGifFrom', '#selGifTo', '#selGifStep', '#selGifSpeed', '#selGifSize', '#selGifQual']) $(id).addEventListener('change', gifSummary);
+  for (const id of ['#selGifFrom', '#selGifTo', '#selGifStep', '#selGifSpeed', '#selGifSize', '#selGifShape', '#selGifQual']) $(id).addEventListener('change', gifSummary);
   $('#btnGifMake').addEventListener('click', gifMake);
+  window.addEventListener('resize', () => { if (openPop === 'gif') gifSummary(); });
   $('#gifCancel').addEventListener('click', () => { GF.cancel = true; $('#gifCancel').disabled = true; $('#gifBusyTitle').textContent = 'Stopping\u2026'; });
   document.addEventListener('pointerdown', (e) => {          // a click anywhere else puts the open panel away
     if (!openPop || e.target.closest('.pop') || e.target.closest(POPS[openPop][0])) return;
@@ -3228,6 +3311,8 @@ function wire() {
   $('#helpClose').addEventListener('click', () => $('#dlgHelp').close());
   $('#dlgHelp').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
   $('#legend').addEventListener('click', (e) => {
+    const chip = e.target.closest('.lgchip');
+    if (chip) { const k = chip.dataset.k; S.sqLines[k] = !S.sqLines[k]; render(); saveHash(); return; }
     if (e.target.closest('#lgMin')) { S.legendMin = !S.legendMin; if (S.cur && S.cur.kind === 'crystal') drawCrystalLegend(productSpec(S.product), S.cur); return; }
     const b = e.target.closest('.cr');
     if (!b) return;

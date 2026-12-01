@@ -135,11 +135,28 @@ The **Winter hazards** section of the toolbar, between **Blend weight** and **La
 The **GIF** button, after **Display**, saves what the map shows as an animated GIF. It steps through the hours you choose (first hour, last hour, every 1, 2, 3 or 6 hours), draws each one with the page's own renderer, and writes one frame per hour.
 
 - **On every frame:** a title band with the product title and unit, the model line (HRRR, RRFS, or the blend and its weights), the **init** time of each model, and the **valid** time (UTC, plus local time and the forecast hour of each model), then the legend, and a footer with the credit **aaronperry-dev.github.io (Aaron Perry)**, the data and map attribution, and a strip showing how far through the loop the frame is. The product, mode, blend weight, window, layers, base map and theme are the ones on screen. The hazard outline is left out.
+- **Shape:** the whole picture (title band, map and footer) has an exact standard ratio: *4:3* (the default), *5:4*, *16:9*, *1:1*, *3:4* or *4:5* (portrait, for phones and posts), or *Screen* to follow the window as it is. The map part is the largest centered crop of the current view with the room that is left, and the dashed white frame on the map while the GIF panel is open shows what will be kept, so pan or zoom to frame it. Widths are chosen so the pixel size is exact (for example 960×720, 800×640, 1280×720).
 - **Size and quality:** *Small*, *Medium*, *Large* or *Full* picture width (never wider than the map is on screen). *Optimized* (the default) is visually lossless: every pixel is within 2/255 of what the page drew. *Maximum* has no tolerance at all and *Smaller file* allows 5/255 per channel.
 - **How it stays small without looking worse:** one 255-color palette for the whole loop (median cut on a perceptual weighting, refined by k-means, built from eight hours spread across the loop and including the legend and title colors), so colors never flicker between frames. Each frame stores only the box that changed since the one before, and pixels inside it that did not change are transparent. The rest is LZW, as the format requires. A typical field loop is a fraction of the size of the same frames run through a generic GIF converter.
 - **Practical limits:** a GIF is 8 bit color and the file grows with frames and pixels. The panel shows the frame count and picture size and warns past 72 frames. For a long run use *Every 3 hours* or *Small*. Nothing leaves the browser. Safari and phones work, but a long, large export on a phone is slow; there is a Cancel button and Esc cancels.
 - **Base maps:** the vector base maps are always fine. The Esri tile base maps are drawn too, but only because those tiles are requested with CORS; if a browser refuses to let the page read them, the export says so and asks you to choose a vector base map.
 - **Code:** the pure encoder is between `// <gif-block>` and `// </gif-block>` in `app.js` (tested in `test_blender.py` with a separate decoder), the compositor and panel between `// <gif-ui>` and `// </gif-ui>`.
+
+## Snow squall companion lines
+
+The squall parameter (SNSQ) says where the air is moist, unstable and windy, but not where something lifts it. On the **Snow squall parameter** map the legend therefore carries **Overlay lines**, black contours drawn over the colors, each with its own dash pattern and listed with its levels in a key under the legend (the key is in the GIF too; the on/off chips are not):
+
+| Line | What it adds | Levels |
+|---|---|---|
+| 925 hPa frontogenesis (solid, on by default) | the low-level boundary that does the lifting | 2, 5, 10 K/100 km/3 h |
+| 850-700 hPa frontogenesis | deeper forcing | 2, 5, 10 |
+| 700 hPa lift (omega) | broad rising motion | -10, -20, -30 µb/s |
+| Hourly max updraft | where it is already rising | 1, 2, 4 m/s |
+| Surface CAPE | surface-based instability, the convective part of a squall | 25, 50, 100 J/kg |
+| Theta-e fall, surface to 2 km | the instability inside the SNSQ itself | 0, -4 K |
+| Surface-700 hPa lapse rate | steep low-level lapse rates | 7 °C/km |
+
+A squall needs a high SNSQ **and** a line of lift lying across it. The chosen lines are kept in the page address (`squall_lines=fgen925,om700`). They use the same overlay machinery as the Layers contours, so a line that cannot load is left out and the map still draws. The contour levels for the new lines (CAPE, updraft, omega, theta-e fall) are in `products.py`, so they appear after the next data build; until then those lines are skipped.
 
 ## Legend and chart labels
 

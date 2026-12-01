@@ -1393,3 +1393,48 @@ def test_old_short_links_still_open_the_same_view():
     out = _run_hash(r"""console.log(JSON.stringify(hashDecode('#p=v_blizz&m=blend&w=50&b=light&a=6&r=kuchera&o=85&ll=44.570,-70.630,8&l=t850&t=2026-12-01T18&d=1&cp=30&cm=1&ov=snk-')));""")
     assert out == {"product": "v_blizz", "mode": "blend", "w": 0.5, "base": "light", "accum": "6", "ratio": "kuchera", "opacity": 0.85, "lines": ["t850"], "t": "2026-12-01T18",
                    "view": [44.57, -70.63, 8], "dark": True, "cryP": 30, "cryMix": True, "ov": "snk-"}
+
+
+def test_gif_shapes_give_the_exact_ratio_and_a_centered_crop_inside_the_map_view():
+    js = _js()
+    part = re.search(r"const GIF_SHAPES = .*?\nfunction gifGeom\(.*?\n}\n", js, re.S).group(0)
+    prog = "const clamp = (v, a, b) => Math.max(a, Math.min(b, v));\n" + part + r"""
+const res = [];
+for (const [mw, mh] of [[1400, 590], [1000, 700], [390, 500], [1920, 900], [700, 1000]]) {
+  globalThis.$ = () => ({ getBoundingClientRect: () => ({ width: mw, height: mh, left: 0, top: 0 }) });
+  for (const [key, r] of Object.entries(GIF_SHAPES)) for (const wpx of [640, 960, 1280, 99999]) {
+    const g = gifGeom(wpx, r);
+    res.push({ mw, mh, key, wpx, W: g.W, H: g.H, k: g.k, crop: g.crop, hh: g.hh, ft: g.ft, mapPart: g.mh, ok: r === null ? null : Math.abs(g.W / g.H - r) < 1e-9 });
+  }
+}
+console.log(JSON.stringify(res));"""
+    out = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
+    for g in out:
+        assert g["ok"] in (True, None), g                                          # width / height is the shape to the last pixel
+        c = g["crop"]
+        assert -1e-6 <= c["x"] and c["x"] + c["w"] <= g["mw"] + 1e-6 and -1e-6 <= c["y"] and c["y"] + c["h"] <= g["mh"] + 1e-6, g     # the crop lies inside the view
+        assert abs(c["x"] - (g["mw"] - c["w"] - c["x"])) < 1e-6 and abs(c["y"] - (g["mh"] - c["h"] - c["y"])) < 1e-6, g              # and is centered
+        assert g["k"] <= 1 + 1e-9 or g["key"] == "screen" or g["W"] <= 240 * 8, g       # never blown up past the map's own pixels
+        assert g["H"] == g["hh"] + g["mapPart"] + g["ft"] if g["key"] != "screen" else True, g
+        if g["key"] != "screen":
+            assert abs(c["w"] / c["h"] - g["W"] / g["mapPart"]) < 1e-6, g           # the crop has the shape of the map part, so nothing is stretched
+    assert any(g["key"] == "4:3" and (g["W"], g["H"]) == (960, 720) for g in out)    # a roomy window gives the textbook size
+
+
+def test_snow_squall_companion_lines_are_real_contoured_products_and_travel_in_the_link():
+    js = _js()
+    keys = re.findall(r"\{ key: '(\w+)', short: ", js.split("const SQUALL_LINES = [", 1)[1].split("];", 1)[0])
+    assert keys[0] == "fgen925" and len(keys) == len(set(keys)) >= 5
+    for k in keys:                                   # each companion is a catalogued field with contour levels, or the line could never be drawn
+        assert getattr(products.BY_KEY[k], "contours", None), k
+    # every companion has its own dash pattern (solid for the first), so several can be told apart in black
+    dashes = re.findall(r"dash: (\[[^\]]*\])", js.split("const SQUALL_LINES = [", 1)[1].split("];", 1)[0])
+    assert len(set(dashes)) == len(dashes) == len(keys)
+    out = _run_hash(r"""
+const st = { product: 'v_snsq', mode: 'blend', w: 0.5, base: 'light', accum: '6', ratio: 'kuchera', opacity: 0.85, sqLines: ['fgen925', 'om700'], layers: {} };
+const other = { ...st, product: 'v_snow' };
+console.log(JSON.stringify({ s: hashEncode(st), d: hashDecode('#' + hashEncode(st)), o: hashEncode(other) }));""")
+    assert "squall_lines=fgen925,om700" in out["s"] and out["d"]["sq"] == ["fgen925", "om700"]
+    assert "squall_lines" not in out["o"]            # only the squall map carries them
+    # the exported GIF leaves the on-screen chips out, and the key under the legend is drawn
+    assert "noexport" in js.split("async function gifDrawLegend", 1)[1].split("\n}\n", 1)[0]

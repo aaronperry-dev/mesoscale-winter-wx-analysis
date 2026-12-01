@@ -77,7 +77,7 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; m
 kbd { font: 12px var(--font); padding: 1px 6px; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 5px; background: var(--surface-2); }
 
 /* ---- map and what floats over it */
-#mapwrap { flex: 1; position: relative; min-height: 0; background: var(--map-bg); }
+#mapwrap { flex: 1; position: relative; min-height: 0; background: var(--map-bg); overflow: hidden; }
 #map { position: absolute; inset: 0; background: var(--map-bg); font: inherit; }
 .leaflet-container { background: var(--map-bg); font: inherit; }
 .leaflet-control-attribution { font-size: 10px; }
@@ -326,3 +326,15 @@ button.lnk:hover:not(:disabled) { border: 0; }
 .gifbar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .15s linear; }
 .gifsub { font-size: 12.5px; color: var(--muted); min-height: 1.3em; }
 .gifcard button { align-self: flex-end; }
+
+.gifframe { position: absolute; z-index: 900; pointer-events: none; border: 2px dashed #fff; box-shadow: 0 0 0 9999px rgba(8, 12, 20, .28), 0 0 0 1px rgba(0, 0, 0, .55) inset; }
+.gifframe[hidden] { display: none; }
+
+/* ---- overlay line key and squall companion chips (under the legend) */
+#legend .lkey { margin-top: 6px; display: grid; gap: 2px; font-size: 11px; }
+#legend .lkey > div { display: flex; align-items: center; gap: 7px; }
+#legend .lkey .lksw { flex: none; display: block; }
+#legend .lgchips { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: 11px; }
+#legend .lgchips > span { color: var(--muted); margin-right: 2px; }
+#legend .lgchip { min-height: 24px; padding: 0 8px; border-radius: 12px; font-size: 11px; background: var(--surface); }
+#legend .lgchip.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
