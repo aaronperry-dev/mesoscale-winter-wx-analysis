@@ -1196,3 +1196,147 @@ console.log(JSON.stringify({ blocks: w.blocks, inUs: w.inUs, level: w.level, lev
     assert out["blocks"] == [0, 1, 2] and out["inUs"] == [1, 0, 1] and out["levelAll"] == 3 and out["level"] == 2 and out["nUs"] == 2
     assert out["peakB"] == 2 and out["peakV"] == 60 and out["flagLevel"] == 2 and out["flagPeak"] == 60
     assert out["none"]["blocks"] == [1] and out["none"]["level"] == 0 and out["none"]["levelAll"] == 3 and out["none"]["nUs"] == 0 and out["none"]["peakB"] == -1
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_wind_scale_tags_follow_the_beaufort_and_nws_marine_steps_and_reach_the_summary():
+    out = _run_hazard("""
+const nm = (v) => { const t = hzWindTag(v); return t ? t.name : null; };
+// gust series for 6 hours in one block: 30, 45, 56, 60, 80, 20 mph; wind series: 28, 33, 41, 41, 10, 10 mph
+const NB = 1, mk = (g, w) => ({ M: { gust: Float32Array.from(g), wind: Float32Array.from(w) } });
+const D = { hrrr: mk([30, 45, 56, 60, 80, 20], [28, 33, 41, 41, 10, 10]), rrfs: null };
+const s = hzSummarize({ nT: 6, D, NB, region: Int32Array.from([0]), frameAt: (m, ti) => ti, mode: 'hrrr', w: 0.5, method: 'weighted' });
+const row = (g) => s.groups.find((x) => x.key === g).rows[0];
+const slim = (o) => o.tags.map((t) => [t.name, t.mph, t.first, t.last, t.hours]);
+console.log(JSON.stringify({ tags: [31.9, 32, 38.9, 39, 54.9, 55, 73.9, 74, 120, NaN, 10].map(nm), scale: HZ_WIND_SCALE.map((t) => [t.name, t.kt, t.mph]), gust: slim(row('gust')), wind: slim(row('wind')),
+  gustFlag: HZ_METRICS.find((m) => m.key === 'gust').beau === true, snow: row('snow') ? 1 : 0 }));""".replace("row('snow') ? 1 : 0", "0"))
+    assert out["tags"] == [None, "Near gale", "Near gale", "Gale force", "Gale force", "Storm force", "Storm force", "Hurricane force", "Hurricane force", None, None]
+    assert out["scale"] == [["Near gale", 28, 32], ["Gale force", 34, 39], ["Storm force", 48, 55], ["Hurricane force", 64, 74]]
+    # gusts list the steps from the one holding the lowest flag (46 mph is gale force) upward; each with its first and last hour and hours reached
+    assert out["gust"] == [["Gale force", 39, 1, 4, 4], ["Storm force", 55, 2, 4, 3], ["Hurricane force", 74, 4, 4, 1]]
+    # sustained wind starts at near gale (its lowest flag is 31 mph)
+    assert out["wind"] == [["Near gale", 32, 1, 3, 3], ["Gale force", 39, 2, 3, 2]]
+    assert out["gustFlag"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------- animated GIF export
+def _run_gif(body):
+    """The pure GIF encoder of app.js (between its markers) plus a small decoder written here, so the files it makes are read back by code that shares nothing with it."""
+    js = _js()
+    block = re.search(r"// <gif-block>(.*?)// </gif-block>", js, re.S).group(1)
+    prog = block + r"""
+function lzwDecode(data, min, n) {
+  const clear = 1 << min, eoi = clear + 1, prefix = new Int32Array(4096), suffix = new Uint8Array(4096), stack = new Uint8Array(4097), out = new Uint8Array(n);
+  let size = min + 1, next = eoi + 1, o = 0, bits = 0, cur = 0, pos = 0, old = -1, first = 0;
+  for (let i = 0; i < clear; i++) suffix[i] = i;
+  for (;;) {
+    while (bits < size) { if (pos >= data.length) return out; cur |= data[pos++] << bits; bits += 8; }
+    let code = cur & ((1 << size) - 1); cur >>>= size; bits -= size;
+    if (code === clear) { size = min + 1; next = eoi + 1; old = -1; continue; }
+    if (code === eoi) break;
+    if (old === -1) { out[o++] = code; first = code; old = code; continue; }
+    const inc = code; let sp = 0;
+    if (code >= next) { stack[sp++] = first; code = old; }
+    while (code >= clear) { stack[sp++] = suffix[code]; code = prefix[code]; }
+    first = code; stack[sp++] = code;
+    while (sp > 0 && o < n) out[o++] = stack[--sp];
+    if (next < 4096) { prefix[next] = old; suffix[next] = first; next++; if (next === (1 << size) && size < 12) size++; }
+    old = inc;
+  }
+  return out;
+}
+function gifDecode(buf) {
+  const w = buf[6] | (buf[7] << 8), h = buf[8] | (buf[9] << 8);
+  let p = 13; const pal = buf.slice(p, p + 768); p += 768;
+  const frames = [], delays = [], rects = []; let tr = -1, delay = 0, loop = null; const canvas = new Uint8Array(w * h);
+  const skip = () => { while (buf[p]) p += buf[p] + 1; p++; };
+  while (buf[p] !== 0x3b) {
+    if (buf[p] === 0x21) {
+      const lab = buf[p + 1]; p += 2;
+      if (lab === 0xf9) { delay = buf[p + 2] | (buf[p + 3] << 8); tr = (buf[p + 1] & 1) ? buf[p + 4] : -1; }
+      if (lab === 0xff && String.fromCharCode(...buf.slice(p + 1, p + 12)) === 'NETSCAPE2.0') loop = buf[p + 14] | (buf[p + 15] << 8);
+      skip();
+    } else if (buf[p] === 0x2c) {
+      const x0 = buf[p + 1] | (buf[p + 2] << 8), y0 = buf[p + 3] | (buf[p + 4] << 8), fw = buf[p + 5] | (buf[p + 6] << 8), fh = buf[p + 7] | (buf[p + 8] << 8); p += 10;
+      const min = buf[p++], chunks = [];
+      while (buf[p]) { chunks.push(buf.slice(p + 1, p + 1 + buf[p])); p += buf[p] + 1; } p++;
+      const data = Uint8Array.from(chunks.flatMap((c) => Array.from(c))), px = lzwDecode(data, min, fw * fh);
+      for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) { const v = px[y * fw + x]; if (v !== tr) canvas[(y0 + y) * w + x0 + x] = v; }
+      frames.push(Uint8Array.from(canvas)); delays.push(delay); rects.push([x0, y0, fw, fh]);
+    } else throw new Error('bad block ' + buf[p] + ' at ' + p);
+  }
+  return { w, h, pal, frames, delays, rects, loop, ver: String.fromCharCode(...buf.slice(0, 6)), trailerAt: p, len: buf.length };
+}
+let seed = 7; const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+const cat = (parts) => Uint8Array.from(parts.flatMap((a) => Array.from(a)));
+""" + body
+    return json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
+
+
+def test_gif_encoder_round_trips_frames_exactly_and_keeps_the_file_structure():
+    out = _run_gif(r"""
+const res = [];
+for (const [w, h, n, kind] of [[1, 1, 3, 'flat'], [7, 5, 4, 'noise'], [64, 48, 6, 'flat'], [200, 120, 5, 'smooth'], [333, 211, 3, 'noise'], [97, 1, 3, 'smooth'], [1, 97, 3, 'smooth']]) {
+  const frames = [];
+  for (let f = 0; f < n; f++) {
+    const a = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4; let r, g, b;
+      if (kind === 'noise') { r = rnd() * 256; g = rnd() * 256; b = rnd() * 256; }
+      else if (kind === 'flat') { r = 40; g = 60; b = 90; if (Math.abs(x - (10 + f * 3)) < 8 && Math.abs(y - h / 2) < 6) { r = 250; g = 200; b = 20; } }
+      else { const v = Math.sin((x + f * 4) / 9) * Math.cos(y / 7) * 0.5 + 0.5; r = 255 * v; g = 200 * (1 - v); b = 128 + 100 * Math.sin(x / 20); }
+      a[i] = r; a[i + 1] = g; a[i + 2] = b; a[i + 3] = 255;
+    }
+    frames.push(a);
+  }
+  const H = gifHistNew(); frames.forEach((f) => gifHistAdd(H, f, 1));
+  const { pal, n: nc } = gifPalette(H, 255, 0.5), lut = gifLut(pal, nc, H), wr = gifWriter(w, h, pal, 0), idx = new Uint8Array(w * h), want = [];
+  for (let f = 0; f < n; f++) { gifIndex(frames[f], lut, idx); want.push(Uint8Array.from(idx)); wr.add(idx, f === n - 1 ? 150 : 7, null); }
+  const buf = cat(wr.end()), d = gifDecode(buf);
+  res.push({ w, h, n, kind, ok: d.frames.length === n && d.frames.every((fr, k) => fr.every((v, i) => v === want[k][i])), dims: [d.w, d.h], ver: d.ver, loop: d.loop, delays: d.delays, trailer: d.trailerAt === buf.length - 1,
+    palOk: Array.from(pal).every((v, i) => d.pal[i] === v), maxIdx: Math.max(...want.map((a) => Math.max(...a))), nc });
+}
+console.log(JSON.stringify(res));""")
+    for r in out:
+        assert r["ok"], r                                    # every frame decodes to exactly the indexes that went in, through frame differencing and the LZW table resets of the noise cases
+        assert r["dims"] == [r["w"], r["h"]] and r["ver"] == "GIF89a" and r["loop"] == 0 and r["trailer"] and r["palOk"]
+        assert r["delays"][:-1] == [7] * (r["n"] - 1) and r["delays"][-1] == 150
+        assert r["maxIdx"] < 255 and r["nc"] <= 255          # index 255 is kept for "unchanged"
+
+
+def test_gif_palette_is_exact_for_few_colors_and_close_for_many_and_lossy_diffs_stay_within_the_limit():
+    out = _run_gif(r"""
+// 40 distinct colors: the palette must hold every one of them exactly
+const cols = Array.from({ length: 40 }, (_, i) => [(i * 37) % 256, (i * 91) % 256, (i * 53) % 256]), w = 40, h = 4, a = new Uint8ClampedArray(w * h * 4);
+for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const c = cols[x], i = (y * w + x) * 4; a[i] = c[0]; a[i + 1] = c[1]; a[i + 2] = c[2]; a[i + 3] = 255; }
+const H = gifHistNew(); gifHistAdd(H, a, 1);
+const { pal, n } = gifPalette(H, 255, 0.5), have = new Set(); for (let j = 0; j < n; j++) have.add(pal[3 * j] + ',' + pal[3 * j + 1] + ',' + pal[3 * j + 2]);
+const exact = cols.every((c) => have.has(c.join(',')));
+// a smooth ramp of 4000 colors squeezed into 255: every pixel must land within a small distance of its true color
+const w2 = 4000, a2 = new Uint8ClampedArray(w2 * 4);
+for (let x = 0; x < w2; x++) { const t = x / w2; a2.set([255 * t, 255 * Math.pow(t, 1.5), 255 * (1 - t), 255], x * 4); }
+const H2 = gifHistNew(); gifHistAdd(H2, a2, 1); const p2 = gifPalette(H2, 255, 0.5), lut2 = gifLut(p2.pal, p2.n, H2), ix = new Uint8Array(w2); gifIndex(a2, lut2, ix);
+let worst = 0; for (let x = 0; x < w2; x++) for (let c = 0; c < 3; c++) worst = Math.max(worst, Math.abs(p2.pal[3 * ix[x] + c] - a2[x * 4 + c]));
+// lossy diffs: a pixel that moves by at most d per channel is left alone, a bigger move is written; the decoded frame never strays more than d from the real one
+const pal3 = new Uint8Array(768); for (let j = 0; j < 255; j++) { pal3[3 * j] = j; pal3[3 * j + 1] = j; pal3[3 * j + 2] = j; }
+const close = gifClose(pal3, 255, 2), W = 50, f0 = new Uint8Array(W), f1 = new Uint8Array(W), f2 = new Uint8Array(W);
+for (let x = 0; x < W; x++) { f0[x] = 100 + x; f1[x] = 100 + x + (x % 2 ? 2 : -2); f2[x] = 100 + x + (x < 25 ? 3 : 0); }
+const wr = gifWriter(W, 1, pal3, 0); wr.add(f0, 5, close); wr.add(f1, 5, close); wr.add(f2, 5, close);
+const d = gifDecode(cat(wr.end())), err = d.frames.map((fr, k) => Math.max(...Array.from(fr, (v, x) => Math.abs(v - [f0, f1, f2][k][x]))));
+console.log(JSON.stringify({ exact, worst, err, rect1: d.rects[1], rect2: d.rects[2] }));""")
+    assert out["exact"]
+    assert out["worst"] <= 8                                  # a 4000-color gradient in 255 colors: within 8/255 of the true value on every channel
+    assert out["err"] == [0, 2, 0]                            # a change of 2 is skipped (error 2, the limit); the later change of 3 is written, and the pixels that went back to where they started are exact again
+    assert out["rect1"] == [0, 0, 1, 1]                       # nothing moved beyond the limit: a one-pixel transparent frame keeps the timing and costs a few bytes
+
+
+def test_gif_export_stamps_every_frame_with_title_init_valid_time_and_the_credit():
+    js = _js()
+    assert "const GIF_CREDIT = 'aaronperry-dev.github.io (Aaron Perry)';" in js
+    ui = re.search(r"// <gif-ui>(.*?)// </gif-ui>", js, re.S).group(1)
+    assert "title: productTitle(spec)" in ui and "'Init: '" in ui and "`Valid: " in ui                 # the product title, the model init and the valid time
+    assert "fillText(GIF_CREDIT" in ui and "await gifCompose(ctx, g, list[q], q, list.length)" in ui    # and the credit are painted for every frame, in the same pass that encodes it
+    assert "foreignObject" not in ui                                                                    # Safari taints a canvas that has one
+    html = open("index.html", encoding="utf-8").read()
+    for i in ("btnGif", "popGif", "selGifFrom", "selGifTo", "selGifStep", "selGifSpeed", "selGifSize", "selGifQual", "btnGifMake", "gifResult", "gifPrev", "gifMeta", "gifDl", "gifSummary", "gifBusy", "gifBusyTitle", "gifBusyText", "gifBar", "gifCancel"):
+        assert f'id="{i}"' in html, i

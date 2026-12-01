@@ -1767,12 +1767,15 @@ const HZ_METRICS = [
   { key: 'zrl', group: 'ice', label: 'Freezing rain in 24 h (liquid)', tiers: [[1, 0.01]], fmt: (v) => v.toFixed(2) + ' in liquid', prod: 'v_zi24', needs: ['zr_le'] },
   { key: 'ice', group: 'ice', label: 'Flat ice in 24 h (estimate)', tiers: [[2, 0.1], [3, 0.25], [4, 0.5]], fmt: (v) => v.toFixed(2) + ' in ice', prod: 'v_ice24', needs: ['zr_ice'] },
   { key: 'flash', group: 'flash', label: '2 m temperature fall in 3 h', tiers: [[1, 10], [2, 15], [3, 25]], fmt: (v) => Math.round(v) + '°F in 3 h', prod: 't2m', needs: ['t2m', 'qpf'] },
-  { key: 'gust', group: 'gust', label: 'Wind gust', tiers: [[1, 46], [2, 58], [3, 74]], fmt: (v) => Math.round(v) + ' mph', prod: 'gust', needs: ['gust'] },
-  { key: 'wind', group: 'wind', label: 'Sustained wind (10 m)', tiers: [[1, 31], [2, 40], [3, 58]], fmt: (v) => Math.round(v) + ' mph', prod: 'wind10', needs: ['wind10'] },
+  { key: 'gust', group: 'gust', label: 'Wind gust', beau: true, tiers: [[1, 46], [2, 58], [3, 74]], fmt: (v) => Math.round(v) + ' mph', prod: 'gust', needs: ['gust'] },
+  { key: 'wind', group: 'wind', label: 'Sustained wind (10 m)', beau: true, tiers: [[1, 31], [2, 40], [3, 58]], fmt: (v) => Math.round(v) + ' mph', prod: 'wind10', needs: ['wind10'] },
   { key: 'wchill', group: 'chill', label: 'Wind chill', low: true, tiers: [[1, -15], [2, -25], [3, -35]], fmt: (v) => Math.round(v) + '°F', prod: 'wchill', needs: ['t2m', 'wind10'] },
   { key: 'vis', group: 'vis', label: 'Visibility', low: true, tiers: [[2, 0.25], [3, 0.1]], fmt: (v) => v.toFixed(2) + ' mi', prod: 'vis', needs: ['vis'] },
   { key: 'fzdz', group: 'fzdz', label: 'Freezing drizzle rule (2 = met)', tiers: [[1, 2]], fmt: () => '', prod: 'fzdz', needs: ['fzdz'] },
 ];
+// Wind scale tags (Beaufort / NWS marine wording) for the wind and gust hazards: gale force is 34-47 kt, storm force 48-63 kt, hurricane force 64 kt or more. Values are in mph, thresholds in knots.
+const HZ_WIND_SCALE = [{ kt: 28, name: 'Near gale' }, { kt: 34, name: 'Gale force' }, { kt: 48, name: 'Storm force' }, { kt: 64, name: 'Hurricane force' }].map((o) => ({ ...o, mph: Math.round(o.kt * 1.15078) }));          // 28 kt = 32 mph, 34 kt = 39, 48 kt = 55, 64 kt = 74
+const hzWindTag = (mph) => { let t = null; if (mph === mph) for (const o of HZ_WIND_SCALE) if (mph >= o.mph - 1e-6) t = o; return t; };
 const HZ_NEEDS = [...new Set(HZ_METRICS.flatMap((m) => m.needs))];
 const hzLevel = (m, v) => {
   if (v !== v) return 0;
@@ -2025,6 +2028,14 @@ function hzSummarize(ctx) {
         const l = hzLevel(m, v);
         if (l) { if (o.first < 0) o.first = ti; o.last = ti; o.hours++; if (l > o.level) o.level = l; if (l > lv[ti]) lv[ti] = l; }
       }
+      if (m.beau) {          // the scale steps from the one that holds the metric's lowest level up, each with its first and last hour and its hours in the region
+        const t0 = hzWindTag(m.tiers[0][1]), i0 = t0 ? HZ_WIND_SCALE.indexOf(t0) : 0;
+        o.tags = HZ_WIND_SCALE.slice(i0).map((t) => {
+          const x = { name: t.name, kt: t.kt, mph: t.mph, first: -1, last: -1, hours: 0 };
+          for (let ti = 0; ti < nT; ti++) if (s[ti] >= t.mph - 1e-6) { if (x.first < 0) x.first = ti; x.last = ti; x.hours++; }
+          return x;
+        }).filter((x) => x.hours);
+      }
       return o;
     });
     const tiered = rows.filter((o) => !o.m.ctx);
@@ -2145,6 +2156,7 @@ function hzUpdate() {
 // ---- toolbar text: one chip per flagged hazard, the worst first, with its peak value and when that peak comes
 const hzFlagged = () => (HZ.res ? HZ.res.groups.filter((g) => g.level > 0).sort((a, b) => b.level - a.level || a.order - b.order) : []);
 const hzPeakText = (g) => (g.primary.peak === g.primary.peak ? g.primary.m.fmt(g.primary.peak) : '');
+const hzTagName = (g) => { const t = g.primary.m.beau ? hzWindTag(g.primary.peak) : null; return t ? t.name : ''; };
 function hzPaint() {
   const box = $('#hzText'), btn = $('#btnHaz');
   if (!box) return;
@@ -2161,8 +2173,8 @@ function hzPaint() {
     else if (res) {
       const fl = hzFlagged();
       if (fl.length) {
-        html += fl.map((g) => `<span class="hzchip l${g.level}">${g.name}${hzPeakText(g) ? ` <b>${hzPeakText(g)}</b>` : ''} <small>${hzShort(g.primary.peakTi)}</small></span>`).join('');
-        summary = fl.map((g) => `${g.name}: ${HZ_LEVELS[g.level]}${hzPeakText(g) ? ', peak ' + hzPeakText(g) : ''}, ${hzLong(g.primary.peakTi)}`).join('\n');
+        html += fl.map((g) => `<span class="hzchip l${g.level}">${g.name}${hzPeakText(g) ? ` <b>${hzPeakText(g)}</b>` : ''}${hzTagName(g) ? ` <em class="hztag">${hzTagName(g)}</em>` : ''} <small>${hzShort(g.primary.peakTi)}</small></span>`).join('');
+        summary = fl.map((g) => `${g.name}: ${HZ_LEVELS[g.level]}${hzPeakText(g) ? ', peak ' + hzPeakText(g) : ''}${hzTagName(g) ? ' (' + hzTagName(g).toLowerCase() + ')' : ''}, ${hzLong(g.primary.peakTi)}`).join('\n');
       } else if (!pending) {
         html += `<span class="hzmsg">No impactful winter weather flagged through ${hzLong(S.times.length - 1)}</span>`;
         summary = 'Nothing flagged';
@@ -2183,11 +2195,13 @@ function hzFit() {
   const chips = [...box.querySelectorAll('.hzchip:not(.hzmore)')], more = box.querySelector('.hzmore');
   if (!more) return;
   const over = () => box.scrollWidth > box.clientWidth + 1;
-  box.classList.remove('compact');
+  box.classList.remove('compact', 'compact2');
   chips.forEach((c) => { c.hidden = false; });
   more.hidden = true;
   if (!over()) return;
-  box.classList.add('compact');
+  box.classList.add('compact');          // times go first, then the wind scale tags
+  if (!over()) return;
+  box.classList.add('compact2');
   if (!over()) return;
   more.hidden = false;
   let n = 0;
@@ -2204,6 +2218,7 @@ function hzNotesHtml(metrics) {
   }).join('');
   return `<table class="hztab"><tr><th></th><th>Notable</th><th>Significant</th><th>Major</th><th>Extreme</th></tr>${rows}</table>
     <p>Levels are rules of thumb loosely modeled on criteria the National Weather Service uses in the Northeast. They mark model hours worth a look; they are not warnings and not calibrated to observed impacts. Each value is the highest (lowest for wind chill and visibility) found in any 24 km block of the area, from the model chosen in the Model menu. Mountain summits can flag wind and cold in nearly every storm: zoom in and the flags follow the view.</p>
+    <p><b>Wind scale</b> (Beaufort / NWS marine wording) tags the wind and gust hazards: ${HZ_WIND_SCALE.map((t, i) => `${t.name.toLowerCase()} ${t.kt}${HZ_WIND_SCALE[i + 1] ? '&ndash;' + (HZ_WIND_SCALE[i + 1].kt - 1) : '+'} kt (${t.mph}${HZ_WIND_SCALE[i + 1] ? '&ndash;' + (HZ_WIND_SCALE[i + 1].mph - 1) : '+'} mph)`).join(', ')}. The tag follows the peak value of the hazard; it is separate from the flag's level, and a gust is tagged by its speed like a sustained wind.</p>
     <p><b>CONUS only:</b> the flags count only 24 km blocks that hold land of the contiguous United States (the Great Lakes on the US side included). Hazards in Canada or over the open ocean are never flagged, but <b>Show on map</b> still outlines them with dashed lines.</p>
     <p><b>Snowfall</b> uses the Kuchera ratio and ignores the Snow ratio menu. <b>Flash freeze</b>: 2 m temperature 33&deg;F or warmer three hours earlier and 30&deg;F or colder now, a fall of 10&deg;F or more, and at least 0.01 in of liquid precipitation in the previous six hours. <b>Snow squall</b>: the SNSQ parameter, only where the model has precipitation. <b>Blizzard</b>: visibility of a quarter mile or less with gusts of 35 mph or more, counted in consecutive hours (the NWS asks for 3). <b>Freezing rain</b>: model freezing-rain liquid and the flat-surface ice estimate over 24 h. <b>Freezing drizzle</b>: the cloud-top rule of the Freezing drizzle potential map, at its strongest setting.</p>`;
 }
@@ -2212,8 +2227,9 @@ function hzRowHtml(g) {
   const strip = Array.from(g.lv, (l, t) => `<i class="c${l}${t === S.ti ? ' cur' : ''}" data-t="${t}" title="${hzLong(t)}${l ? ' · ' + HZ_LEVELS[l] : ''}"></i>`).join('');
   const lines = g.rows.map((o) => {
     if (o.peakTi < 0) return `<span>${o.m.label} <small>no data</small></span>`;
-    const txt = o.m.fmt(o.peak) || (o.level ? 'met' : 'not met');
-    return `<span>${o.m.label} <b class="${o.level ? 'l' + o.level : ''}">${txt}</b> <button type="button" class="lnk" data-t="${o.peakTi}" data-k="${o.m.prod}" data-m="${o.m.key}">${hzShort(o.peakTi)}</button></span>`;
+    const txt = o.m.fmt(o.peak) || (o.level ? 'met' : 'not met'), tag = o.m.beau ? hzWindTag(o.peak) : null;
+    const steps = (o.tags && o.level ? o.tags : []).map((t) => `<span class="hzstep"><em class="hztag">${t.name}</em> <small>&ge; ${Math.round(t.mph)} mph (${t.kt} kt)</small> <button type="button" class="lnk" data-t="${t.first}" data-k="${o.m.prod}" data-m="${o.m.key}">first ${hzShort(t.first)}</button> <small>&middot; ${t.hours} h</small></span>`).join('');
+    return `<span>${o.m.label} <b class="${o.level ? 'l' + o.level : ''}">${txt}</b>${tag ? ` <em class="hztag">${tag.name}</em>` : ''} <button type="button" class="lnk" data-t="${o.peakTi}" data-k="${o.m.prod}" data-m="${o.m.key}">${hzShort(o.peakTi)}</button></span>${steps}`;
   }).join('');
   const when = g.level ? `<span class="hzwhen"><button type="button" class="lnk" data-t="${g.first}" data-k="${p.m.prod}" data-m="${p.m.key}">first ${hzLong(g.first)}</button> &middot; <button type="button" class="lnk" data-t="${p.peakTi}" data-k="${p.m.prod}" data-m="${p.m.key}">peak ${hzLong(p.peakTi)}</button> &middot; <button type="button" class="lnk" data-t="${g.last}" data-k="${p.m.prod}" data-m="${p.m.key}">last ${hzLong(g.last)}</button> &middot; ${g.hours} h flagged</span>` : '';
   const on = HZ.focus && HZ.focus.group === g.key;
@@ -2288,13 +2304,19 @@ function hzDrawFocus(fit) {
   if (outside.length) hzLayer.addLayer(L.polygon(outside, { pane: 'hz', interactive: false, color: css.getPropertyValue('--muted').trim() || '#6b7686', weight: 1.4, opacity: 0.9, dashArray: '4 4', fillColor: css.getPropertyValue('--muted').trim() || '#6b7686', fillOpacity: 0.1, lineJoin: 'round' }));          // outside the CONUS: drawn, never flagged
   for (let l = 1; l <= 4; l++) if (rings[l].length) hzLayer.addLayer(L.polygon(rings[l], { pane: 'hz', interactive: false, color: col(l), weight: 1.5, opacity: 0.9, fillColor: col(l), fillOpacity: 0.3, lineJoin: 'round' }));
   if (r.peakB >= 0) {
-    const c = HZ.geo, txt = r.m.fmt(r.peakV) || 'met';
+    const c = HZ.geo, tg = r.m.beau ? hzWindTag(r.peakV) : null, txt = (r.m.fmt(r.peakV) || 'met') + (tg ? ` &middot; ${tg.name}` : '');
     hzLayer.addLayer(L.marker([c.lat[r.peakB], c.lon[r.peakB]], { interactive: false, keyboard: false, icon: L.divIcon({ className: 'hzpeak', html: `<span class="l${hzLevel(r.m, r.peakV)}">${txt}</span>`, iconSize: [0, 0] }) }));
   }
   hzLayer.addTo(map);
   const n = r.nUs, nOut = outside.length, when = hzLong(S.ti), cname = HZ.us ? ' in the CONUS' : '', pl = (k) => `${k} block${k > 1 ? 's' : ''}`;
   parts.push(`<i class="hzdot l${r.level || 1}"></i><b>${name}</b><span class="hzfm">${r.m.label}</span>`);
   parts.push(`<span class="hzfn">${n ? `${pl(n)} of 24 km${cname} &middot; ${when}` : `none flagged${cname} at ${when}`}${nOut ? ` &middot; ${pl(nOut)} outside (dashed, not counted)` : ''}</span>`);
+  if (r.m.beau && n) {          // how many of the CONUS blocks are at each step of the wind scale right now, strongest first
+    const cnt = {};
+    r.vals.forEach((v, k) => { const t = r.inUs[k] ? hzWindTag(v) : null; if (t) cnt[t.name] = (cnt[t.name] || 0) + 1; });
+    const txt = HZ_WIND_SCALE.slice().reverse().filter((t) => cnt[t.name]).map((t) => `${t.name} ${cnt[t.name]}`).join(' &middot; ');
+    if (txt) parts.push(`<span class="hzfn">${txt}</span>`);
+  }
   const row = g && g.rows.find((o) => o.m.key === r.m.key);
   if (row && row.peakTi >= 0 && row.peakTi !== S.ti) parts.push(`<button type="button" class="lnk" data-act="peak" data-t="${row.peakTi}" data-k="${r.m.prod}" data-m="${r.m.key}">Go to peak</button>`);
   parts.push('<button type="button" class="hzx" data-act="clear" aria-label="Clear the hazard outline" title="Clear">&times;</button>');
@@ -2312,6 +2334,478 @@ function hzOpen() {
   hzRenderPop();
 }
 // </hazard-ui>
+
+// <gif-block>
+// ---- animated GIF encoder (pure: no DOM). One global palette is made from a few sample frames (median cut on a 15-bit colour histogram, then refined by k-means), every frame is mapped to it
+// and stored as the rectangle that changed since the one before (everything inside it that did not change is transparent), and the pixel indexes are LZW compressed. Index 255 is the transparent one.
+const GIF_TRANSP = 255;
+// weighted RGB distance ("redmean"): close to how different two colours look, and cheap
+const gifDist = (r1, g1, b1, r2, g2, b2) => { const rm = (r1 + r2) / 2, dr = r1 - r2, dg = g1 - g2, db = b1 - b2; return (2 + rm / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rm) / 256) * db * db; };
+function gifHistNew() { return { n: new Float64Array(32768), r: new Float64Array(32768), g: new Float64Array(32768), b: new Float64Array(32768) }; }
+// count the pixels of an RGBA buffer by 5-bit colour (and keep their exact mean, so a palette entry can be the true colour and not the middle of its bin)
+function gifHistAdd(H, rgba, step) {
+  const st = 4 * (step || 1);
+  for (let i = 0, len = rgba.length; i < len; i += st) {
+    const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2], k = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+    H.n[k]++; H.r[k] += r; H.g[k] += g; H.b[k] += b;
+  }
+}
+// nCol colours (at most 255) from the histogram. gamma < 1 evens out the weight of big flat areas against small ones, so the thin lines and the ramp of a legend keep their colours.
+function gifPalette(H, nCol, gamma) {
+  const pal = new Uint8Array(256 * 3), gm = gamma == null ? 0.5 : gamma, ks = [];
+  for (let k = 0; k < 32768; k++) if (H.n[k] > 0) ks.push(k);
+  const m = ks.length, W = new Float64Array(m), R = new Float64Array(m), G = new Float64Array(m), B = new Float64Array(m);
+  ks.forEach((k, i) => { W[i] = Math.pow(H.n[k], gm); R[i] = H.r[k] / H.n[k]; G[i] = H.g[k] / H.n[k]; B[i] = H.b[k] / H.n[k]; });
+  const cen = [];
+  if (m <= nCol) for (let i = 0; i < m; i++) cen.push([R[i], G[i], B[i]]);
+  else {
+    const CW = [2, 4, 3], ch = [R, G, B];
+    const stat = (items) => {
+      let w = 0, mr = 0, mg = 0, mb = 0;
+      for (const i of items) { w += W[i]; mr += W[i] * R[i]; mg += W[i] * G[i]; mb += W[i] * B[i]; }
+      mr /= w; mg /= w; mb /= w;
+      let sse = 0; const lo = [255, 255, 255], hi = [0, 0, 0];
+      for (const i of items) {
+        sse += W[i] * (CW[0] * (R[i] - mr) ** 2 + CW[1] * (G[i] - mg) ** 2 + CW[2] * (B[i] - mb) ** 2);
+        for (let c = 0; c < 3; c++) { const v = ch[c][i]; if (v < lo[c]) lo[c] = v; if (v > hi[c]) hi[c] = v; }
+      }
+      let axis = 0, best = -1;
+      for (let c = 0; c < 3; c++) { const s = (hi[c] - lo[c]) * CW[c]; if (s > best) { best = s; axis = c; } }
+      return { items, w, sse, axis };
+    };
+    const boxes = [stat(Array.from({ length: m }, (_, i) => i))];
+    while (boxes.length < nCol) {
+      let bi = -1, bs = 0;
+      boxes.forEach((b, i) => { if (b.items.length > 1 && b.sse > bs) { bs = b.sse; bi = i; } });
+      if (bi < 0) break;
+      const b = boxes[bi], c = ch[b.axis], items = b.items.slice().sort((p, q) => c[p] - c[q]);
+      let acc = 0, cut = 1;
+      for (let j = 0; j < items.length - 1; j++) { acc += W[items[j]]; cut = j + 1; if (acc >= b.w / 2) break; }
+      boxes[bi] = stat(items.slice(0, cut)); boxes.push(stat(items.slice(cut)));
+    }
+    for (const b of boxes) { let w = 0, r = 0, g = 0, bl = 0; for (const i of b.items) { w += W[i]; r += W[i] * R[i]; g += W[i] * G[i]; bl += W[i] * B[i]; } cen.push([r / w, g / w, bl / w]); }
+    for (let it = 0; it < 4; it++) {          // k-means: move each colour to the weighted mean of the bins nearest to it
+      const sw = new Float64Array(cen.length), sr = new Float64Array(cen.length), sg = new Float64Array(cen.length), sb = new Float64Array(cen.length);
+      for (let i = 0; i < m; i++) {
+        let bj = 0, bd = Infinity;
+        for (let j = 0; j < cen.length; j++) { const d = gifDist(R[i], G[i], B[i], cen[j][0], cen[j][1], cen[j][2]); if (d < bd) { bd = d; bj = j; } }
+        sw[bj] += W[i]; sr[bj] += W[i] * R[i]; sg[bj] += W[i] * G[i]; sb[bj] += W[i] * B[i];
+      }
+      for (let j = 0; j < cen.length; j++) if (sw[j] > 0) cen[j] = [sr[j] / sw[j], sg[j] / sw[j], sb[j] / sw[j]];
+    }
+  }
+  cen.forEach((c, j) => { pal[3 * j] = Math.round(c[0]); pal[3 * j + 1] = Math.round(c[1]); pal[3 * j + 2] = Math.round(c[2]); });
+  return { pal, n: cen.length };
+}
+// the nearest palette entry for each of the 32768 colour bins (a bin the samples never saw is judged by its middle)
+function gifLut(pal, nCol, H) {
+  const lut = new Uint8Array(32768);
+  for (let k = 0; k < 32768; k++) {
+    let r, g, b;
+    if (H && H.n[k] > 0) { r = H.r[k] / H.n[k]; g = H.g[k] / H.n[k]; b = H.b[k] / H.n[k]; } else { r = ((k >> 10) << 3) | 4; g = (((k >> 5) & 31) << 3) | 4; b = ((k & 31) << 3) | 4; }
+    let bj = 0, bd = Infinity;
+    for (let j = 0; j < nCol; j++) { const d = gifDist(r, g, b, pal[3 * j], pal[3 * j + 1], pal[3 * j + 2]); if (d < bd) { bd = d; bj = j; if (d === 0) break; } }
+    lut[k] = bj;
+  }
+  return lut;
+}
+function gifIndex(rgba, lut, out) { for (let i = 0, j = 0, n = out.length; j < n; i += 4, j++) out[j] = lut[((rgba[i] >> 3) << 10) | ((rgba[i + 1] >> 3) << 5) | (rgba[i + 2] >> 3)]; }
+// which pairs of palette entries differ by no more than d (RGB units): a pixel whose new colour is that close to the one already on screen is left alone, which is what lets a smooth field compress
+function gifClose(pal, nCol, d) {
+  const t = new Uint8Array(65536), lim = 9 * d * d;
+  for (let a = 0; a < nCol; a++) for (let b = 0; b < nCol; b++) if (gifDist(pal[3 * a], pal[3 * a + 1], pal[3 * a + 2], pal[3 * b], pal[3 * b + 1], pal[3 * b + 2]) <= lim) t[(a << 8) | b] = 1;
+  return t;
+}
+// LZW of one image's indexes (minimum code size 8); returns the length written into out
+const _lzK = new Int32Array(8192), _lzC = new Int32Array(8192);
+function gifLzw(px, n, out) {
+  const MIN = 8, CLEAR = 1 << MIN, EOI = CLEAR + 1;
+  let free = EOI + 1, bits = MIN + 1, cur = 0, nb = 0, o = 0;
+  const put = (code) => { cur |= code << nb; nb += bits; while (nb >= 8) { out[o++] = cur & 255; cur >>>= 8; nb -= 8; } };
+  _lzK.fill(-1);
+  put(CLEAR);
+  let ent = px[0];
+  for (let i = 1; i < n; i++) {
+    const c = px[i], key = (ent << 8) | c;
+    let h = ((c << 4) ^ ent) & 8191;
+    while (_lzK[h] !== -1 && _lzK[h] !== key) h = (h + 1) & 8191;
+    if (_lzK[h] === key) { ent = _lzC[h]; continue; }
+    put(ent);
+    if (free >= (1 << bits) && bits < 12) bits++;          // the decoder is one entry behind, so the width grows when the next free code no longer fits
+    if (free < 4096) { _lzK[h] = key; _lzC[h] = free++; }
+    else { put(CLEAR); _lzK.fill(-1); free = EOI + 1; bits = MIN + 1; }
+    ent = c;
+  }
+  put(ent);
+  if (free >= (1 << bits) && bits < 12) bits++;
+  put(EOI);
+  if (nb > 0) out[o++] = cur & 255;
+  return o;
+}
+// the file: header and palette now, then one add() per frame, then end() gives the chunks (Uint8Array[]) to join. delay is in 1/100 s (browsers treat less than 2 as 10).
+function gifWriter(w, h, pal, loops) {
+  const parts = [], head = new Uint8Array(13 + 768 + 19);
+  head.set([71, 73, 70, 56, 57, 97, w & 255, w >> 8, h & 255, h >> 8, 0xf7, 0, 0]);          // GIF89a, 256-entry global table
+  head.set(pal.subarray(0, 768), 13);
+  head.set([0x21, 0xff, 11, 78, 69, 84, 83, 67, 65, 80, 69, 50, 46, 48, 3, 1, (loops || 0) & 255, (loops || 0) >> 8, 0], 13 + 768);          // NETSCAPE2.0 loop count (0 = forever)
+  parts.push(head);
+  let state = null, bytes = head.length;
+  const sub = new Uint8Array(w * h), lz = new Uint8Array(Math.ceil(w * h * 1.6) + 2048);
+  return {
+    get bytes() { return bytes; },
+    add(idx, delay, close) {
+      let x0 = 0, y0 = 0, fw = w, fh = h, n = w * h;
+      if (!state) { sub.set(idx.subarray(0, n)); state = Uint8Array.from(idx); }
+      else {
+        let mnx = w, mxx = -1, mny = h, mxy = -1;
+        for (let y = 0; y < h; y++) {
+          const row = y * w;
+          for (let x = 0; x < w; x++) {
+            const a = idx[row + x], b = state[row + x];
+            if (a !== b && !(close && close[(a << 8) | b])) { if (x < mnx) mnx = x; if (x > mxx) mxx = x; if (y < mny) mny = y; if (y > mxy) mxy = y; }
+          }
+        }
+        if (mxx < 0) { fw = 1; fh = 1; n = 1; sub[0] = GIF_TRANSP; }          // nothing moved: a one-pixel frame keeps the timing
+        else {
+          x0 = mnx; y0 = mny; fw = mxx - mnx + 1; fh = mxy - mny + 1; n = fw * fh;
+          let k = 0;
+          for (let y = y0; y <= mxy; y++) {
+            const row = y * w;
+            for (let x = x0; x <= mxx; x++) {
+              const a = idx[row + x], b = state[row + x];
+              if (a === b || (close && close[(a << 8) | b])) sub[k++] = GIF_TRANSP; else { sub[k++] = a; state[row + x] = a; }
+            }
+          }
+        }
+      }
+      const d = Math.max(2, Math.round(delay)), len = gifLzw(sub, n, lz), nBlocks = Math.ceil(len / 255);
+      const out = new Uint8Array(8 + 10 + 1 + len + nBlocks + 1);
+      let p = 0;
+      out.set([0x21, 0xf9, 4, 5, d & 255, d >> 8, GIF_TRANSP, 0], p); p += 8;          // do not dispose, transparent index 255
+      out.set([0x2c, x0 & 255, x0 >> 8, y0 & 255, y0 >> 8, fw & 255, fw >> 8, fh & 255, fh >> 8, 0], p); p += 10;
+      out[p++] = 8;
+      for (let s = 0; s < len; s += 255) { const c = Math.min(255, len - s); out[p++] = c; out.set(lz.subarray(s, s + c), p); p += c; }
+      out[p++] = 0;
+      parts.push(out); bytes += out.length;
+    },
+    end() { parts.push(Uint8Array.of(0x3b)); bytes += 1; return parts; },
+  };
+}
+// </gif-block>
+
+// <gif-ui>
+// ---- animated GIF export. Each hour is rendered by the page itself (render()), then the map layers on screen, the legend, a title band and a credit band are drawn into one canvas and handed to the encoder above.
+const GIF_CREDIT = 'aaronperry-dev.github.io (Aaron Perry)';
+const GIF_SIZES = { s: 640, m: 960, l: 1280, f: 99999 };          // output width in px; never more than the map is wide on screen (a bigger picture would only be blurrier)
+const GIF_QUAL = { max: 0, opt: 2, small: 5 };          // how far (in RGB steps) a pixel may drift from what is already on screen before it is rewritten
+const GF = { busy: false, cancel: false, url: null, name: '', sizeOpt: 'm' };
+const GIF_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], GIF_DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const gifZ = (t) => { const d = new Date(t); return { z: String(d.getUTCHours()).padStart(2, '0') + 'Z', md: GIF_MON[d.getUTCMonth()] + ' ' + d.getUTCDate(), dow: GIF_DOW[d.getUTCDay()], y: d.getUTCFullYear() }; };
+function gifModeText() { return S.mode === 'hrrr' ? 'HRRR' : S.mode === 'rrfs' ? 'RRFS' : S.mode === 'diff' ? 'RRFS − HRRR difference' : `HRRR/RRFS blend (${wText(Math.round(S.w * 100))})`; }
+function gifInitText() {
+  const parts = [];
+  for (const m of MODELS) {
+    const mi = S.man.models[m];
+    if (!mi || (S.mode === 'hrrr' && m !== 'hrrr') || (S.mode === 'rrfs' && m !== 'rrfs')) continue;
+    const z = gifZ(Date.parse(mi.cycle));
+    parts.push(`${MLABEL[m]} ${z.z} ${z.md}`);
+  }
+  return 'Init: ' + parts.join(' · ');
+}
+function gifFrameText(ti) {
+  const spec = productSpec(S.product), t = S.times[ti], z = gifZ(t), d = new Date(t);
+  const fh = [];
+  for (const m of MODELS) {
+    const mi = S.man.models[m], i = mi ? frameAt(m, ti) : undefined;
+    if (i !== undefined && !(S.mode === 'hrrr' && m !== 'hrrr') && !(S.mode === 'rrfs' && m !== 'rrfs')) fh.push(`${MLABEL[m]} f${String(mi.frames[i].fh).padStart(2, '0')}`);
+  }
+  const loc = d.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', timeZoneName: 'short' });
+  return {
+    title: productTitle(spec) + (spec.unit && spec.unit !== 'type' ? ' (' + spec.unit + ')' : ''),
+    mode: gifModeText(), init: gifInitText(),
+    valid: `Valid: ${z.z} ${z.dow} ${z.md}, ${z.y}`, local: `${loc}${fh.length ? ' · ' + fh.join(' · ') : ''}`,
+  };
+}
+const gifCss = (name, fb) => (getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fb);
+function gifRR(ctx, x, y, w, h, r) {
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+// the biggest font size (not above px, not below lo) at which the text fits in maxW
+function gifFit(ctx, text, font, px, maxW, lo) {
+  let p = px;
+  for (; p > lo; p -= 0.5) { ctx.font = font(p); if (ctx.measureText(text).width <= maxW) break; }
+  ctx.font = font(p);
+  return p;
+}
+const gifSvgCache = new Map();
+async function gifSvgImg(el, w, h) {
+  let s = new XMLSerializer().serializeToString(el);
+  if (!/^<svg[^>]*xmlns=/.test(s)) s = s.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+  if (!/^<svg[^>]*\swidth=/.test(s)) s = s.replace('<svg', `<svg width="${Math.round(w)}" height="${Math.round(h)}"`);
+  s = s.replace(/currentColor/g, getComputedStyle(el).color);
+  let im = gifSvgCache.get(s);
+  if (!im) {
+    im = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('legend icon')); i.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(s); });
+    gifSvgCache.set(s, im);
+  }
+  return im;
+}
+// The legend is copied onto the canvas by walking its elements and painting what the browser laid out (boxes, borders, colour bars, icons, words), which keeps the page's own legend as the single source and avoids
+// the SVG-in-a-foreign-element trick that taints the canvas in Safari. ox is the left edge and oyBottom the bottom edge in canvas pixels.
+async function gifDrawLegend(ctx, ox, oyBottom, ls, maxW) {
+  const box = $('#legend');
+  if (!box || !box.firstElementChild || getComputedStyle(box).display === 'none') return;
+  const r0 = box.getBoundingClientRect();
+  if (!r0.width || !r0.height) return;
+  if (r0.width * ls > maxW) ls = maxW / r0.width;
+  const X = (x) => ox + (x - r0.left) * ls, Y = (y) => oyBottom - (r0.bottom - y) * ls;
+  const rng = document.createRange(), els = [box, ...box.querySelectorAll('*')];
+  ctx.save();
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  for (const el of els) {
+    if (el !== box && el.closest('svg') !== null && el.tagName.toLowerCase() !== 'svg') continue;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    let op = 1; for (let e = el; e; e = e === box ? null : e.parentElement) op *= parseFloat(getComputedStyle(e).opacity);
+    if (op <= 0) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 && r.height <= 0) continue;
+    const x = X(r.left), y = Y(r.top), w = r.width * ls, h = r.height * ls, rad = (parseFloat(cs.borderTopLeftRadius) || 0) * ls;
+    ctx.globalAlpha = op;
+    if (el.tagName === 'CANVAS') { ctx.imageSmoothingEnabled = true; ctx.drawImage(el, x, y, w, h); }
+    else if (el.tagName.toLowerCase() === 'svg') {
+      try { ctx.drawImage(await gifSvgImg(el, r.width, r.height), x, y, w, h); } catch (e) { /* an icon that will not load is left out */ }
+      continue;
+    }
+    const bg = cs.backgroundColor;
+    if (bg && bg !== 'transparent' && !/rgba\(\s*\d+,\s*\d+,\s*\d+,\s*0\s*\)/.test(bg)) { ctx.fillStyle = bg; gifRR(ctx, x, y, w, h, rad); ctx.fill(); }
+    const bw = [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth].map((v) => (parseFloat(v) || 0) * ls), bc = [cs.borderTopColor, cs.borderRightColor, cs.borderBottomColor, cs.borderLeftColor];
+    if (cs.borderTopStyle !== 'none' || cs.borderLeftStyle !== 'none') {
+      if (bw[0] > 0 && bw[0] === bw[1] && bw[1] === bw[2] && bw[2] === bw[3]) { ctx.strokeStyle = bc[0]; ctx.lineWidth = bw[0]; gifRR(ctx, x + bw[0] / 2, y + bw[0] / 2, w - bw[0], h - bw[0], rad); ctx.stroke(); }
+      else {
+        if (bw[0] > 0) { ctx.fillStyle = bc[0]; ctx.fillRect(x, y, w, bw[0]); }
+        if (bw[2] > 0) { ctx.fillStyle = bc[2]; ctx.fillRect(x, y + h - bw[2], w, bw[2]); }
+        if (bw[3] > 0) { ctx.fillStyle = bc[3]; ctx.fillRect(x, y, bw[3], h); }
+        if (bw[1] > 0) { ctx.fillStyle = bc[1]; ctx.fillRect(x + w - bw[1], y, bw[1], h); }
+      }
+    }
+    for (const nd of el.childNodes) {
+      if (nd.nodeType !== 3 || !/\S/.test(nd.nodeValue)) continue;
+      ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${(parseFloat(cs.fontSize) || 12) * ls}px ${cs.fontFamily}`;
+      ctx.fillStyle = cs.color;
+      const up = cs.textTransform === 'uppercase', re = /\S+/g;
+      let m;
+      while ((m = re.exec(nd.nodeValue))) {
+        rng.setStart(nd, m.index); rng.setEnd(nd, m.index + m[0].length);
+        const rc = rng.getClientRects()[0];
+        if (rc && rc.width > 0) ctx.fillText(up ? m[0].toUpperCase() : m[0], X(rc.left), Y(rc.top + rc.height / 2));
+      }
+    }
+  }
+  ctx.restore();
+}
+// The map as the page shows it: every canvas (basemap, model field, contours, boundaries) and map tile, in the page's own stacking order. The hazard outline and its labels are left out.
+function gifMapLayers() {
+  const mapEl = $('#map'), out = [];
+  [...mapEl.querySelectorAll('canvas, img.leaflet-tile')].forEach((el, n) => {
+    if (el.closest('.leaflet-hz-pane, .leaflet-control-container, .leaflet-marker-pane, .leaflet-tooltip-pane, .leaflet-popup-pane, .leaflet-shadow-pane')) return;
+    if (el.tagName === 'CANVAS' ? !(el.width && el.height) : !(el.complete && el.naturalWidth)) return;
+    let op = 1, hide = false;
+    const z = [];
+    for (let e = el; e && e !== mapEl; e = e.parentElement) {
+      const cs = getComputedStyle(e);
+      if (cs.display === 'none' || cs.visibility === 'hidden') { hide = true; break; }
+      op *= parseFloat(cs.opacity);
+      if (e.classList.contains('leaflet-pane')) z.unshift(cs.zIndex === 'auto' ? 0 : +cs.zIndex);
+    }
+    if (!hide && op > 0) out.push({ el, op, z, n });
+  });
+  out.sort((a, b) => { for (let i = 0; i < Math.max(a.z.length, b.z.length); i++) { const d = (a.z[i] || 0) - (b.z[i] || 0); if (d) return d; } return a.n - b.n; });
+  return out;
+}
+// geometry shared by every frame of one export
+function gifGeom(wpx) {
+  const mr = $('#map').getBoundingClientRect(), mapW = Math.round(mr.width), mapH = Math.round(mr.height);
+  const W = Math.max(240, Math.min(wpx, mapW)), k = W / mapW, s = clamp(W / 1000, 0.8, 1.35), wide = W >= 560;
+  const hh = Math.round((wide ? 68 : 84) * s), ft = Math.round(26 * s), mh = Math.round(mapH * k);
+  return { W, H: hh + mh + ft, k, s, wide, hh, ft, mh, mapW, mapH, mr };
+}
+async function gifCompose(ctx, g, ti, pos, n) {
+  const th = { bg: gifCss('--surface', '#fff'), text: gifCss('--text', '#111'), muted: gifCss('--muted', '#667'), line: gifCss('--border', '#ccd'), accent: gifCss('--accent', '#26d'), map: gifCss('--map-bg', '#cdd5da') };
+  const { W, H, k, s, hh, ft, mh } = g, tx = gifFrameText(ti), fam = getComputedStyle(document.body).fontFamily;
+  const F = (w, p) => (q) => `${w} ${q}px ${fam}`;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.fillStyle = th.map; ctx.fillRect(0, 0, W, H);
+  // map
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, hh, W, mh); ctx.clip();
+  const now = $('#map').getBoundingClientRect();
+  if (Math.round(now.width) !== g.mapW || Math.round(now.height) !== g.mapH) throw new Error('The window was resized during the export. Run it again without resizing.');
+  for (const L of gifMapLayers()) {
+    const r = L.el.getBoundingClientRect();
+    ctx.globalAlpha = L.op;
+    ctx.drawImage(L.el, (r.left - now.left) * k, hh + (r.top - now.top) * k, r.width * k, r.height * k);
+  }
+  ctx.restore();
+  ctx.globalAlpha = 1;
+  const lr = $('#legend').getBoundingClientRect(), ls = clamp(k, 0.8, 1.4);
+  await gifDrawLegend(ctx, (lr.left - now.left) * k, hh + (lr.bottom - now.top) * k, ls, W - 2 * (lr.left - now.left) * k);
+  // title band
+  ctx.globalAlpha = 1; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  ctx.fillStyle = th.bg; ctx.fillRect(0, 0, W, hh);
+  ctx.fillStyle = th.line; ctx.fillRect(0, hh - 1, W, 1);
+  const pad = Math.round(12 * s);
+  if (g.wide) {
+    const gap = 16 * s;
+    ctx.textAlign = 'right';
+    ctx.fillStyle = th.text; gifFit(ctx, tx.valid, F('700'), 19 * s, W * 0.5, 11); const vw = ctx.measureText(tx.valid).width; ctx.fillText(tx.valid, W - pad, hh * 0.27);
+    ctx.fillStyle = th.muted; gifFit(ctx, tx.local, F('500'), 13 * s, W * 0.5, 9); const lw = ctx.measureText(tx.local).width; ctx.fillText(tx.local, W - pad, hh * 0.56);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = th.text; gifFit(ctx, tx.title, F('700'), 19 * s, W - 2 * pad - vw - gap, 11); ctx.fillText(tx.title, pad, hh * 0.27);
+    ctx.fillStyle = th.muted; gifFit(ctx, tx.mode, F('500'), 13 * s, W - 2 * pad - lw - gap, 9); ctx.fillText(tx.mode, pad, hh * 0.56);
+    gifFit(ctx, tx.init, F('500'), 13 * s, W - 2 * pad, 9); ctx.fillText(tx.init, pad, hh * 0.82);
+  } else {
+    ctx.fillStyle = th.text; gifFit(ctx, tx.title, F('700'), 16 * s, W - 2 * pad, 10); ctx.fillText(tx.title, pad, hh * 0.19);
+    ctx.fillStyle = th.muted; const mi = tx.mode + ' \u00b7 ' + tx.init; gifFit(ctx, mi, F('500'), 12 * s, W - 2 * pad, 8); ctx.fillText(mi, pad, hh * 0.41);
+    ctx.fillStyle = th.text; gifFit(ctx, tx.valid, F('700'), 16 * s, W - 2 * pad, 10); ctx.fillText(tx.valid, pad, hh * 0.63);
+    ctx.fillStyle = th.muted; gifFit(ctx, tx.local, F('500'), 12 * s, W - 2 * pad, 8); ctx.fillText(tx.local, pad, hh * 0.84);
+  }
+  // credit band with a progress strip along its bottom edge
+  const fy = hh + mh;
+  ctx.textAlign = 'left';
+  ctx.fillStyle = th.bg; ctx.fillRect(0, fy, W, ft);
+  ctx.fillStyle = th.line; ctx.fillRect(0, fy, W, 1);
+  const bar = Math.max(2, Math.round(3 * s)), ty = fy + (ft - bar) / 2 + 0.5;
+  const attr = 'Data: NOAA HRRR, RRFS · ' + (BASES[S.base].vector ? 'Map: Natural Earth, US Census Bureau' : String(BASES[S.base].attr || '').replace(/&copy;/g, '©'));
+  ctx.fillStyle = th.text; gifFit(ctx, GIF_CREDIT, F('700'), 12.5 * s, W - 2 * pad, 8);
+  const cw = ctx.measureText(GIF_CREDIT).width;
+  ctx.fillText(GIF_CREDIT, pad, ty);
+  ctx.fillStyle = th.muted; ctx.textAlign = 'right';
+  const room = W - 2 * pad - cw - 14 * s;
+  if (room > 80 * s) { gifFit(ctx, attr, F('500'), 11 * s, room, 8); if (ctx.measureText(attr).width <= room) ctx.fillText(attr, W - pad, ty); }
+  ctx.fillStyle = th.line; ctx.fillRect(0, fy + ft - bar, W, bar);
+  ctx.fillStyle = th.accent; ctx.fillRect(0, fy + ft - bar, Math.max(2, W * (pos + 1) / n), bar);
+  ctx.textAlign = 'left';
+}
+async function gifShow(ti) {
+  S.ti = ti;
+  await render();
+  for (let w = 0; w < 400 && $('#mapwrap').classList.contains('busy'); w++) await new Promise((r) => setTimeout(r, 50));          // another render may still be in flight
+  if (S.ti !== ti) throw new Error('The time was changed during the export.');
+  const lt = $('#legend .lt');
+  if (lt && /^Could not load/.test(lt.textContent)) throw new Error(lt.textContent + ': ' + (($('#legend .cov') || {}).textContent || ''));
+}
+async function gifWaitBase() {
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  for (let w = 0; w < 160 && baseLayer && baseLayer._loading; w++) await new Promise((r) => setTimeout(r, 50));
+}
+const gifTick = () => new Promise((r) => setTimeout(r, 0));          // lets the page paint the progress bar and the cancel button work
+function gifProgress(frac, text) { $('#gifBar').style.width = Math.round(clamp(frac, 0, 1) * 100) + '%'; $('#gifBusyText').textContent = text; }
+function gifFrameList(o) {
+  const a = clamp(o.from | 0, 0, S.times.length - 1), b = clamp(o.to | 0, 0, S.times.length - 1), st = Math.max(1, o.step | 0), L = [];
+  for (let i = Math.min(a, b); i <= Math.max(a, b); i += st) L.push(i);
+  return L;
+}
+// opts: from, to (indexes into S.times), step, delay (1/100 s), hold (1/100 s on the last frame), width (px), quality ('max' | 'opt' | 'small')
+async function gifExport(opts) {
+  if (GF.busy) throw new Error('An export is already running.');
+  const o = Object.assign({ from: 0, to: S.times.length - 1, step: 1, delay: 50, hold: 150, width: 960, quality: 'opt' }, opts || {});
+  const list = gifFrameList(o);
+  if (list.length < 2) throw new Error('Pick at least two hours.');
+  GF.busy = true; GF.cancel = false;
+  const keepTi = S.ti;
+  stopPlay(); closePops();
+  $('#gifBusy').hidden = false; $('#gifCancel').disabled = false; $('#gifBusyTitle').textContent = 'Making your GIF';
+  let res = null, err = null;
+  try {
+    const g = gifGeom(o.width);
+    const cv = document.createElement('canvas'); cv.width = g.W; cv.height = g.H;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    await gifWaitBase();
+    // pass 1: a handful of evenly spaced hours give the colour palette that every frame will share
+    const ns = Math.min(8, list.length), H = gifHistNew();
+    for (let q = 0; q < ns; q++) {
+      if (GF.cancel) throw new Error('cancelled');
+      const pos = Math.round(q * (list.length - 1) / Math.max(1, ns - 1));
+      gifProgress(0.04 * q / ns, `Choosing colors (${q + 1} of ${ns})…`);
+      await gifShow(list[pos]); await gifCompose(ctx, g, list[pos], pos, list.length);
+      gifHistAdd(H, ctx.getImageData(0, 0, g.W, g.H).data, 2);
+      await gifTick();
+    }
+    const pl = gifPalette(H, 255, 0.5), lut = gifLut(pl.pal, pl.n, H), d = GIF_QUAL[o.quality] != null ? GIF_QUAL[o.quality] : 2, close = d > 0 ? gifClose(pl.pal, pl.n, d) : null;
+    const wr = gifWriter(g.W, g.H, pl.pal, 0), idx = new Uint8Array(g.W * g.H), t0 = performance.now();
+    // pass 2: every frame, in order
+    for (let q = 0; q < list.length; q++) {
+      if (GF.cancel) throw new Error('cancelled');
+      const eta = q ? Math.round((performance.now() - t0) / q * (list.length - q) / 1000) : 0;
+      gifProgress(0.05 + 0.93 * q / list.length, `Frame ${q + 1} of ${list.length} · ${(wr.bytes / 1048576).toFixed(1)} MB so far${eta > 2 ? ` · about ${eta} s left` : ''}`);
+      await gifShow(list[q]); await gifCompose(ctx, g, list[q], q, list.length);
+      gifIndex(ctx.getImageData(0, 0, g.W, g.H).data, lut, idx);
+      wr.add(idx, o.delay + (q === list.length - 1 ? o.hold : 0), close);
+      await gifTick();
+    }
+    gifProgress(0.99, 'Finishing…');
+    const blob = new Blob(wr.end(), { type: 'image/gif' });
+    res = { blob, frames: list.length, w: g.W, h: g.H, bytes: blob.size, colors: pl.n, list };
+  } catch (e) { err = e; }
+  finally {
+    gifSvgCache.clear();
+    GF.busy = false;
+    $('#gifBusy').hidden = true;
+    S.ti = keepTi;
+    try { await render(); } catch (e) { /* the page shows its own error */ }
+  }
+  if (err) throw err;
+  return res;
+}
+const gifTimeLabel = (t) => { const d = new Date(t), z = gifZ(t); return `${d.toLocaleString(undefined, { weekday: 'short', hour: 'numeric' })} · ${z.z} ${z.md}`; };
+function gifOptions() {
+  return { from: +$('#selGifFrom').value, to: +$('#selGifTo').value, step: +$('#selGifStep').value, delay: +$('#selGifSpeed').value, width: GIF_SIZES[$('#selGifSize').value], quality: $('#selGifQual').value };
+}
+function gifSummary() {
+  const o = gifOptions(), n = gifFrameList(o).length, g = gifGeom(o.width);
+  const slow = n > 72 || n * g.W * g.H > 120e6;
+  $('#gifSummary').innerHTML = `<b>${n} frame${n === 1 ? '' : 's'}</b> &middot; ${g.W}&times;${g.H} px` +
+    (slow ? '<br><span class="gifwarn">That is a lot of picture. Try a larger step or a smaller size to keep the file easy to share.</span>' : '');
+  $('#btnGifMake').disabled = n < 2 || GF.busy;
+}
+function gifOpen() {
+  const n = S.times.length;
+  for (const id of ['#selGifFrom', '#selGifTo']) {
+    const sel = $(id), keep = sel.value;
+    if (sel.options.length !== n) {
+      sel.innerHTML = S.times.map((t, i) => `<option value="${i}">${gifTimeLabel(t)}</option>`).join('');
+      sel.value = id === '#selGifFrom' ? String(pickStartTime()) : String(n - 1);
+    } else if (keep !== '') sel.value = keep;
+  }
+  gifSummary();
+}
+async function gifMake() {
+  const o = gifOptions();
+  $('#btnGifMake').disabled = true;
+  let r;
+  try { r = await gifExport(o); }
+  catch (e) {
+    if (String(e.message) !== 'cancelled') toast(/SecurityError|tainted|insecure/i.test(e.name + e.message) ? 'The browser would not let the page read the basemap tiles. Choose a vector basemap in Display and try again.' : 'GIF export failed: ' + (e.message || e));
+    gifSummary(); if (openPop !== 'gif') togglePop('gif');
+    return;
+  }
+  if (GF.url) URL.revokeObjectURL(GF.url);
+  GF.url = URL.createObjectURL(r.blob);
+  const c = S.man.models[S.mode === 'rrfs' ? 'rrfs' : 'hrrr'] || S.man.models.hrrr || S.man.models.rrfs, cyc = c ? new Date(c.cycle) : new Date();
+  const ymdh = `${cyc.getUTCFullYear()}${String(cyc.getUTCMonth() + 1).padStart(2, '0')}${String(cyc.getUTCDate()).padStart(2, '0')}${String(cyc.getUTCHours()).padStart(2, '0')}`;
+  GF.name = `winter-wx_${String(S.product).replace(/[^\w-]/g, '')}_${S.mode}_init${ymdh}Z_${r.frames}fr.gif`;
+  $('#gifPrev').src = GF.url; $('#gifPrev').width = r.w; $('#gifPrev').height = r.h;
+  const dl = $('#gifDl'); dl.href = GF.url; dl.download = GF.name;
+  $('#gifMeta').innerHTML = `${r.frames} frames &middot; ${r.w}&times;${r.h} px &middot; <b>${r.bytes >= 1048576 ? (r.bytes / 1048576).toFixed(1) + ' MB' : Math.round(r.bytes / 1024) + ' KB'}</b>`;
+  $('#gifResult').hidden = false;
+  gifSummary();
+  if (openPop !== 'gif') togglePop('gif');
+  WX.lastGif = r;
+}
+// </gif-ui>
 
 // ================================================================================== UI
 const POPULAR = ['v_rb', 'v_snow', 'v_crystal', 'v_snowlik', 'v_q6', 't2m', 'v_ptrefl'];          // listed first in the product menu
@@ -2360,7 +2854,7 @@ function moveProd(d) {
   prodSel = (prodSel + d + n) % n; markProd(true);
 }
 // ---- dropdown panels. One is open at a time; they close on an outside click, on Escape, and when their choice is made.
-const POPS = { product: ['#btnProduct', '#popProduct'], info: ['#btnInfo', '#popInfo'], layers: ['#btnLayers', '#popLayers'], display: ['#btnDisplay', '#popDisplay'], haz: ['#btnHaz', '#popHaz'] };
+const POPS = { product: ['#btnProduct', '#popProduct'], info: ['#btnInfo', '#popInfo'], layers: ['#btnLayers', '#popLayers'], display: ['#btnDisplay', '#popDisplay'], haz: ['#btnHaz', '#popHaz'], gif: ['#btnGif', '#popGif'] };
 let openPop = null;
 const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
 function closePops() {
@@ -2380,6 +2874,7 @@ function togglePop(name) {
     pop.style.left = Math.max(8, Math.min(br.left - wr.left, wr.width - pop.offsetWidth - 8)) + 'px';
   }
   if (name === 'haz') hzOpen();
+  if (name === 'gif') gifOpen();
   if (name === 'product') {
     $('#prodQ').value = ''; fillProducts();
     if (!matchMedia('(pointer: coarse)').matches) $('#prodQ').focus();
@@ -2624,6 +3119,9 @@ function wire() {
   for (const k of Object.keys(POPS)) $(POPS[k][0]).addEventListener('click', () => togglePop(k));
   document.querySelectorAll('.popclose').forEach((b) => b.addEventListener('click', closePops));
   $('#scrim').addEventListener('click', closePops);
+  for (const id of ['#selGifFrom', '#selGifTo', '#selGifStep', '#selGifSpeed', '#selGifSize', '#selGifQual']) $(id).addEventListener('change', gifSummary);
+  $('#btnGifMake').addEventListener('click', gifMake);
+  $('#gifCancel').addEventListener('click', () => { GF.cancel = true; $('#gifCancel').disabled = true; $('#gifBusyTitle').textContent = 'Stopping\u2026'; });
   document.addEventListener('pointerdown', (e) => {          // a click anywhere else puts the open panel away
     if (!openPop || e.target.closest('.pop') || e.target.closest(POPS[openPop][0])) return;
     closePops();
@@ -2672,6 +3170,7 @@ function wire() {
     if (b.dataset.act === 'clear') hzClearFocus(); else hzGo(+b.dataset.t, b.dataset.k, b.dataset.m);
   });
   document.addEventListener('keydown', (e) => {
+    if (GF.busy) { if (e.key === 'Escape') { GF.cancel = true; } e.preventDefault(); return; }
     if ((e.key === 'k' && (e.ctrlKey || e.metaKey)) || (e.key === '/' && !/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName))) { if (openPop !== 'product') togglePop('product'); else $('#prodQ').focus(); e.preventDefault(); return; }
     if (e.key === 'Escape' && openPop) { const b = $(POPS[openPop][0]); closePops(); b.focus(); return; }
     if (e.key === 'Escape' && HZ.focus && !/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) { hzClearFocus(); return; }
@@ -2684,5 +3183,5 @@ function wire() {
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 // exposed for tests and for poking around in the console
-window.WX = { getMap: () => map, S, HZ, hzUpdate, hzWhere, hzCtx, hzGo, hzClearFocus, hzLayer: () => hzLayer, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
+window.WX = { gifExport, gifPalette, gifDrawLegend, gifCompose, gifGeom, drawCrystalLegend, GF, getMap: () => map, S, HZ, hzUpdate, hzWhere, hzCtx, hzGo, hzClearFocus, hzLayer: () => hzLayer, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
 })();

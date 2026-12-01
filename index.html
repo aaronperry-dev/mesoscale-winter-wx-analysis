@@ -80,6 +80,10 @@
       <span class="lab">&nbsp;</span>
       <button id="btnDisplay" type="button" class="dd" aria-haspopup="dialog" aria-expanded="false" aria-controls="popDisplay">Display</button>
     </div>
+    <div class="ctl popwrap">
+      <span class="lab">&nbsp;</span>
+      <button id="btnGif" type="button" class="dd" aria-haspopup="dialog" aria-expanded="false" aria-controls="popGif" title="Save the animation as a GIF">GIF</button>
+    </div>
   </div>
 
   <div id="mapwrap">
@@ -132,6 +136,27 @@
       </div>
     </div>
 
+    <div id="popGif" class="pop pop-gif" role="dialog" aria-label="Animated GIF" hidden>
+      <div class="pophead"><b>Animated GIF</b><button type="button" class="quiet popclose" aria-label="Close">Done</button></div>
+      <p class="gifnote">Saves the map as it looks now, one frame per hour, with the product title, the model init time, the valid time on every frame and a credit line.</p>
+      <label class="frow"><span>From</span><select id="selGifFrom" aria-label="First hour"></select></label>
+      <label class="frow"><span>To</span><select id="selGifTo" aria-label="Last hour"></select></label>
+      <label class="frow"><span>Every</span>
+        <select id="selGifStep" aria-label="Hours between frames"><option value="1" selected>1 hour</option><option value="2">2 hours</option><option value="3">3 hours</option><option value="6">6 hours</option></select></label>
+      <label class="frow"><span>Speed</span>
+        <select id="selGifSpeed" aria-label="Frame speed"><option value="80">Slow</option><option value="50" selected>Normal</option><option value="30">Fast</option><option value="15">Very fast</option></select></label>
+      <label class="frow"><span>Size</span>
+        <select id="selGifSize" aria-label="Picture size"><option value="s">Small (640 px wide)</option><option value="m" selected>Medium (960 px)</option><option value="l">Large (1280 px)</option><option value="f">Full (as on screen)</option></select></label>
+      <label class="frow"><span>Quality</span>
+        <select id="selGifQual" aria-label="Quality"><option value="opt" selected>Optimized (looks lossless)</option><option value="max">Maximum (largest file)</option><option value="small">Smaller file</option></select></label>
+      <p id="gifSummary" class="gifsum"></p>
+      <button type="button" id="btnGifMake" class="on gifmake">Make GIF</button>
+      <div id="gifResult" hidden>
+        <img id="gifPrev" alt="Preview of the animated GIF">
+        <div id="gifMeta" class="gifmeta"></div>
+        <a id="gifDl" class="gifdl" href="#" download="winter-wx.gif">Download GIF</a>
+      </div>
+    </div>
     <div id="popDisplay" class="pop pop-display" role="dialog" aria-label="Display" hidden>
       <div class="pophead"><b>Display</b><button type="button" class="quiet popclose" aria-label="Close">Done</button></div>
       <label class="frow"><span>Opacity</span>
@@ -163,7 +188,8 @@
         <li><b>Hover</b> over the map to see the value of the grid cell under the cursor. On a phone, tap the map. A tap also opens a point forecast.</li>
         <li><b>Left and right arrows</b> step through time; <kbd>Space</kbd> plays.</li>
         <li>Extra dropdowns (window, snow ratio, snow chance) appear when the product uses them.</li>
-        <li><b>Winter hazards</b> flags snow, wind, squalls, flash freeze, ice and more at any hour of the forecast, for the map view and the model you chose. Click it for when each starts, peaks and ends; click a time to jump there, or <b>Show on map</b> to outline where it is flagged at that hour (Esc clears the outline). Only the contiguous US is flagged; hazards in Canada or over the ocean are outlined with dashes but not counted.</li>
+        <li><b>Winter hazards</b> flags snow, wind, squalls, flash freeze, ice and more at any hour of the forecast, for the map view and the model you chose. Click it for when each starts, peaks and ends; click a time to jump there, or <b>Show on map</b> to outline where it is flagged at that hour (Esc clears the outline). Wind and gust hazards carry a Beaufort wind scale tag (gale, storm or hurricane force). Only the contiguous US is flagged; hazards in Canada or over the ocean are outlined with dashes but not counted.</li>
+        <li><b>GIF</b> saves the animation as an animated GIF: pick the first and last hour, how many hours between frames, the speed, the size and the quality, then Make GIF. Every frame carries the product title, the model init time, that frame&rsquo;s valid time, the legend and a credit line. Colors are shared by all frames and only the parts of the map that change are stored, so the file stays small without visible loss.</li>
       </ul>
       <h4>Sources</h4>
       <p class="note">Model data: NOAA/NCEP HRRR and RRFS from the NOAA Open Data Dissemination program on AWS, refreshed about hourly. Both run on the same 3 km Lambert grid, so the blend compares identical cells.</p>
@@ -172,6 +198,15 @@
     </div>
   </dialog>
 </div>
+  <div id="gifBusy" role="alertdialog" aria-labelledby="gifBusyTitle" hidden>
+    <div class="gifcard">
+      <b id="gifBusyTitle">Making your GIF</b>
+      <div class="gifbar"><i id="gifBar"></i></div>
+      <div id="gifBusyText" class="gifsub">Starting&hellip;</div>
+      <button type="button" id="gifCancel">Cancel</button>
+    </div>
+  </div>
+
 <script src="leaflet.js?v=__V:leaflet.js__"></script>
 <script src="basemap.js?v=__V:basemap.js__"></script>
 <script src="app.js?v=__V:app.js__"></script>

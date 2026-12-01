@@ -299,3 +299,27 @@ button.lnk:hover:not(:disabled) { border: 0; }
 .hzshow { margin-left: auto; font-size: 12px; min-height: 0; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--accent); background: none; color: var(--accent); cursor: pointer; }
 .hzshow.on { background: var(--accent); color: #fff; }
 @media (max-width: 700px) { .hzfocus { left: 10px; top: 84px; right: 10px; max-width: calc(100% - 20px); } }
+/* wind scale tags (gale force, storm force, ...) */
+.hztag { font-style: normal; font-weight: 600; font-size: 11px; line-height: 1.5; padding: 0 6px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+.hzlines .hzstep { margin-left: 14px; } .hzlines .hzstep small { color: var(--muted); }
+#hzText.compact2 .hztag { display: none; }
+.hzpeak span { font-weight: 700; }
+
+/* ---- animated GIF export */
+.pop-gif { width: 340px; }
+.gifnote { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.4; }
+.gifsum { margin: 6px 0 10px; font-size: 12.5px; }
+.gifwarn { color: var(--warn); }
+.gifmake { width: 100%; min-height: 36px; font-weight: 700; }
+#gifResult { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+#gifPrev { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--map-bg); }
+.gifmeta { margin: 6px 0 8px; font-size: 12.5px; color: var(--muted); }
+.gifdl { display: block; text-align: center; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent-soft); color: var(--text); font-weight: 700; text-decoration: none; }
+.gifdl:hover { background: var(--accent); color: var(--accent-text); }
+#gifBusy { position: fixed; inset: 0; z-index: 3000; background: rgba(8, 12, 20, .12); display: flex; align-items: flex-start; justify-content: center; padding-top: 84px; cursor: progress; }
+#gifBusy[hidden] { display: none; }
+.gifcard { width: min(360px, calc(100% - 24px)); padding: 12px 14px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 10px 34px var(--shadow); display: flex; flex-direction: column; gap: 8px; cursor: default; }
+.gifbar { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; }
+.gifbar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .15s linear; }
+.gifsub { font-size: 12.5px; color: var(--muted); min-height: 1.3em; }
+.gifcard button { align-self: flex-end; }
