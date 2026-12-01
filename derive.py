@@ -2,7 +2,7 @@
 
 Input arrays are 2-D (ny, nx) float32 on the model grid, with these keys (units as delivered by the GRIB files):
 
-  surface:  sbcape J/kg (surface-based CAPE), mucape J/kg, ltng flashes/km2/5min, maxuvv m/s, refd263 dBZ and refmx263 dBZ (hourly maximum) (all optional), t2 K, d2 K (or rh2 %), ps Pa, zs m, u10 v10 gust m/s, mslp Pa, vis m, refc dBZ, pwat mm, snod m, fz m (0 degC isotherm),
+  surface:  tsfc K (skin temperature, optional), sbcape J/kg (surface-based CAPE), mucape J/kg, ltng flashes/km2/5min, maxuvv m/s, refd263 dBZ and refmx263 dBZ (hourly maximum) (all optional), t2 K, d2 K (or rh2 %), ps Pa, zs m, u10 v10 gust m/s, mslp Pa, vis m, refc dBZ, pwat mm, snod m, fz m (0 degC isotherm),
             crain csnow cicep cfrzr (0/1 flags), apcp1 mm (last hour), asnow m (accumulated since the start of the run)
   levels:   T[p] K, RH[p] %, OM[p] microbar/s  for p in LEVELS;  Z[p] m for p in Z_LEVELS;  U[p], V[p] m/s (grid-relative) for p in UV_LEVELS
   HYD:      {"cw","sn","gr","ci"} -> {p: kg/kg} for p in HYD_LEVELS: cloud water, snow, graupel, cloud ice mixing ratios (optional; the lightning ingredients are NaN without all four)
@@ -116,6 +116,7 @@ def derive(inp: dict, dx: float = 3000.0) -> dict:
     out["t2m"] = f(t2c)
     out["td2m"] = f(d2c)
     out["tw2m"] = f(prof["tw"][0])
+    out["tsfc"] = f(_get(inp, "tsfc", t2) - th.T0)                 # skin temperature (NaN where the model file lacks it)
     out["mslp"] = _get(inp, "mslp", t2) / 100.0
     out["terrain"] = (zs * M_TO_FT).astype(np.float32)
 

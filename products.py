@@ -141,6 +141,8 @@ PRODUCTS: list[Product] = [
     # ------------------------------------------------------------------------------------------- surface temperature
     P("t2m", "2 m temperature", "sfc", "°F", "u8", 0.5, -35, "Temp", -10, 60, contours=[[32, "32°F"]], decimals=0,
       why="The 32°F line separates frozen from liquid accumulation at the ground."),
+    P("tsfc", "Surface (skin) temperature", "sfc", "°F", "u8", 0.6, -45, "Temp", -10, 60, contours=[[32, "32°F"]], decimals=0,
+      why="The temperature of the ground, snow or water surface itself, not the air 2 m above it (the 2 m temperature is the one forecasts quote). On a clear, calm night the surface can be several degrees colder than the air, so frost, black ice and refreezing show first here; with sun, wind or falling snow the two stay close. Over snow cover it tends to stay at or below 32°F, the melting point. 32°F contour drawn."),
     P("td2m", "2 m dew point", "sfc", "°F", "u8", 0.5, -35, "Temp", -10, 60, contours=[[32, "32°F"]], decimals=0),
     P("tw2m", "2 m wet-bulb temperature", "sfc", "°F", "u8", 0.5, -35, "Temp", -10, 60, contours=[[32, "32°F"], [34, "34°F"]], decimals=0,
       why="Wet-bulb accounts for evaporative cooling; 32-34°F is the usual rain-snow transition, better than dry-bulb when the air is dry."),
@@ -292,7 +294,7 @@ _TWEAKS = {
     "band_n": dict(ramp="YlOrRd", breaks=[1, 2, 3, 4]),
     "mpv75": dict(center=0), "mpv87": dict(center=0),
     "refc": dict(clear_below=9),
-    "t2m": dict(vmin=-20, vmax=70), "td2m": dict(vmin=-20, vmax=70), "tw2m": dict(vmin=-20, vmax=70),
+    "t2m": dict(vmin=-20, vmax=70), "tsfc": dict(vmin=-20, vmax=70), "td2m": dict(vmin=-20, vmax=70), "tw2m": dict(vmin=-20, vmax=70),
 
     "thk1000500": dict(center=540), "thk1000850": dict(center=1300), "thk850700": dict(center=1540, contours=[[1500, "1500"], [1520, "1520"], [1540, "1540"], [1560, "1560"]]),
     "fgen": dict(center=0), "dthe": dict(center=0), "sq_dthe": dict(center=0), "fgen925": dict(center=0),

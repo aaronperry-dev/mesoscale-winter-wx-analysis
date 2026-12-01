@@ -1275,8 +1275,12 @@ function lgTicks(vmin, vmax, W) {
 function drawLegend(spec, sv, res) {
   const box = $('#legend');
   box.classList.toggle('interactive', S.product === 'v_snsq');
-  const title = `<div class="lt">${productTitle(spec)} <span class="lu">${spec.unit && spec.unit !== 'type' ? '(' + spec.unit + ')' : ''}</span></div>`;
   if (res.kind === 'crystal') { drawCrystalLegend(spec, res); return; }
+  // on a phone the legend is the title and the color bar; the notes, the data warning, the overlay key and the squall chips sit behind the little button (a dot on it means there is a warning)
+  const cov = coverageNote(res, spec), more = legendNote(spec) + cov + legendExtras(spec), min = S.legendMin && !GF.busy;
+  box.classList.toggle('min', min); box.classList.toggle('phoneint', !!more);          // taps are taken only on a phone, where the button is
+  const title = `<div class="lt"><span>${productTitle(spec)} <span class="lu">${spec.unit && spec.unit !== 'type' ? '(' + spec.unit + ')' : ''}</span></span>` +
+    (more ? `<button class="lmin pm noexport${cov ? ' warn' : ''}" id="lgMin" aria-label="${S.legendMin ? 'Show notes' : 'Hide notes'}" aria-expanded="${!S.legendMin}">${S.legendMin ? '&#9652;' : '&#9662;'}</button>` : '') + '</div>';
   let body = '';
   if (res.kind === 'type') {
     const items = [['rain', 'Rain'], ['snow', 'Snow'], ['sleet', 'Sleet'], ['zr', 'Freezing rain'], ['rain+snow', 'Rain/snow'], ['snow+sleet', 'Snow/sleet'], ['rain+sleet', 'Rain/sleet'], ['sleet+zr', 'Sleet/frz rain'], ['rain+zr', 'Rain/frz rain'], ['snow+zr', 'Snow/frz rain']];
@@ -1311,11 +1315,11 @@ function drawLegend(spec, sv, res) {
     const W = Math.max(200, Math.min(lgAvail(), 340)), tk = lgTicks(sv.vmin, sv.vmax, W), px = (v) => (v - sv.vmin) / (sv.vmax - sv.vmin) * W;
     const ticks = tk.map((o) => { const w = lgTextW(o.t, 11), x = Math.max(w / 2, Math.min(W - w / 2, px(o.v))); return `<i class="tk" style="left:${px(o.v).toFixed(1)}px"></i><span style="left:${x.toFixed(1)}px">${o.t}</span>`; });
     body = `<div class="lgbar" style="width:${W}px"><canvas id="lgCanvas" width="256" height="1"></canvas><div class="ticks abs">${ticks.join('')}</div></div>`;
-    box.innerHTML = title + body + legendNote(spec) + coverageNote(res, spec) + legendExtras(spec);
+    box.innerHTML = title + body + (more ? `<div class="lmore">${more}</div>` : '');
     box.querySelector('#lgCanvas').getContext('2d').putImageData(im, 0, 0);
     return;
   }
-  box.innerHTML = title + body + legendNote(spec) + coverageNote(res, spec) + legendExtras(spec);
+  box.innerHTML = title + body + (more ? `<div class="lmore">${more}</div>` : '');
 }
 // Crystal legend: one row per class (drawn icon, name, share of the snow cells). Click a row to isolate that class on the map and click again to clear it. Classes with no cell on the map
 // are dimmed. The little button at the right collapses the list to a strip of the classes that are present, which is what a phone wants.
@@ -1332,7 +1336,7 @@ function drawCrystalLegend(spec, res) {
       return `<button class="cr${present(k) ? '' : ' absent'}${only === k ? ' sel' : ''}" data-c="${k}" title="${c.label}: ${c.where.replace(/"/g, '&quot;')}" aria-pressed="${only === k}">${iconSvg(c.key, c.color, 24)}<span class="cn">${c.label}</span><span class="cp">${share(k)}</span></button>`;
     }).join('') + '</div>';
   }
-  const head = `<div class="lt"><span>${spec.label}</span><button class="lmin" id="lgMin" aria-label="${min ? 'Expand legend' : 'Collapse legend'}" aria-expanded="${!min}">${min ? '&#9652;' : '&#9662;'}</button></div>`;
+  const head = `<div class="lt"><span>${spec.label}</span><button class="lmin noexport" id="lgMin" aria-label="${min ? 'Expand legend' : 'Collapse legend'}" aria-expanded="${!min}">${min ? '&#9652;' : '&#9662;'}</button></div>`;
   const hint = min ? '' : `<div class="lnote">${n ? 'Share of snow cells. Click a class to show only it.' : 'No snow at this time.'}</div>`;
   box.innerHTML = head + body + hint + coverageNote(res, spec) + legendExtras(spec);
   box.classList.add('interactive');
@@ -2423,13 +2427,14 @@ function hzDrawFocus(fit) {
   }
   hzLayer.addTo(map);
   const n = r.nUs, nOut = outside.length, when = hzLong(S.ti), cname = HZ.us ? ' in the CONUS' : '', pl = (k) => `${k} block${k > 1 ? 's' : ''}`;
-  parts.push(`<i class="hzdot l${r.level || 1}"></i><b>${name}</b><span class="hzfm">${r.m.label}</span>`);
-  parts.push(`<span class="hzfn">${n ? `${pl(n)} of 24 km${cname} &middot; ${when}` : `none flagged${cname} at ${when}`}${nOut ? ` &middot; ${pl(nOut)} outside (dashed, not counted)` : ''}</span>`);
+  const same = r.m.label.toLowerCase().startsWith(name.toLowerCase().replace(/s$/, ''));          // the measure's name is the hazard's name: say it once
+  parts.push(`<i class="hzdot l${r.level || 1}"></i><b>${name}</b>${same ? '' : `<span class="hzfm">${r.m.label}</span>`}`);
+  parts.push(`<span class="hzfn">${n ? `<b class="hzn">${pl(n)}</b><span class="hzmore"> of 24 km${cname} &middot; ${when}${nOut ? ` &middot; ${pl(nOut)} outside (dashed, not counted)` : ''}</span>` : `<b class="hzn">none flagged</b><span class="hzmore">${cname} at ${when}</span>`}</span>`);
   if (r.m.beau && n) {          // how many of the CONUS blocks are at each step of the wind scale right now, strongest first
     const cnt = {};
     r.vals.forEach((v, k) => { const t = r.inUs[k] ? hzWindTag(v) : null; if (t) cnt[t.name] = (cnt[t.name] || 0) + 1; });
     const txt = HZ_WIND_SCALE.slice().reverse().filter((t) => cnt[t.name]).map((t) => `${t.name} ${cnt[t.name]}`).join(' &middot; ');
-    if (txt) parts.push(`<span class="hzfn">${txt}</span>`);
+    if (txt) parts.push(`<span class="hzfn hzmore">${txt}</span>`);
   }
   const row = g && g.rows.find((o) => o.m.key === r.m.key);
   if (row && row.peakTi >= 0 && row.peakTi !== S.ti) parts.push(`<button type="button" class="lnk" data-act="peak" data-t="${row.peakTi}" data-k="${r.m.prod}" data-m="${r.m.key}">Go to peak</button>`);
@@ -2674,10 +2679,10 @@ async function gifDrawLegend(ctx, ox, oyBottom, ls, maxW) {
   if (!r0.width || !r0.height) return;
   if (r0.width * ls > maxW) ls = maxW / r0.width;
   let trim = 0;          // room taken by screen-only parts (the squall chips) at the bottom of the card: the exported card is that much shorter
-  const skip = [...box.querySelectorAll('.noexport')];
+  const skip = [...box.querySelectorAll('.lmore > .noexport')];
   if (skip.length) {
     const padB = parseFloat(getComputedStyle(box).paddingBottom) || 0;
-    const keep = [...box.children].filter((c) => !c.classList.contains('noexport') && c.getBoundingClientRect().height > 0);
+    const keep = [...box.querySelectorAll(':scope > *, .lmore > *')].filter((c) => !c.classList.contains('lmore') && !c.classList.contains('noexport') && c.getBoundingClientRect().height > 0);
     if (keep.length) trim = Math.max(0, r0.bottom - padB - Math.max(...keep.map((c) => c.getBoundingClientRect().bottom)) - 0) - 0;
     if (trim > 0 && skip.every((c) => c.getBoundingClientRect().top >= Math.max(...keep.map((k) => k.getBoundingClientRect().bottom)) - 1)) trim = Math.max(0, r0.bottom - padB - Math.max(...keep.map((c) => c.getBoundingClientRect().bottom)));
     else trim = 0;
@@ -3397,7 +3402,12 @@ function wire() {
   $('#legend').addEventListener('click', (e) => {
     const chip = e.target.closest('.lgchip');
     if (chip) { const k = chip.dataset.k; S.sqLines[k] = !S.sqLines[k]; render(); saveHash(); return; }
-    if (e.target.closest('#lgMin')) { S.legendMin = !S.legendMin; if (S.cur && S.cur.kind === 'crystal') drawCrystalLegend(productSpec(S.product), S.cur); return; }
+    if (e.target.closest('#lgMin')) {
+      S.legendMin = !S.legendMin;
+      if (S.cur && S.cur.kind === 'crystal') drawCrystalLegend(productSpec(S.product), S.cur);
+      else { const b = $('#lgMin'); $('#legend').classList.toggle('min', S.legendMin); b.innerHTML = S.legendMin ? '&#9652;' : '&#9662;'; b.setAttribute('aria-expanded', String(!S.legendMin)); b.setAttribute('aria-label', S.legendMin ? 'Show notes' : 'Hide notes'); }
+      return;
+    }
     const b = e.target.closest('.cr');
     if (!b) return;
     const c = +b.dataset.c;

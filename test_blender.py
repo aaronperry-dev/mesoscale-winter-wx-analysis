@@ -1453,3 +1453,31 @@ def test_gif_can_outline_a_winter_hazard_on_every_frame_and_leaves_it_off_by_def
     assert "await gifWaitHaz()" in js and "hzStart()" in js.split("async function gifWaitHaz", 1)[1].split("\n}\n", 1)[0]          # waits for the scan rather than drawing half of it
     shapes = js.split("function hzFocusShapes", 1)[1].split("\nfunction hzDrawFocus", 1)[0]
     assert "rings[r.levels[k]]" in shapes and "outside" in shapes          # blocks sorted by level, the ones outside the CONUS kept apart
+
+
+def test_surface_skin_temperature_is_its_own_product_apart_from_the_2m_temperature():
+    keys = {p.key: p for p in products.PRODUCTS}
+    assert keys["tsfc"].group == "sfc" and keys["tsfc"].unit == "°F" and keys["tsfc"].key != "t2m"
+    assert ("tsfc", "TMP", "surface", "inst") in build.SFC_FIELDS and "tsfc" not in build.ESSENTIAL          # the level text differs from the 2 m field, and a file without it still builds
+    assert next(f for f in build.SFC_FIELDS if f[0] == "t2")[2] == "2 m above ground"
+    # the stored range covers winter ground temperatures (about -45 to 107 F) and a Kelvin skin value comes out in Fahrenheit apart from t2m
+    p = keys["tsfc"]
+    assert p.vmin == -20 and p.vmax == 70
+    inp = _derive_inputs()
+    inp["tsfc"] = np.full(inp["t2"].shape, 268.15, np.float32)                                # -5 C = 23 F
+    out = dv.derive(inp)
+    assert np.allclose(out["tsfc"], 23.0, atol=0.01) and not np.allclose(out["tsfc"], out["t2m"])
+    del inp["tsfc"]
+    assert np.isnan(dv.derive(inp)["tsfc"]).all()                                                # missing in the file: no data, not zero
+
+
+def test_phone_legend_keeps_title_and_bar_and_puts_the_words_behind_a_button():
+    js, css = _js(), open("style.css").read()
+    leg = js.split("function drawLegend", 1)[1].split("\n// Crystal legend", 1)[0]
+    assert 'class="lmore"' in leg and leg.count('class="lmore"') == 2                         # both builders (bar and swatches) put notes, warning, overlay key and chips in one block
+    assert "legendNote(spec) + cov + legendExtras(spec)" in leg and "noexport" in leg           # the button is for the screen, not the GIF
+    assert "#legend.min .lmore { display: none; }" in css and "#legend.phoneint { pointer-events: auto; }" in css
+    assert "@media (min-width: 761px) { #legend .lmin.pm { display: none; } }" in css          # no button on a desktop
+    assert "GF.busy" in leg                                                                     # an export always draws the whole legend
+    assert ".hzfocus .hzfm, .hzfocus .hzmore { display: none; }" in css                       # one-line hazard card on a phone
+    assert "legendMin: !!(window.matchMedia" in js                                              # starts collapsed on a phone

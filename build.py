@@ -123,6 +123,7 @@ MODELS = {
 SFC_FIELDS = [
     ("t2", "TMP", "2 m above ground", "inst"), ("d2", "DPT", "2 m above ground", "inst"), ("rh2", "RH", "2 m above ground", "inst"),
     ("u10", "UGRD", "10 m above ground", "inst"), ("v10", "VGRD", "10 m above ground", "inst"), ("gust", "GUST", "surface", "inst"),
+    ("tsfc", "TMP", "surface", "inst"),          # the skin (surface) temperature: the ground, snow or water itself, not the air 2 m above it. Optional
     ("ps", "PRES", "surface", "inst"), ("zs", "HGT", "surface", "inst"), ("mslp", None, "mean sea level", "inst"),
     ("vis", "VIS", "surface", "inst"), ("refc", "REFC", "entire atmosphere*", "inst"), ("pwat", "PWAT", "entire atmosphere*", "inst"),
     ("snod", "SNOD", "surface", "inst"), ("fz", "HGT", "0C isotherm", "inst"),

@@ -338,3 +338,20 @@ button.lnk:hover:not(:disabled) { border: 0; }
 #legend .lgchips > span { color: var(--muted); margin-right: 2px; }
 #legend .lgchip { min-height: 24px; padding: 0 8px; border-radius: 12px; font-size: 11px; background: var(--surface); }
 #legend .lgchip.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+
+/* ---- phones: fewer words on the map. The legend keeps its title and color bar; notes, warnings, overlay key and chips open with the button. The hazard card is one line. */
+#legend .lmin.warn { position: relative; }
+#legend .lmin.warn::after { content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+@media (min-width: 761px) { #legend .lmin.pm { display: none; } }
+@media (max-width: 760px) {
+  #legend.min .lmore { display: none; }
+  #legend .lt { margin-bottom: 2px; }
+  #legend .lt .lmin { margin: -3px -4px -3px 0; }
+  .hzfocus { flex-wrap: nowrap; gap: 4px 7px; padding: 4px 4px 4px 10px; font-size: 12.5px; white-space: nowrap; width: auto; max-width: calc(100% - 20px); }
+  .hzfocus .hzfm, .hzfocus .hzmore { display: none; }
+  .hzfocus .hzfn { font-size: 12px; }
+  .hzfocus .lnk { white-space: nowrap; font-size: 12px; }
+  .hzfocus > b { overflow: hidden; text-overflow: ellipsis; }
+}
+.hzfocus .hzn { font-weight: 500; }
+@media (max-width: 760px) { #legend.phoneint { pointer-events: auto; } #legend { max-height: calc(100% - 24px); overflow-y: auto; } }

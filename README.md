@@ -98,7 +98,7 @@ HRRR and RRFS CONUS use the same 3 km Lambert grid, so blending is cell for cell
 - **Reflectivity by precipitation type** colors simulated composite reflectivity by the blended Revised Bourgouin type: usual radar colors for rain, blues for snow, pinks for sleet, purples for freezing rain.
 - **850-700 hPa frontogenesis** (Petterssen, smoothed, K per 100 km per 3 h), 700 hPa omega and RH, 850 hPa wind.
 - **Lapse rates** (surface-700, 850-700, 700-500 hPa), **850-500 hPa theta-e difference**, and the 1000-500, 1000-850 and 850-700 hPa **thickness** lines.
-- **Surface**: 2 m temperature, dew point, wet-bulb, MSLP, 10 m wind and gust, visibility, composite reflectivity, snow depth, terrain.
+- **Surface**: 2 m temperature, surface (skin) temperature (the ground, snow or water itself, read from the models' own `TMP:surface` field; it needs the next data build), dew point, wet-bulb, MSLP, 10 m wind and gust, visibility, composite reflectivity, snow depth, terrain.
 - **Blizzard criteria** shows one instant of visibility at or below a quarter mile with gusts at or above 35 mph. A real warning needs three hours of it.
 
 ## Winter hazards (toolbar flags)
@@ -158,6 +158,10 @@ The squall parameter (SNSQ) says where the air is moist, unstable and windy, but
 | Surface-700 hPa lapse rate | steep low-level lapse rates | 7 °C/km |
 
 A squall needs a high SNSQ **and** a line of lift lying across it. The chosen lines are kept in the page address (`squall_lines=fgen925,om700`). They use the same overlay machinery as the Layers contours, so a line that cannot load is left out and the map still draws. The contour levels for the new lines (CAPE, updraft, omega, theta-e fall) are in `products.py`, so they appear after the next data build; until then those lines are skipped.
+
+## Phones
+
+On a narrow screen the legend starts as just the title and the color bar. The notes, the data warning (a dot on the button when there is one), the overlay-line key and the snow squall chips open with the little ▴ button on the legend, and the GIF export always draws the whole legend. The outlined-hazard card is one line (hazard, count, Go to peak, close); the longer text is for wider screens.
 
 ## Legend and chart labels
 
