@@ -152,6 +152,8 @@
         <select id="selGifSize" aria-label="Picture size"><option value="s">Small (640 px wide)</option><option value="m" selected>Medium (960 px)</option><option value="l">Large (1280 px)</option><option value="f">Largest (map pixels)</option></select></label>
       <label class="frow"><span>Quality</span>
         <select id="selGifQual" aria-label="Quality"><option value="opt" selected>Optimized (looks lossless)</option><option value="max">Maximum (largest file)</option><option value="small">Smaller file</option></select></label>
+      <label class="frow"><span>Hazards</span>
+        <select id="selGifHaz" aria-label="Winter hazard areas on the GIF"><option value="">Off</option></select></label>
       <p id="gifSummary" class="gifsum"></p>
       <button type="button" id="btnGifMake" class="on gifmake">Make GIF</button>
       <div id="gifResult" hidden>
@@ -192,7 +194,7 @@
         <li><b>Left and right arrows</b> step through time; <kbd>Space</kbd> plays.</li>
         <li>Extra dropdowns (window, snow ratio, snow chance) appear when the product uses them.</li>
         <li><b>Winter hazards</b> flags snow, wind, squalls, flash freeze, ice and more at any hour of the forecast, for the map view and the model you chose. Click it for when each starts, peaks and ends; click a time to jump there, or <b>Show on map</b> to outline where it is flagged at that hour (Esc clears the outline). Wind and gust hazards carry a Beaufort wind scale tag (gale, storm or hurricane force). Only the contiguous US is flagged; hazards in Canada or over the ocean are outlined with dashes but not counted.</li>
-        <li><b>GIF</b> saves the animation as an animated GIF: pick the first and last hour, how many hours between frames, the speed, the shape (4:3 by default, also 5:4, 16:9, 1:1, 3:4, 4:5 or the screen as it is; a dashed frame on the map shows what is kept), the size and the quality, then Make GIF. Every frame carries the product title, the model init time, that frame&rsquo;s valid time, the legend and a credit line. Colors are shared by all frames and only the parts of the map that change are stored, so the file stays small without visible loss.</li>
+        <li><b>GIF</b> saves the animation as an animated GIF: pick the first and last hour, how many hours between frames, the speed, the shape (4:3 by default, also 5:4, 16:9, 1:1, 3:4, 4:5 or the screen as it is; a dashed frame on the map shows what is kept), the size and the quality, and whether to outline a winter hazard on every frame (Hazards), then Make GIF. Every frame carries the product title, the model init time, that frame&rsquo;s valid time, the legend and a credit line. Colors are shared by all frames and only the parts of the map that change are stored, so the file stays small without visible loss.</li>
       </ul>
       <h4>Sources</h4>
       <p class="note">Model data: NOAA/NCEP HRRR and RRFS from the NOAA Open Data Dissemination program on AWS, refreshed about hourly. Both run on the same 3 km Lambert grid, so the blend compares identical cells.</p>

@@ -2391,22 +2391,29 @@ function hzBlockRing(b) {
   const g = HZ.geo, bx = b % g.NBX, by = (b / g.NBX) | 0, i0 = bx * g.B - 0.5, i1 = Math.min(g.nx, bx * g.B + g.B) - 0.5, j0 = by * g.B - 0.5, j1 = Math.min(g.ny, by * g.B + g.B) - 0.5;
   return [[i0, j0], [i1, j0], [i1, j1], [i0, j1]].map(([i, j]) => lamInv(G.x0 + i * G.dx, G.y0 + j * G.dx));
 }
-function hzFocusPick() {          // of the group's metrics, the one to show now: the clicked one if it is flagged at this hour, else the highest level
-  const f = HZ.focus, ctx = hzCtx(), got = HZ_METRICS.filter((m) => m.group === f.group && !m.ctx).map((m) => hzWhere(ctx, m.key, S.ti));
+function hzFocusPick(f) {          // of the group's metrics, the one to show now: the clicked one if it is flagged at this hour, else the highest level
+  f = f || HZ.focus; const ctx = hzCtx(), got = HZ_METRICS.filter((m) => m.group === f.group && !m.ctx).map((m) => hzWhere(ctx, m.key, S.ti));
   const rank = (r) => r.level * 10 + r.levelAll;          // what the flags count first, then anything that is only drawn
   let best = null;
   for (const r of got) if (r.m && (!best || rank(r) > rank(best) || (rank(r) === rank(best) && r.m.key === f.pref))) best = r;
   const pref = got.find((r) => r.m && r.m.key === f.pref);
   return pref && pref.levelAll > 0 && (pref.level > 0 || !best || best.level === 0) ? pref : best || got[0];
 }
+function hzFocusShapes(f) {          // the outline for a hazard group at the displayed hour: its blocks by level (in the CONUS) and the ones outside, as rings of [lat, lon]
+  const r = hzFocusPick(f);
+  if (!r || !r.m) return null;
+  const rings = [[], [], [], [], []], outside = [];
+  r.blocks.forEach((b, k) => (r.inUs[k] ? rings[r.levels[k]] : outside).push(hzBlockRing(b)));
+  return { r, rings, outside, name: (HZ_GROUPS.find((x) => x.key === f.group) || {}).name || '' };
+}
 function hzDrawFocus(fit) {
   const box = $('#hzFocus');
   if (hzLayer) { hzLayer.remove(); hzLayer = null; }
   if (!HZ.focus || !HZ.ok || !HZ.geo || !HZ.region || !map || !S.times.length) { if (box) box.hidden = true; return; }
-  const r = hzFocusPick(), g = HZ.res && HZ.res.groups.find((x) => x.key === HZ.focus.group), name = (HZ_GROUPS.find((x) => x.key === HZ.focus.group) || {}).name || '';
-  if (!r || !r.m) { box.hidden = true; return; }
-  const css = getComputedStyle(document.body), col = (l) => css.getPropertyValue('--hz' + l).trim() || '#d02a1c', rings = [[], [], [], [], []], outside = [], parts = [];
-  r.blocks.forEach((b, k) => (r.inUs[k] ? rings[r.levels[k]] : outside).push(hzBlockRing(b)));
+  const sh = hzFocusShapes(HZ.focus);
+  if (!sh) { box.hidden = true; return; }
+  const { r, name, rings, outside } = sh, g = HZ.res && HZ.res.groups.find((x) => x.key === HZ.focus.group);
+  const css = getComputedStyle(document.body), col = (l) => css.getPropertyValue('--hz' + l).trim() || '#d02a1c', parts = [];
   hzLayer = L.layerGroup();
   if (outside.length) hzLayer.addLayer(L.polygon(outside, { pane: 'hz', interactive: false, color: css.getPropertyValue('--muted').trim() || '#6b7686', weight: 1.4, opacity: 0.9, dashArray: '4 4', fillColor: css.getPropertyValue('--muted').trim() || '#6b7686', fillOpacity: 0.1, lineJoin: 'round' }));          // outside the CONUS: drawn, never flagged
   for (let l = 1; l <= 4; l++) if (rings[l].length) hzLayer.addLayer(L.polygon(rings[l], { pane: 'hz', interactive: false, color: col(l), weight: 1.5, opacity: 0.9, fillColor: col(l), fillOpacity: 0.3, lineJoin: 'round' }));
@@ -2768,6 +2775,59 @@ function gifGeom(wpx, ratio) {
   }
   return { W, H, k: W / crop.w, s: d.s, wide: d.wide, hh: d.hh, ft: d.ft, mh, mapW, mapH, mr, crop };
 }
+// Winter hazard areas on a frame: the blocks that reach a level at this frame's hour, filled and outlined in the level's color as on the page, the most extreme one labelled, a caption on the
+// map's top left naming the hazard, what is measured and how many blocks. Drawn from the scan's data (not copied from the screen), so it follows each frame's own hour.
+function gifDrawHaz(ctx, g, th) {
+  if (!GF.haz || !HZ.ok || !HZ.geo || !HZ.region || !map || !S.times.length) return;
+  const sh = hzFocusShapes({ group: GF.haz, pref: null });
+  if (!sh) return;
+  const { r, rings, outside, name } = sh, css = getComputedStyle(document.body), col = (l) => css.getPropertyValue('--hz' + l).trim() || '#d02a1c', s = g.s;
+  const xy = (ll) => { const p = map.latLngToContainerPoint(ll); return [(p.x - g.crop.x) * g.k, g.hh + (p.y - g.crop.y) * g.k]; };
+  const trace = (list) => { for (const ring of list) ring.forEach((ll, i) => { const [x, y] = xy(ll); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }), ctx.closePath(); };
+  const lw = Math.max(1.2, 1.5 * s);
+  ctx.save(); ctx.lineJoin = 'round';
+  if (outside.length) {          // outside the CONUS: drawn, never counted
+    const mu = th.muted; ctx.beginPath(); trace(outside); ctx.fillStyle = mu; ctx.globalAlpha = 0.1; ctx.fill('evenodd');
+    ctx.globalAlpha = 0.9; ctx.strokeStyle = mu; ctx.lineWidth = lw * 0.95; ctx.setLineDash([4 * s, 4 * s]); ctx.stroke(); ctx.setLineDash([]);
+  }
+  for (let l = 1; l <= 4; l++) {
+    if (!rings[l].length) continue;
+    ctx.beginPath(); trace(rings[l]);
+    ctx.fillStyle = col(l); ctx.globalAlpha = 0.3; ctx.fill('evenodd');
+    ctx.globalAlpha = 0.9; ctx.strokeStyle = col(l); ctx.lineWidth = lw; ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  const fam = getComputedStyle(document.body).fontFamily;
+  if (r.peakB >= 0) {          // the peak label
+    const tg = r.m.beau ? hzWindTag(r.peakV) : null, txt = (r.m.fmt(r.peakV) || 'met') + (tg ? ` · ${tg.name}` : ''), lv = hzLevel(r.m, r.peakV);
+    const [x, y] = xy([HZ.geo.lat[r.peakB], HZ.geo.lon[r.peakB]]), fs = 12 * s;
+    ctx.font = `700 ${fs}px ${fam}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const tw = ctx.measureText(txt).width, bw = tw + 16 * s, bh = fs + 6 * s;
+    ctx.fillStyle = th.bg; gifRR(ctx, x - bw / 2, y - bh / 2, bw, bh, bh / 2); ctx.fill();
+    ctx.strokeStyle = col(lv); ctx.lineWidth = Math.max(1.5, 2 * s); ctx.stroke();
+    ctx.fillStyle = th.text; ctx.fillText(txt, x, y + 0.5);
+  }
+  // caption: hazard and measure, what is on the map now, and the level colors that are in use
+  const n = r.nUs, lvls = [1, 2, 3, 4].filter((l) => rings[l].length), c1 = r.m.label.toLowerCase().startsWith(name.toLowerCase().replace(/s$/, '')) ? name : `${name} · ${r.m.label}`, c2 = n ? `${n} block${n > 1 ? 's' : ''} of 24 km in the CONUS` : 'none flagged in the CONUS at this hour';
+  const f1 = 12 * s, f2 = 11 * s, pd = 7 * s, dot = 4.5 * s, gapK = 10 * s;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.font = `700 ${f1}px ${fam}`; const w1 = ctx.measureText(c1).width;
+  ctx.font = `500 ${f2}px ${fam}`; const w2 = ctx.measureText(c2).width;
+  let wk = 0; for (const l of lvls) wk += 2 * dot + 4 * s + ctx.measureText(HZ_LEVELS[l]).width + gapK;
+  const cw = Math.min(Math.max(w1, w2 + (lvls.length ? gapK + wk : 0)) + 2 * pd + 10 * s, g.W - 16 * s), ch = f1 + f2 + 3 * pd + 2 * s, cx = 8 * s, cy = g.hh + 8 * s;
+  ctx.fillStyle = th.bg; ctx.globalAlpha = 0.93; gifRR(ctx, cx, cy, cw, ch, 6 * s); ctx.fill(); ctx.globalAlpha = 1;
+  ctx.strokeStyle = th.line; ctx.lineWidth = 1; ctx.stroke();
+  ctx.fillStyle = col(r.level || 1); ctx.beginPath(); ctx.arc(cx + pd + dot, cy + pd + f1 / 2, dot, 0, 7); ctx.fill();
+  ctx.font = `700 ${f1}px ${fam}`; ctx.fillStyle = th.text; ctx.fillText(c1, cx + pd + 2 * dot + 5 * s, cy + pd + f1 / 2 + 0.5, cw - 2 * pd - 2 * dot - 5 * s);
+  ctx.font = `500 ${f2}px ${fam}`; ctx.fillStyle = th.muted; ctx.fillText(c2, cx + pd, cy + 2 * pd + f1 + f2 / 2 + 0.5);
+  let kx = cx + pd + w2 + gapK;
+  for (const l of lvls) {
+    if (kx + 2 * dot + 4 * s + ctx.measureText(HZ_LEVELS[l]).width > cx + cw - pd / 2) break;
+    ctx.fillStyle = col(l); ctx.beginPath(); ctx.arc(kx + dot, cy + 2 * pd + f1 + f2 / 2, dot, 0, 7); ctx.fill();
+    ctx.fillStyle = th.muted; ctx.fillText(HZ_LEVELS[l], kx + 2 * dot + 4 * s, cy + 2 * pd + f1 + f2 / 2 + 0.5); kx += 2 * dot + 4 * s + ctx.measureText(HZ_LEVELS[l]).width + gapK;
+  }
+  ctx.restore();
+}
 async function gifCompose(ctx, g, ti, pos, n) {
   const th = { bg: gifCss('--surface', '#fff'), text: gifCss('--text', '#111'), muted: gifCss('--muted', '#667'), line: gifCss('--border', '#ccd'), accent: gifCss('--accent', '#26d'), map: gifCss('--map-bg', '#cdd5da') };
   const { W, H, k, s, hh, ft, mh } = g, tx = gifFrameText(ti), fam = getComputedStyle(document.body).fontFamily;
@@ -2785,6 +2845,8 @@ async function gifCompose(ctx, g, ti, pos, n) {
     ctx.globalAlpha = L.op;
     ctx.drawImage(L.el, (r.left - now.left - g.crop.x) * k, hh + (r.top - now.top - g.crop.y) * k, r.width * k, r.height * k);
   }
+  ctx.globalAlpha = 1;
+  gifDrawHaz(ctx, g, th);          // after the map, before the legend and the title band
   ctx.restore();
   ctx.globalAlpha = 1;
   const lr = $('#legend').getBoundingClientRect(), ls = clamp(k, 0.8, 1.4);
@@ -2839,6 +2901,16 @@ async function gifWaitBase() {
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   for (let w = 0; w < 160 && baseLayer && baseLayer._loading; w++) await new Promise((r) => setTimeout(r, 50));
 }
+async function gifWaitHaz() {          // the hazard areas come from the forecast scan: start it if it has not, and wait until it has read every hour
+  if (HZ.state === 'lean' || HZ.state === 'idle') { HZ.state = 'idle'; hzStart(); }
+  for (let w = 0; w < 1200 && HZ.state !== 'done' && HZ.state !== 'error'; w++) {
+    if (GF.cancel) throw new Error('cancelled');
+    gifProgress(0, `Scanning the forecast for hazards (${HZ.total ? Math.round(100 * HZ.done / HZ.total) : 0}%)…`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  if (HZ.state !== 'done') throw new Error('The hazard scan did not finish, so the hazard areas cannot be drawn. Choose Off for hazard areas or try again.');
+  hzUpdate();
+}
 const gifTick = () => new Promise((r) => setTimeout(r, 0));          // lets the page paint the progress bar and the cancel button work
 function gifProgress(frac, text) { $('#gifBar').style.width = Math.round(clamp(frac, 0, 1) * 100) + '%'; $('#gifBusyText').textContent = text; }
 function gifFrameList(o) {
@@ -2849,7 +2921,7 @@ function gifFrameList(o) {
 // opts: from, to (indexes into S.times), step, delay (1/100 s), hold (1/100 s on the last frame), width (px), quality ('max' | 'opt' | 'small')
 async function gifExport(opts) {
   if (GF.busy) throw new Error('An export is already running.');
-  const o = Object.assign({ from: 0, to: S.times.length - 1, step: 1, delay: 50, hold: 150, width: 960, ratio: 4 / 3, quality: 'opt' }, opts || {});
+  const o = Object.assign({ from: 0, to: S.times.length - 1, step: 1, delay: 50, hold: 150, width: 960, ratio: 4 / 3, quality: 'opt', haz: '' }, opts || {});
   const list = gifFrameList(o);
   if (list.length < 2) throw new Error('Pick at least two hours.');
   GF.busy = true; GF.cancel = false;
@@ -2862,6 +2934,8 @@ async function gifExport(opts) {
     const cv = document.createElement('canvas'); cv.width = g.W; cv.height = g.H;
     const ctx = cv.getContext('2d', { willReadFrequently: true });
     await gifWaitBase();
+    GF.haz = o.haz && HZ.ok && HZ_GROUPS.some((x) => x.key === o.haz) ? o.haz : '';
+    if (GF.haz) await gifWaitHaz();
     // pass 1: a handful of evenly spaced hours give the colour palette that every frame will share
     const ns = Math.min(8, list.length), H = gifHistNew();
     for (let q = 0; q < ns; q++) {
@@ -2890,7 +2964,7 @@ async function gifExport(opts) {
   } catch (e) { err = e; }
   finally {
     gifSvgCache.clear();
-    GF.busy = false;
+    GF.busy = false; GF.haz = '';
     $('#gifBusy').hidden = true;
     S.ti = keepTi;
     try { await render(); } catch (e) { /* the page shows its own error */ }
@@ -2900,13 +2974,14 @@ async function gifExport(opts) {
 }
 const gifTimeLabel = (t) => { const d = new Date(t), z = gifZ(t); return `${d.toLocaleString(undefined, { weekday: 'short', hour: 'numeric' })} · ${z.z} ${z.md}`; };
 function gifOptions() {
-  return { from: +$('#selGifFrom').value, to: +$('#selGifTo').value, step: +$('#selGifStep').value, delay: +$('#selGifSpeed').value, width: GIF_SIZES[$('#selGifSize').value], ratio: GIF_SHAPES[$('#selGifShape').value], quality: $('#selGifQual').value };
+  return { from: +$('#selGifFrom').value, to: +$('#selGifTo').value, step: +$('#selGifStep').value, delay: +$('#selGifSpeed').value, width: GIF_SIZES[$('#selGifSize').value], ratio: GIF_SHAPES[$('#selGifShape').value], quality: $('#selGifQual').value, haz: $('#selGifHaz').value };
 }
 function gifSummary() {
   const o = gifOptions(), n = gifFrameList(o).length, g = gifGeom(o.width, o.ratio);
   const slow = n > 72 || n * g.W * g.H > 120e6;
   $('#gifSummary').innerHTML = `<b>${n} frame${n === 1 ? '' : 's'}</b> &middot; ${g.W}&times;${g.H} px${o.ratio ? ' &middot; ' + $('#selGifShape').value : ''}` +
     (slow ? '<br><span class="gifwarn">That is a lot of picture. Try a larger step or a smaller size to keep the file easy to share.</span>' : '');
+  if (o.haz) $('#gifSummary').innerHTML += `<br><small>${HZ.state === 'done' ? 'Hazard areas: ' + (HZ_GROUPS.find((x) => x.key === o.haz) || {}).name + ', outlined at each frame\u2019s hour.' : 'Hazard areas need the forecast scan, which will run first.'}</small>`;
   $('#btnGifMake').disabled = n < 2 || GF.busy;
   gifFrameUpdate();
 }
@@ -2918,8 +2993,17 @@ function gifFrameUpdate() {
   if (!o.ratio || (g.crop.w >= g.mapW - 1 && g.crop.h >= g.mapH - 1)) { f.hidden = true; return; }
   f.style.left = (g.mr.left - wr.left + g.crop.x) + 'px'; f.style.top = (g.mr.top - wr.top + g.crop.y) + 'px'; f.style.width = g.crop.w + 'px'; f.style.height = g.crop.h + 'px'; f.hidden = false;
 }
+function gifHazFill() {          // the hazard choices: off, or one hazard group; the one outlined on the map is offered first time
+  const sel = $('#selGifHaz');
+  if (!HZ.ok) { sel.innerHTML = '<option value="">Off (not available)</option>'; sel.disabled = true; return; }
+  const keep = sel.value, built = sel.options.length > 1;
+  if (!built) sel.innerHTML = '<option value="">Off</option>' + HZ_GROUPS.map((x) => `<option value="${x.key}">${x.name}</option>`).join('');
+  sel.disabled = false;
+  if (!built && HZ.focus && HZ.focus.group) sel.value = HZ.focus.group; else if (keep) sel.value = keep;
+}
 function gifOpen() {
   const n = S.times.length;
+  gifHazFill();
   for (const id of ['#selGifFrom', '#selGifTo']) {
     const sel = $(id), keep = sel.value;
     if (sel.options.length !== n) {
@@ -3293,7 +3377,7 @@ function wire() {
   for (const k of Object.keys(POPS)) $(POPS[k][0]).addEventListener('click', () => togglePop(k));
   document.querySelectorAll('.popclose').forEach((b) => b.addEventListener('click', closePops));
   $('#scrim').addEventListener('click', closePops);
-  for (const id of ['#selGifFrom', '#selGifTo', '#selGifStep', '#selGifSpeed', '#selGifSize', '#selGifShape', '#selGifQual']) $(id).addEventListener('change', gifSummary);
+  for (const id of ['#selGifFrom', '#selGifTo', '#selGifStep', '#selGifSpeed', '#selGifSize', '#selGifShape', '#selGifQual', '#selGifHaz']) $(id).addEventListener('change', gifSummary);
   $('#btnGifMake').addEventListener('click', gifMake);
   window.addEventListener('resize', () => { if (openPop === 'gif') gifSummary(); });
   $('#gifCancel').addEventListener('click', () => { GF.cancel = true; $('#gifCancel').disabled = true; $('#gifBusyTitle').textContent = 'Stopping\u2026'; });

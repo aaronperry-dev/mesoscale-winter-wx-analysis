@@ -1438,3 +1438,18 @@ console.log(JSON.stringify({ s: hashEncode(st), d: hashDecode('#' + hashEncode(s
     assert "squall_lines" not in out["o"]            # only the squall map carries them
     # the exported GIF leaves the on-screen chips out, and the key under the legend is drawn
     assert "noexport" in js.split("async function gifDrawLegend", 1)[1].split("\n}\n", 1)[0]
+
+
+def test_gif_can_outline_a_winter_hazard_on_every_frame_and_leaves_it_off_by_default():
+    js, html = _js(), open("index.html").read()
+    assert 'id="selGifHaz"' in html and '<option value="">Off</option>' in html          # off unless chosen
+    assert "quality: 'opt', haz: '' }" in js.split("async function gifExport", 1)[1].split("\n", 4)[2]            # export default
+    assert "haz: $('#selGifHaz').value" in js
+    comp = js.split("async function gifCompose", 1)[1].split("\n}\n", 1)[0]
+    assert "gifDrawHaz(ctx, g, th)" in comp and comp.index("gifMapLayers()") < comp.index("gifDrawHaz") < comp.index("gifDrawLegend")          # over the map, under the legend and the bands
+    draw = js.split("function gifDrawHaz", 1)[1].split("\nasync function gifCompose", 1)[0]
+    assert "if (!GF.haz" in draw and "hzFocusShapes(" in draw and "HZ_LEVELS[l]" in draw          # nothing unless chosen; data from the scan, not the screen; the level key
+    assert "GF.haz = ''" in js.split("async function gifExport", 1)[1]                           # cleared when the export ends
+    assert "await gifWaitHaz()" in js and "hzStart()" in js.split("async function gifWaitHaz", 1)[1].split("\n}\n", 1)[0]          # waits for the scan rather than drawing half of it
+    shapes = js.split("function hzFocusShapes", 1)[1].split("\nfunction hzDrawFocus", 1)[0]
+    assert "rings[r.levels[k]]" in shapes and "outside" in shapes          # blocks sorted by level, the ones outside the CONUS kept apart
