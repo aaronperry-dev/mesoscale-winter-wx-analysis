@@ -64,6 +64,12 @@
         <option value="kakq">KAKQ thickness</option><option value="model">Model ASNOW</option>
       </select></label>
 
+    <!-- Impactful winter weather found anywhere in the forecast (snow, wind, squalls, flash freeze, ice ...). Filled in by app.js after a background scan of every forecast hour. -->
+    <div class="ctl hz" id="ctlHaz">
+      <span class="lab" id="labHaz">Winter hazards</span>
+      <button id="btnHaz" type="button" class="dd hzbtn" aria-haspopup="dialog" aria-expanded="false" aria-controls="popHaz" title="Impactful winter weather flagged at any hour of the forecast"><span id="hzText"><span class="hzmsg">Scanning forecast&hellip;</span></span></button>
+    </div>
+
     <span class="spacer"></span>
 
     <div class="ctl popwrap">
@@ -79,6 +85,7 @@
   <div id="mapwrap">
     <div id="map" tabindex="0" role="application" aria-label="Map. Arrow keys pan, plus and minus zoom"></div>
     <div id="legend"></div>
+    <div id="hzFocus" class="hzfocus" role="status" hidden></div>
     <div id="tip" role="status" aria-live="off"></div>
     <div id="loading" role="status" aria-live="polite">Loading&hellip;</div>
     <div id="toast"></div>
@@ -95,6 +102,15 @@
     <div id="popInfo" class="pop pop-info" role="dialog" aria-label="About this product" hidden>
       <div class="pophead"><b>About this product</b><button type="button" class="quiet popclose" aria-label="Close">Done</button></div>
       <div id="about"></div>
+    </div>
+
+    <div id="popHaz" class="pop pop-haz" role="dialog" aria-label="Winter hazards" hidden>
+      <div class="pophead"><b>Winter hazards</b><button type="button" class="quiet popclose" aria-label="Close">Done</button></div>
+      <label class="frow"><span>Area</span>
+        <select id="selHzArea" aria-label="Area the hazard flags cover"><option value="view">Map view</option><option value="domain">Whole domain</option></select></label>
+      <div id="hzMeta" class="hzmeta"></div>
+      <div id="hzList"></div>
+      <details class="hznote"><summary>Thresholds and how the flags are made</summary><div id="hzNotes"></div></details>
     </div>
 
     <div id="popLayers" class="pop pop-layers" role="dialog" aria-label="Layers" hidden>
@@ -147,6 +163,7 @@
         <li><b>Hover</b> over the map to see the value of the grid cell under the cursor. On a phone, tap the map. A tap also opens a point forecast.</li>
         <li><b>Left and right arrows</b> step through time; <kbd>Space</kbd> plays.</li>
         <li>Extra dropdowns (window, snow ratio, snow chance) appear when the product uses them.</li>
+        <li><b>Winter hazards</b> flags snow, wind, squalls, flash freeze, ice and more at any hour of the forecast, for the map view and the model you chose. Click it for when each starts, peaks and ends; click a time to jump there, or <b>Show on map</b> to outline where it is flagged at that hour (Esc clears the outline).</li>
       </ul>
       <h4>Sources</h4>
       <p class="note">Model data: NOAA/NCEP HRRR and RRFS from the NOAA Open Data Dissemination program on AWS, refreshed about hourly. Both run on the same 3 km Lambert grid, so the blend compares identical cells.</p>

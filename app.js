@@ -489,29 +489,31 @@ function productSpec(key) { return S.pby[key]; }
 
 // A product is stored as one file per CHUNK forecast hours ({model}.{key}.{c}.bin), so the page downloads only the days it is showing; a static product (terrain) is one file.
 const chunkOf = (spec, fi) => (spec.static ? 0 : Math.floor(fi / (S.man.chunk || 24)));
+// Download and decode one chunk file. getStack keeps the result in the LRU cache below; the hazard scan calls this directly so reading every hour of a dozen products does not push out what the map is showing.
+async function loadStack(model, key, c) {
+  const spec = productSpec(key), ck = model + '.' + key + '.' + c;
+  const mi = S.man.models[model], CH = S.man.chunk || 24;
+  if (!mi) throw new Error('no ' + model);
+  const r = await fetch(DATA + ck + '.bin?v=' + encodeURIComponent(S.man.generated));
+  if (!r.ok) throw new Error(ck + ' ' + r.status);
+  const bytes = await inflate(await r.arrayBuffer());
+  const nf = spec.static ? 1 : Math.min(CH, mi.frames.length - c * CH), n = G.N, nx = G.nx;
+  let raw;
+  if (spec.dtype === 'u8') {
+    raw = bytes;
+    for (let o = 0; o < nf * n; o += nx) for (let x = 1; x < nx; x++) raw[o + x] = (raw[o + x] + raw[o + x - 1]) & 255;
+  } else {
+    raw = new Uint16Array(nf * n);
+    const hi = nf * n;
+    for (let i = 0; i < hi; i++) raw[i] = bytes[i] | (bytes[hi + i] << 8);
+    for (let o = 0; o < hi; o += nx) for (let x = 1; x < nx; x++) raw[o + x] = (raw[o + x] + raw[o + x - 1]) & 65535;
+  }
+  return { raw, nf, spec, mx: spec.dtype === 'u8' ? 255 : 65535, base: c * CH };
+}
 function getStack(model, key, fi = 0) {
   const spec = productSpec(key), c = chunkOf(spec, fi), ck = model + '.' + key + '.' + c;
   if (stackCache.has(ck)) return touch(stackCache, ck);
-  const pr = (async () => {
-    const mi = S.man.models[model], CH = S.man.chunk || 24;
-    if (!mi) throw new Error('no ' + model);
-    const r = await fetch(DATA + ck + '.bin?v=' + encodeURIComponent(S.man.generated));
-    if (!r.ok) throw new Error(ck + ' ' + r.status);
-    const bytes = await inflate(await r.arrayBuffer());
-    const nf = spec.static ? 1 : Math.min(CH, mi.frames.length - c * CH), n = G.N, nx = G.nx;
-    let raw;
-    if (spec.dtype === 'u8') {
-      raw = bytes;
-      for (let o = 0; o < nf * n; o += nx) for (let x = 1; x < nx; x++) raw[o + x] = (raw[o + x] + raw[o + x - 1]) & 255;
-    } else {
-      raw = new Uint16Array(nf * n);
-      const hi = nf * n;
-      for (let i = 0; i < hi; i++) raw[i] = bytes[i] | (bytes[hi + i] << 8);
-      for (let o = 0; o < hi; o += nx) for (let x = 1; x < nx; x++) raw[o + x] = (raw[o + x] + raw[o + x - 1]) & 65535;
-    }
-    stackBytes.set(ck, raw.byteLength);
-    return { raw, nf, spec, mx: spec.dtype === 'u8' ? 255 : 65535, base: c * CH };
-  })();
+  const pr = loadStack(model, key, c).then((st) => { stackBytes.set(ck, st.raw.byteLength); return st; });
   stackCache.set(ck, pr);
   pr.then(trimStacks, () => { stackCache.delete(ck); stackBytes.delete(ck); });
   return pr;
@@ -1344,6 +1346,7 @@ function updateTimeLabel() {
   const fh = (m) => { const mi = S.man.models[m], i = frameAt(m, S.ti); return i === undefined ? '' : `${MLABEL[m]} f${String(mi.frames[i].fh).padStart(2, '0')}`; };
   $('#timelabel').innerHTML = `<b>${loc}</b> <span class="zt">(${d.toISOString().slice(5, 10)} ${zhour(t)})</span><small>${[fh('hrrr'), fh('rrfs')].filter(Boolean).join(' · ')}</small>`;
   $('#rngTime').value = S.ti;
+  hzMarkTime();
 }
 function setTime(i, fromUser) {
   S.ti = clamp(i | 0, 0, S.times.length - 1);
@@ -1742,6 +1745,512 @@ async function drawPoint() {
   $('#pointInfo').innerHTML = `<span class="c-hrrr"><b>HRRR</b> ${cur(series.hrrr)}</span> &nbsp; <span class="c-rrfs"><b>RRFS</b> ${cur(series.rrfs)}</span>` + (S.mode === 'blend' ? ` &nbsp; <b>Blend</b> ${cur(series.blend)}` : '') + ' &nbsp; <small>hours are local time</small>';
 }
 
+// ================================================================================== winter hazard flags
+// <hazard-block>
+// Flags impactful winter weather that shows up at any hour of the forecast. The page reads every forecast hour of a dozen stored fields once, in the background, and keeps for each hour and each
+// 8 x 8 cell block (24 km) the worst value of every hazard metric (highest, or lowest for wind chill and visibility). Nothing is kept per cell, so the flags follow the map view, the model menu and
+// the blend weight with no further downloads. The levels are rules of thumb loosely based on criteria the National Weather Service uses in the Northeast: "worth a look" in a model hour, not a warning.
+const HZ_B = 8;
+const HZ_LEVELS = ['', 'Notable', 'Significant', 'Major', 'Extreme'];
+const HZ_GROUPS = [
+  { key: 'snow', name: 'Snowfall' }, { key: 'blizz', name: 'Blizzard' }, { key: 'squall', name: 'Snow squall' }, { key: 'ice', name: 'Freezing rain' }, { key: 'flash', name: 'Flash freeze' },
+  { key: 'gust', name: 'Wind gusts' }, { key: 'wind', name: 'Strong wind' }, { key: 'chill', name: 'Wind chill' }, { key: 'vis', name: 'Low visibility' }, { key: 'fzdz', name: 'Freezing drizzle' },
+];
+// tiers: [level, threshold]. A metric reaches a level at or above the threshold (at or below it where low is set). prod is the product the page shows when the flag is clicked.
+// ctx metrics have no tiers; they only add context to the flag of their group.
+const HZ_METRICS = [
+  { key: 'snow12', group: 'snow', label: 'Snowfall in 12 h', tiers: [[1, 3], [2, 6], [3, 12], [4, 18]], fmt: (v) => v.toFixed(1) + ' in/12 h', prod: 'v_sn12', needs: ['snow_le', 'slr'] },
+  { key: 'snowrate', group: 'snow', label: 'Snowfall rate', tiers: [[2, 1], [3, 2]], fmt: (v) => v.toFixed(1) + ' in/h', prod: 'v_sn1', needs: ['snow_le', 'slr'] },
+  { key: 'snowtot', group: 'snow', label: 'Run total to the end of the forecast', ctx: true, tiers: [], fmt: (v) => v.toFixed(1) + ' in', prod: 'v_snow', needs: ['snow_le', 'slr'] },
+  { key: 'blizz', group: 'blizz', label: 'Blizzard conditions in a row', tiers: [[2, 1], [3, 3]], fmt: (v) => Math.round(v) + ' h', prod: 'v_blizz', needs: ['vis', 'gust'] },
+  { key: 'snsq', group: 'squall', label: 'Snow squall parameter', tiers: [[1, 1], [2, 2], [3, 3]], fmt: (v) => 'SNSQ ' + v.toFixed(1), prod: 'v_snsq', needs: ['sq_rh', 'sq_dthe', 'sq_wind', 'tw2m', 'qpf'] },
+  { key: 'zrl', group: 'ice', label: 'Freezing rain in 24 h (liquid)', tiers: [[1, 0.01]], fmt: (v) => v.toFixed(2) + ' in liquid', prod: 'v_zi24', needs: ['zr_le'] },
+  { key: 'ice', group: 'ice', label: 'Flat ice in 24 h (estimate)', tiers: [[2, 0.1], [3, 0.25], [4, 0.5]], fmt: (v) => v.toFixed(2) + ' in ice', prod: 'v_ice24', needs: ['zr_ice'] },
+  { key: 'flash', group: 'flash', label: '2 m temperature fall in 3 h', tiers: [[1, 10], [2, 15], [3, 25]], fmt: (v) => Math.round(v) + '°F in 3 h', prod: 't2m', needs: ['t2m', 'qpf'] },
+  { key: 'gust', group: 'gust', label: 'Wind gust', tiers: [[1, 46], [2, 58], [3, 74]], fmt: (v) => Math.round(v) + ' mph', prod: 'gust', needs: ['gust'] },
+  { key: 'wind', group: 'wind', label: 'Sustained wind (10 m)', tiers: [[1, 31], [2, 40], [3, 58]], fmt: (v) => Math.round(v) + ' mph', prod: 'wind10', needs: ['wind10'] },
+  { key: 'wchill', group: 'chill', label: 'Wind chill', low: true, tiers: [[1, -15], [2, -25], [3, -35]], fmt: (v) => Math.round(v) + '°F', prod: 'wchill', needs: ['t2m', 'wind10'] },
+  { key: 'vis', group: 'vis', label: 'Visibility', low: true, tiers: [[2, 0.25], [3, 0.1]], fmt: (v) => v.toFixed(2) + ' mi', prod: 'vis', needs: ['vis'] },
+  { key: 'fzdz', group: 'fzdz', label: 'Freezing drizzle rule (2 = met)', tiers: [[1, 2]], fmt: () => '', prod: 'fzdz', needs: ['fzdz'] },
+];
+const HZ_NEEDS = [...new Set(HZ_METRICS.flatMap((m) => m.needs))];
+const hzLevel = (m, v) => {
+  if (v !== v) return 0;
+  let lv = 0;
+  for (const [l, t] of m.tiers) if ((m.low ? v <= t + 1e-6 : v >= t - 1e-6) && l > lv) lv = l;
+  return lv;
+};
+
+// ---- blocks: every cell belongs to one B x B block; a block's centre decides whether it is in the map view
+function hzMakeGeo(nx, ny, B, toLL) {
+  const NBX = Math.ceil(nx / B), NBY = Math.ceil(ny / B), NB = NBX * NBY, N = nx * ny, blk = new Uint16Array(N), lat = new Float32Array(NB), lon = new Float32Array(NB);
+  for (let j = 0; j < ny; j++) { const bj = Math.floor(j / B) * NBX, o = j * nx; for (let i = 0; i < nx; i++) blk[o + i] = bj + Math.floor(i / B); }
+  for (let by = 0; by < NBY; by++) for (let bx = 0; bx < NBX; bx++) {
+    const ci = bx * B + (Math.min(B, nx - bx * B) - 1) / 2, cj = by * B + (Math.min(B, ny - by * B) - 1) / 2, ll = toLL(ci, cj);
+    lat[by * NBX + bx] = ll[0]; lon[by * NBX + bx] = ll[1];
+  }
+  return { nx, ny, B, NBX, NBY, NB, N, blk, lat, lon };
+}
+// the blocks in the view (bounds = {s, w, n, e}), padded by half a block so a block that only touches the view still counts; no bounds = the whole domain
+function hzRegion(geo, bounds) {
+  const out = [], pl = 0.11, po = 0.16;
+  for (let b = 0; b < geo.NB; b++) {
+    if (!bounds || (geo.lat[b] >= bounds.s - pl && geo.lat[b] <= bounds.n + pl && geo.lon[b] >= bounds.w - po && geo.lon[b] <= bounds.e + po)) out.push(b);
+  }
+  return Int32Array.from(out);
+}
+
+// ---- the scan: one forecast hour of one model, every cell, reduced to one number per block per metric
+const _hz = {};
+const hzScratch = (name, Type, n) => { let a = _hz[name]; if (!a || a.length < n) a = _hz[name] = new Type(n); return a; };
+function hzNewState(N) {
+  return {
+    snowRing: new Uint16Array(12 * N), snowSum: new Int32Array(N), snowCum: new Int32Array(N),          // hourly snow in hundredths of an inch, 12 h window, run total
+    zlRing: new Uint8Array(24 * N), zlSum: new Int32Array(N), iceRing: new Uint8Array(24 * N), iceSum: new Int32Array(N),          // 24 h freezing rain and flat ice, in raw codes
+    tRing: new Uint8Array(4 * N), qRing: new Uint8Array(6 * N), qSum: new Int32Array(N),          // 2 m temperature of the last 4 hours, liquid precipitation of the last 6
+    run: new Uint8Array(N),          // consecutive hours of blizzard conditions
+  };
+}
+function hzReduceRaw(row, f, blk, N, NB, isMax) {          // highest (or lowest) 8-bit code in each block, decoded
+  const raw = f.raw, base = f.base, tmp = hzScratch('i16', Int16Array, NB);
+  tmp.fill(isMax ? -1 : 32767, 0, NB);
+  if (isMax) { for (let i = 0; i < N; i++) { const v = raw[base + i]; if (v !== 255 && v > tmp[blk[i]]) tmp[blk[i]] = v; } }
+  else { for (let i = 0; i < N; i++) { const v = raw[base + i]; if (v !== 255 && v < tmp[blk[i]]) tmp[blk[i]] = v; } }
+  for (let b = 0; b < NB; b++) { const t = tmp[b]; row[b] = t === -1 || t === 32767 ? NaN : t * f.sc + f.off; }
+}
+function hzRollRaw(ring, sum, W, f, N, fi) {          // sum of the last W hours of an 8-bit field (a missing value counts as zero)
+  const raw = f.raw, base = f.base, so = (fi % W) * N;
+  for (let i = 0; i < N; i++) { let v = raw[base + i]; if (v === 255) v = 0; const old = ring[so + i]; ring[so + i] = v; sum[i] += v - old; }
+}
+function hzMaxI32(row, arr, blk, N, NB, scale) {
+  const tmp = hzScratch('i32a', Int32Array, NB);
+  tmp.fill(0, 0, NB);
+  for (let i = 0; i < N; i++) { const v = arr[i], b = blk[i]; if (v > tmp[b]) tmp[b] = v; }
+  for (let b = 0; b < NB; b++) row[b] = tmp[b] * scale;
+}
+// F maps a product key to {raw, base, sc, off} for this hour (base = where the hour starts in raw). M[key] holds the block values of every hour; a metric is scanned only if M has it.
+// Frames must come in order, one model at a time: the rolling sums depend on it. snsqFn is the snow squall parameter of the map (rh %, theta-e change K, wind mph, 2 m wet-bulb F).
+function hzProcessFrame(st, fi, F, M, geo, snsqFn) {
+  const { N, NB, blk } = geo, row = (k) => M[k].subarray(fi * NB, (fi + 1) * NB);
+  if (M.gust && F.gust) hzReduceRaw(row('gust'), F.gust, blk, N, NB, true);
+  if (M.wind && F.wind10) hzReduceRaw(row('wind'), F.wind10, blk, N, NB, true);
+  if (M.fzdz && F.fzdz) hzReduceRaw(row('fzdz'), F.fzdz, blk, N, NB, true);
+  // snow: liquid that fell as snow times the Kuchera ratio, like the Snowfall map, as hundredths of an inch
+  if (M.snow12 && F.snow_le && F.slr) {
+    const a = F.snow_le, r = F.slr, ring = st.snowRing, sum = st.snowSum, cum = st.snowCum, so = (fi % 12) * N, ka = a.sc * 100;
+    const tq = hzScratch('i32a', Int32Array, NB), ts = hzScratch('i32b', Int32Array, NB), tc = hzScratch('i32c', Int32Array, NB);
+    tq.fill(0, 0, NB); ts.fill(0, 0, NB); tc.fill(0, 0, NB);
+    for (let i = 0; i < N; i++) {
+      let q = 0;
+      const sa = a.raw[a.base + i];
+      if (sa !== 255 && sa > 0) { const rv = r.raw[r.base + i]; if (rv !== 255) { q = Math.round(sa * ka * (rv * r.sc + r.off)); if (q > 65535) q = 65535; } }
+      const old = ring[so + i]; ring[so + i] = q;
+      const s = (sum[i] += q - old);
+      let c = cum[i]; if (q) { c += q; cum[i] = c; }
+      const b = blk[i];
+      if (q > tq[b]) tq[b] = q;
+      if (s > ts[b]) ts[b] = s;
+      if (c > tc[b]) tc[b] = c;
+    }
+    const rate = row('snowrate'), s12 = row('snow12'), tot = row('snowtot');
+    for (let b = 0; b < NB; b++) { rate[b] = tq[b] / 100; s12[b] = ts[b] / 100; tot[b] = tc[b] / 100; }
+  }
+  if (M.zrl && F.zr_le) { hzRollRaw(st.zlRing, st.zlSum, 24, F.zr_le, N, fi); hzMaxI32(row('zrl'), st.zlSum, blk, N, NB, F.zr_le.sc); }
+  if (M.ice && F.zr_ice) { hzRollRaw(st.iceRing, st.iceSum, 24, F.zr_ice, N, fi); hzMaxI32(row('ice'), st.iceSum, blk, N, NB, F.zr_ice.sc); }
+  // flash freeze: 2 m temperature 33 F or warmer three hours ago, 30 F or colder now, a fall of at least 10 F, and 0.01 in of liquid in the last six hours to leave the roads wet
+  if (M.flash && F.t2m && F.qpf) {
+    const t = F.t2m, q = F.qpf, tr = st.tRing, qr = st.qRing, qs = st.qSum, t0 = (fi % 4) * N, tOld = ((fi + 1) % 4) * N, qo = (fi % 6) * N;
+    const cold = Math.floor((30 - t.off) / t.sc + 1e-9), warm = Math.ceil((33 - t.off) / t.sc - 1e-9), minDrop = Math.ceil(10 / t.sc - 1e-9), wet = Math.ceil(0.01 / q.sc - 1e-9);
+    const tm = hzScratch('i32a', Int32Array, NB);
+    tm.fill(0, 0, NB);
+    for (let i = 0; i < N; i++) {
+      const tv = t.raw[t.base + i];
+      let qv = q.raw[q.base + i]; if (qv === 255) qv = 0;
+      const qsum = (qs[i] += qv - qr[qo + i]); qr[qo + i] = qv;
+      const told = tr[tOld + i]; tr[t0 + i] = tv;
+      if (fi >= 3 && tv !== 255 && told !== 255 && tv <= cold && told >= warm && told - tv >= minDrop && qsum >= wet) { const d = told - tv, b = blk[i]; if (d > tm[b]) tm[b] = d; }
+    }
+    const o = row('flash');
+    for (let b = 0; b < NB; b++) o[b] = tm[b] * t.sc;
+  }
+  // snow squall parameter where the model has precipitation
+  if (M.snsq && F.sq_rh && F.sq_dthe && F.sq_wind && F.tw2m && F.qpf) {
+    const rh = F.sq_rh, dt = F.sq_dthe, wd = F.sq_wind, tw = F.tw2m, q = F.qpf, tm = hzScratch('f32a', Float32Array, NB);
+    tm.fill(0, 0, NB);
+    for (let i = 0; i < N; i++) {
+      const qv = q.raw[q.base + i];
+      if (qv === 0 || qv === 255) continue;
+      const a = rh.raw[rh.base + i], d = dt.raw[dt.base + i], c = wd.raw[wd.base + i], w = tw.raw[tw.base + i];
+      if (a === 255 || d === 255 || c === 255) continue;
+      const v = snsqFn(a * rh.sc + rh.off, d * dt.sc + dt.off, c * wd.sc + wd.off, w === 255 ? NaN : w * tw.sc + tw.off), b = blk[i];
+      if (v > tm[b]) tm[b] = v;
+    }
+    row('snsq').set(tm.subarray(0, NB));
+  }
+  // blizzard conditions (visibility of a quarter mile or less with gusts of 35 mph or more, the map's rule) counted in consecutive hours, and the lowest visibility
+  if ((M.blizz || M.vis) && F.vis) {
+    const v = F.vis, g = F.gust, run = st.run, cut = Math.floor(0.25 / v.sc + 1e-9), gmin = g ? Math.ceil((35 - g.off) / g.sc - 1e-9) : 0;
+    const tv = hzScratch('i16', Int16Array, NB), tr = hzScratch('i32a', Int32Array, NB);
+    tv.fill(32767, 0, NB); tr.fill(0, 0, NB);
+    for (let i = 0; i < N; i++) {
+      const vr = v.raw[v.base + i];
+      if (vr === 255) { run[i] = 0; continue; }
+      const b = blk[i];
+      if (vr < tv[b]) tv[b] = vr;
+      let on = false;
+      if (g && vr <= cut) { const gr = g.raw[g.base + i]; on = gr !== 255 && gr >= gmin; }
+      const r = on ? (run[i] < 255 ? run[i] + 1 : 255) : 0;
+      run[i] = r;
+      if (r > tr[b]) tr[b] = r;
+    }
+    if (M.vis) { const o = row('vis'); for (let b = 0; b < NB; b++) o[b] = tv[b] === 32767 ? NaN : tv[b] * v.sc + v.off; }
+    if (M.blizz) { const o = row('blizz'); for (let b = 0; b < NB; b++) o[b] = tr[b]; }
+  }
+  // wind chill (NWS formula; 50 F or colder and wind of 3 mph or more)
+  if (M.wchill && F.t2m && F.wind10) {
+    const t = F.t2m, w = F.wind10, p16 = hzScratch('p16', Float32Array, 256), tm = hzScratch('f32a', Float32Array, NB);
+    for (let r = 0; r < 256; r++) { const mph = r * w.sc + w.off; p16[r] = r < 255 && mph >= 3 ? Math.pow(mph, 0.16) : NaN; }
+    tm.fill(Infinity, 0, NB);
+    for (let i = 0; i < N; i++) {
+      const tr = t.raw[t.base + i];
+      if (tr === 255) continue;
+      const T = tr * t.sc + t.off;
+      if (T > 50) continue;
+      const p = p16[w.raw[w.base + i]];
+      if (p !== p) continue;
+      const wc = 35.74 + 0.6215 * T - 35.75 * p + 0.4275 * T * p, b = blk[i];
+      if (wc < tm[b]) tm[b] = wc;
+    }
+    const o = row('wchill');
+    for (let b = 0; b < NB; b++) o[b] = tm[b] === Infinity ? NaN : tm[b];
+  }
+}
+
+// ---- the summary: for every time step of the page's timeline, the worst value of each metric in the chosen blocks, blended like the map, then flagged by level.
+// ctx = { nT, frameAt(model, ti), D: {hrrr: {M}, rrfs: {M}}, NB, region, mode, w, method }. In the Difference view the blend is used.
+// one block's value from the two models, like the map: the weighted mean, or the larger / smaller of the two; a model without a value defers to the other
+const hzMix = (a, c, method, w) => (a !== a ? c : c !== c ? a : method === 'max' ? (a > c ? a : c) : method === 'min' ? (a < c ? a : c) : a * (1 - w) + c * w);
+// where one metric is flagged at one time step: every block of the region that reaches a level, its blended value, and the most extreme one. ctx as for hzSummarize.
+function hzWhere(ctx, key, ti) {
+  const { D, NB, region, mode, w, method } = ctx, m = HZ_METRICS.find((x) => x.key === key), out = { m, blocks: [], levels: [], vals: [], level: 0, peakB: -1, peakV: NaN };
+  if (!m) return out;
+  const useH = mode !== 'rrfs' && D.hrrr, useR = mode !== 'hrrr' && D.rrfs;
+  const fh = useH ? ctx.frameAt('hrrr', ti) : undefined, fr = useR ? ctx.frameAt('rrfs', ti) : undefined;
+  const A = fh !== undefined ? D.hrrr.M[key] : null, B = fr !== undefined ? D.rrfs.M[key] : null;
+  if (!A && !B) return out;
+  for (let r = 0; r < region.length; r++) {
+    const b = region[r], v = hzMix(A ? A[fh * NB + b] : NaN, B ? B[fr * NB + b] : NaN, method, w), l = hzLevel(m, v);
+    if (!l) continue;
+    out.blocks.push(b); out.levels.push(l); out.vals.push(v);
+    if (l > out.level) out.level = l;
+    if (out.peakB < 0 || (m.low ? v < out.peakV : v > out.peakV)) { out.peakB = b; out.peakV = v; }
+  }
+  return out;
+}
+function hzSummarize(ctx) {
+  const { nT, D, NB, region, mode, w, method } = ctx, useH = mode !== 'rrfs' && D.hrrr, useR = mode !== 'hrrr' && D.rrfs;
+  const have = HZ_METRICS.filter((m) => (D.hrrr && D.hrrr.M[m.key]) || (D.rrfs && D.rrfs.M[m.key]));
+  const series = {};
+  for (const m of have) series[m.key] = new Float32Array(nT).fill(NaN);
+  for (let ti = 0; ti < nT; ti++) {
+    const fh = useH ? ctx.frameAt('hrrr', ti) : undefined, fr = useR ? ctx.frameAt('rrfs', ti) : undefined;
+    if (fh === undefined && fr === undefined) continue;
+    for (const m of have) {
+      const A = fh !== undefined ? D.hrrr.M[m.key] : null, B = fr !== undefined ? D.rrfs.M[m.key] : null;
+      if (!A && !B) continue;
+      let best = NaN;
+      for (let r = 0; r < region.length; r++) {
+        const b = region[r], a = A ? A[fh * NB + b] : NaN, c = B ? B[fr * NB + b] : NaN;
+        const v = hzMix(a, c, method, w);
+        if (v === v && (best !== best || (m.low ? v < best : v > best))) best = v;
+      }
+      series[m.key][ti] = best;
+    }
+  }
+  const groups = [];
+  HZ_GROUPS.forEach((g, order) => {
+    const ms = have.filter((m) => m.group === g.key);
+    if (!ms.length) return;
+    const lv = new Uint8Array(nT), rows = ms.map((m) => {
+      const s = series[m.key], o = { m, peak: NaN, peakTi: -1, level: 0, first: -1, last: -1, hours: 0 };
+      for (let ti = 0; ti < nT; ti++) {
+        const v = s[ti];
+        if (v !== v) continue;
+        if (o.peak !== o.peak || (m.low ? v < o.peak : v > o.peak)) { o.peak = v; o.peakTi = ti; }
+        const l = hzLevel(m, v);
+        if (l) { if (o.first < 0) o.first = ti; o.last = ti; o.hours++; if (l > o.level) o.level = l; if (l > lv[ti]) lv[ti] = l; }
+      }
+      return o;
+    });
+    const tiered = rows.filter((o) => !o.m.ctx);
+    let primary = tiered[0];
+    for (const o of tiered) if (o.level > primary.level) primary = o;
+    let first = -1, last = -1, hours = 0;
+    for (let ti = 0; ti < nT; ti++) if (lv[ti]) { if (first < 0) first = ti; last = ti; hours++; }
+    groups.push({ key: g.key, name: g.name, order, level: primary.level, primary, rows, lv, first, last, hours });
+  });
+  return { nT, groups };
+}
+// </hazard-block>
+
+// ---- the page side: scan driver, toolbar text and the details panel
+const HZ = { geo: null, D: { hrrr: null, rrfs: null }, state: 'idle', token: 0, done: 0, total: 0, failed: 0, res: null, region: null, area: 'view', ok: false, focus: null };
+const hzConn = () => navigator.connection || navigator.mozConnection || null;
+const hzTick = () => new Promise((r) => setTimeout(r, 0));
+const hzShort = (ti) => new Date(S.times[ti]).toLocaleString(undefined, { weekday: 'short', hour: 'numeric' });
+const hzLong = (ti) => new Date(S.times[ti]).toLocaleString(undefined, { weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric' });
+const hzAvail = (m) => m.needs.every((k) => S.pby[k] && S.pby[k].dtype === 'u8' && S.pby[k].scale != null);
+
+function hzInit() {
+  const metrics = HZ_METRICS.filter(hzAvail);
+  if (!metrics.some((m) => !m.ctx)) { $('#ctlHaz').hidden = true; return; }          // data from before these fields existed: leave the section out rather than fail
+  HZ.ok = true;
+  HZ.geo = hzMakeGeo(G.nx, G.ny, HZ_B, (ci, cj) => lamInv(G.x0 + ci * G.dx, G.y0 + cj * G.dx));
+  try { const a = localStorage.getItem('wxb-hzarea'); if (a === 'view' || a === 'domain') HZ.area = a; } catch (e) { /* private mode */ }
+  $('#selHzArea').value = HZ.area;
+  $('#hzNotes').innerHTML = hzNotesHtml(metrics);
+  if (window.ResizeObserver) new ResizeObserver(() => hzFit()).observe($('#hzText'));
+  const c = hzConn();
+  if (c && (c.saveData || /^(slow-2g|2g)$/.test(c.effectiveType || ''))) { HZ.state = 'lean'; hzPaint(); return; }          // a data-saving connection: scan only when asked
+  hzPaint();
+  setTimeout(hzStart, 700);          // after the first map is on screen
+}
+
+async function hzStart() {
+  if (!HZ.ok || HZ.state === 'scanning' || HZ.state === 'done') return;
+  const token = ++HZ.token;
+  HZ.state = 'scanning'; HZ.done = 0; HZ.failed = 0;
+  try {
+    const metrics = HZ_METRICS.filter(hzAvail), mods = MODELS.filter((m) => S.man.models[m] && S.man.models[m].frames.length), CH = S.man.chunk || 24, geo = HZ.geo, N = geo.N;
+    const nF = {}, st = {};
+    HZ.D = { hrrr: null, rrfs: null };
+    HZ.total = 0;
+    for (const m of mods) {
+      nF[m] = S.man.models[m].frames.length; HZ.total += nF[m];
+      const M = {};
+      for (const mt of metrics) M[mt.key] = new Float32Array(nF[m] * geo.NB).fill(NaN);
+      HZ.D[m] = { nF: nF[m], M };
+      st[m] = hzNewState(N);
+    }
+    const keys = HZ_NEEDS.filter((k) => S.pby[k] && S.pby[k].dtype === 'u8'), nChunks = Math.max(...mods.map((m) => Math.ceil(nF[m] / CH)));
+    for (let c = 0; c < nChunks; c++) {
+      for (const m of mods) {
+        if (c * CH >= nF[m]) continue;
+        const stacks = await Promise.all(keys.map((k) => hzLoad(m, k, c)));
+        if (token !== HZ.token) return;
+        const have = {};
+        keys.forEach((k, n) => { if (stacks[n]) have[k] = stacks[n]; else HZ.failed++; });
+        const nf = Math.min(CH, nF[m] - c * CH);
+        for (let s = 0; s < nf; s++) {
+          const F = {};
+          for (const k of Object.keys(have)) { const sp = have[k].spec; F[k] = { raw: have[k].raw, base: s * N, sc: sp.scale, off: sp.offset }; }
+          hzProcessFrame(st[m], c * CH + s, F, HZ.D[m].M, geo, snsqValue);
+          HZ.done++;
+          await hzTick();          // let the map and the controls breathe between hours
+          if (token !== HZ.token) return;
+        }
+        hzUpdate();
+      }
+    }
+    HZ.state = 'done';
+    hzUpdate();
+  } catch (e) {
+    console.error('hazard scan', e);
+    if (token === HZ.token) { HZ.state = 'error'; hzPaint(); }
+  }
+}
+// a chunk another part of the page has already decoded is reused; otherwise it is read without entering the page's cache
+async function hzLoad(model, key, c) {
+  const ck = model + '.' + key + '.' + c;
+  try { return stackCache.has(ck) ? await stackCache.get(ck) : await loadStack(model, key, c); } catch (e) { return null; }
+}
+
+let hzTimer = 0;
+function hzUpdateSoon(ms) { clearTimeout(hzTimer); hzTimer = setTimeout(hzUpdate, ms == null ? 150 : ms); }
+function hzBounds() {
+  if (HZ.area !== 'view' || !map) return null;
+  const b = map.getBounds();
+  return { s: b.getSouth(), w: b.getWest(), n: b.getNorth(), e: b.getEast() };
+}
+const hzCtx = () => ({ nT: S.times.length, frameAt: (m, ti) => frameAt(m, ti), D: HZ.D, NB: HZ.geo.NB, region: HZ.region, mode: S.mode, w: weights()[1], method: S.method });
+function hzUpdate() {
+  if (!HZ.ok || !HZ.geo) return;
+  clearTimeout(hzTimer);
+  if (HZ.done > 0 && S.times.length) {
+    HZ.region = hzRegion(HZ.geo, hzBounds());
+    HZ.res = hzSummarize(hzCtx());
+  }
+  hzPaint();
+  if (openPop === 'haz') hzRenderPop();
+  hzDrawFocus();
+}
+
+// ---- toolbar text: one chip per flagged hazard, the worst first, with its peak value and when that peak comes
+const hzFlagged = () => (HZ.res ? HZ.res.groups.filter((g) => g.level > 0).sort((a, b) => b.level - a.level || a.order - b.order) : []);
+const hzPeakText = (g) => (g.primary.peak === g.primary.peak ? g.primary.m.fmt(g.primary.peak) : '');
+function hzPaint() {
+  const box = $('#hzText'), btn = $('#btnHaz');
+  if (!box) return;
+  const scanning = HZ.state === 'scanning', pct = HZ.total ? Math.round(100 * HZ.done / HZ.total) : 0;
+  let html = '', summary = '';
+  if (HZ.state === 'lean') { html = '<span class="hzmsg">Tap to scan the forecast for winter hazards</span>'; summary = 'Scan not started'; }
+  else if (HZ.state === 'error') { html = '<span class="hzmsg">The hazard scan could not finish</span>'; summary = 'Scan failed'; }
+  else {
+    const pending = scanning || HZ.state === 'idle';          // idle: the scan starts in a moment, once the first map is up
+    if (pending) html += `<span class="hzprog">${pct ? 'Scanning ' + pct + '%' : 'Scanning forecast\u2026'}</span>`;
+    const res = HZ.res;
+    if (res && HZ.region && !HZ.region.length) { html += '<span class="hzmsg">No model data in this view</span>'; summary = 'No model data in this view'; }
+    else if (res) {
+      const fl = hzFlagged();
+      if (fl.length) {
+        html += fl.map((g) => `<span class="hzchip l${g.level}">${g.name}${hzPeakText(g) ? ` <b>${hzPeakText(g)}</b>` : ''} <small>${hzShort(g.primary.peakTi)}</small></span>`).join('');
+        summary = fl.map((g) => `${g.name}: ${HZ_LEVELS[g.level]}${hzPeakText(g) ? ', peak ' + hzPeakText(g) : ''}, ${hzLong(g.primary.peakTi)}`).join('\n');
+      } else if (!pending) {
+        html += `<span class="hzmsg">No impactful winter weather flagged through ${hzLong(S.times.length - 1)}</span>`;
+        summary = 'Nothing flagged';
+      } else html += '<span class="hzmsg">nothing flagged so far</span>';
+    } else if (!pending) html += '<span class="hzmsg">Hazard flags need model data</span>';
+  }
+  html += '<span class="hzchip hzmore" hidden></span>';
+  box.innerHTML = html;
+  hzFit();
+  const area = HZ.area === 'view' ? 'map view' : 'whole domain';
+  btn.title = (summary ? summary + '\n' : '') + `(${area}; click for details)`;
+  btn.setAttribute('aria-label', 'Winter hazards, ' + area + ': ' + (summary ? summary.replace(/\n/g, '; ') : (scanning ? 'scanning' : 'none')));
+}
+// chips that do not fit lose their times first, then the last ones are replaced by "+N more"
+function hzFit() {
+  const box = $('#hzText');
+  if (!box) return;
+  const chips = [...box.querySelectorAll('.hzchip:not(.hzmore)')], more = box.querySelector('.hzmore');
+  if (!more) return;
+  const over = () => box.scrollWidth > box.clientWidth + 1;
+  box.classList.remove('compact');
+  chips.forEach((c) => { c.hidden = false; });
+  more.hidden = true;
+  if (!over()) return;
+  box.classList.add('compact');
+  if (!over()) return;
+  more.hidden = false;
+  let n = 0;
+  for (let i = chips.length - 1; i >= 0 && over(); i--) { chips[i].hidden = true; n++; more.textContent = `+${n} more`; }
+  if (!n) more.hidden = true;
+}
+
+// ---- details panel
+const hzModeText = () => (S.mode === 'hrrr' ? 'HRRR' : S.mode === 'rrfs' ? 'RRFS' : (S.mode === 'diff' ? 'Blend (the difference view uses the blend)' : `Blend, ${wText(Math.round(S.w * 100))}`));
+function hzNotesHtml(metrics) {
+  const rows = metrics.filter((m) => !m.ctx).map((m) => {
+    const cell = (l) => { const t = m.tiers.find((x) => x[0] === l); return t ? `<td>${m.key === 'fzdz' ? 'rule met' : (m.low ? '&le; ' : '&ge; ') + m.fmt(t[1])}</td>` : '<td>&ndash;</td>'; };
+    return `<tr><th>${m.label}</th>${cell(1)}${cell(2)}${cell(3)}${cell(4)}</tr>`;
+  }).join('');
+  return `<table class="hztab"><tr><th></th><th>Notable</th><th>Significant</th><th>Major</th><th>Extreme</th></tr>${rows}</table>
+    <p>Levels are rules of thumb loosely modeled on criteria the National Weather Service uses in the Northeast. They mark model hours worth a look; they are not warnings and not calibrated to observed impacts. Each value is the highest (lowest for wind chill and visibility) found in any 24 km block of the area, from the model chosen in the Model menu. Mountain summits can flag wind and cold in nearly every storm: zoom in and the flags follow the view.</p>
+    <p><b>Snowfall</b> uses the Kuchera ratio and ignores the Snow ratio menu. <b>Flash freeze</b>: 2 m temperature 33&deg;F or warmer three hours earlier and 30&deg;F or colder now, a fall of 10&deg;F or more, and at least 0.01 in of liquid precipitation in the previous six hours. <b>Snow squall</b>: the SNSQ parameter, only where the model has precipitation. <b>Blizzard</b>: visibility of a quarter mile or less with gusts of 35 mph or more, counted in consecutive hours (the NWS asks for 3). <b>Freezing rain</b>: model freezing-rain liquid and the flat-surface ice estimate over 24 h. <b>Freezing drizzle</b>: the cloud-top rule of the Freezing drizzle potential map, at its strongest setting.</p>`;
+}
+function hzRowHtml(g) {
+  const p = g.primary, nT = HZ.res.nT;
+  const strip = Array.from(g.lv, (l, t) => `<i class="c${l}${t === S.ti ? ' cur' : ''}" data-t="${t}" title="${hzLong(t)}${l ? ' · ' + HZ_LEVELS[l] : ''}"></i>`).join('');
+  const lines = g.rows.map((o) => {
+    if (o.peakTi < 0) return `<span>${o.m.label} <small>no data</small></span>`;
+    const txt = o.m.fmt(o.peak) || (o.level ? 'met' : 'not met');
+    return `<span>${o.m.label} <b class="${o.level ? 'l' + o.level : ''}">${txt}</b> <button type="button" class="lnk" data-t="${o.peakTi}" data-k="${o.m.prod}" data-m="${o.m.key}">${hzShort(o.peakTi)}</button></span>`;
+  }).join('');
+  const when = g.level ? `<span class="hzwhen"><button type="button" class="lnk" data-t="${g.first}" data-k="${p.m.prod}" data-m="${p.m.key}">first ${hzLong(g.first)}</button> &middot; <button type="button" class="lnk" data-t="${p.peakTi}" data-k="${p.m.prod}" data-m="${p.m.key}">peak ${hzLong(p.peakTi)}</button> &middot; <button type="button" class="lnk" data-t="${g.last}" data-k="${p.m.prod}" data-m="${p.m.key}">last ${hzLong(g.last)}</button> &middot; ${g.hours} h flagged</span>` : '';
+  const on = HZ.focus && HZ.focus.group === g.key;
+  return `<div class="hzrow l${g.level}" data-k="${p.m.prod}" data-m="${p.m.key}" data-pt="${p.peakTi}"><div class="hzhead"><i class="hzdot"></i><b>${g.name}</b><span class="hzlv">${HZ_LEVELS[g.level]}</span><button type="button" class="hzshow${on ? ' on' : ''}" data-t="${p.peakTi}" data-k="${p.m.prod}" data-m="${p.m.key}" title="Outline where this is flagged at the displayed hour">${on ? 'Showing' : 'Show on map'}</button></div>
+    <div class="hzstrip" data-k="${p.m.prod}">${strip}</div><div class="hzlines">${lines}</div>${when}</div>`;
+}
+function hzAxisHtml() {          // a weekday label at each local midnight (and at the start, unless a midnight follows within a few hours)
+  const nT = HZ.res.nT, at = [];
+  for (let t = 0; t < nT; t++) if (t === 0 || new Date(S.times[t]).getHours() === 0) at.push(t);
+  if (at.length > 1 && at[1] < 6) at.shift();
+  return '<div class="hzaxis">' + at.map((t) => `<span style="left:${(t / nT * 100).toFixed(2)}%">${new Date(S.times[t]).toLocaleString(undefined, { weekday: 'short' })}</span>`).join('') + '</div>';
+}
+function hzRenderPop() {
+  const res = HZ.res, meta = $('#hzMeta'), list = $('#hzList');
+  const scanning = HZ.state === 'scanning', pct = HZ.total ? Math.round(100 * HZ.done / HZ.total) : 0;
+  let m = `${hzModeText()} &middot; ${HZ.area === 'view' ? 'map view' : 'whole domain'}`;
+  if (scanning) m += ` &middot; scanning ${pct}%<span class="hzbar"><i style="width:${pct}%"></i></span>`;
+  else if (HZ.state === 'lean') m += ' &middot; not scanned yet';
+  else if (HZ.state === 'error') m += ' &middot; scan failed';
+  else if (S.times.length) m += ` &middot; ${S.times.length} hourly steps to ${hzLong(S.times.length - 1)}`;
+  if (HZ.failed) m += `<br><span class="hzwarn">${HZ.failed} data file${HZ.failed > 1 ? 's' : ''} could not be read, so some hours may be missing.</span>`;
+  meta.innerHTML = m;
+  if (!res) { list.innerHTML = `<p class="note">${scanning ? 'The first hours will appear here in a moment.' : 'Nothing scanned yet.'}</p>`; return; }
+  if (HZ.region && !HZ.region.length) { list.innerHTML = '<p class="note">The map view is outside the model area.</p>'; return; }
+  const fl = hzFlagged(), quiet = res.groups.filter((g) => !g.level);
+  let html = fl.length ? hzAxisHtml() + fl.map(hzRowHtml).join('') : `<p class="note">${scanning ? 'Nothing flagged so far.' : 'Nothing flagged: no model hour in this area reaches the lowest level of any hazard.'}</p>`;
+  if (quiet.length) html += '<p class="hzquiet"><b>Not flagged:</b> ' + quiet.map((g) => { const p = g.primary; return g.name + (p.peakTi >= 0 && p.m.fmt(p.peak) ? ` <small>(${p.m.low ? 'lowest' : 'peak'} ${p.m.fmt(p.peak)})</small>` : ''); }).join(' &middot; ') + '</p>';
+  list.innerHTML = html;
+}
+function hzMarkTime() {
+  if (HZ.focus) hzDrawFocus();
+  const box = $('#hzList');
+  if (!box || $('#popHaz').hidden) return;
+  box.querySelectorAll('.hzstrip i.cur').forEach((e) => e.classList.remove('cur'));
+  box.querySelectorAll(`.hzstrip i[data-t="${S.ti}"]`).forEach((e) => e.classList.add('cur'));
+}
+function hzGo(ti, key, mkey) {
+  if (!(ti >= 0)) return;
+  stopPlay();
+  S.ti = clamp(ti | 0, 0, S.times.length - 1);
+  $('#rngTime').value = S.ti;
+  const m = mkey && HZ_METRICS.find((x) => x.key === mkey);
+  if (m && !m.ctx) { HZ.focus = { group: m.group, pref: m.key }; hzDrawFocus(true); }
+  if (key && S.pby[key] && key !== S.product) setProduct(key);          // closes the panel and draws
+  else { closePops(); renderSoon(); saveHash(); }
+}
+// ---- where it is: the blocks that reach a level at the displayed hour, outlined on the map in the level's color, the most extreme one labelled. It follows the time slider, the model menu, the blend
+// weight and the area until it is cleared. The blocks are the scan's 24 km squares, so the outline is coarse by design.
+let hzLayer = null;
+function hzBlockRing(b) {
+  const g = HZ.geo, bx = b % g.NBX, by = (b / g.NBX) | 0, i0 = bx * g.B - 0.5, i1 = Math.min(g.nx, bx * g.B + g.B) - 0.5, j0 = by * g.B - 0.5, j1 = Math.min(g.ny, by * g.B + g.B) - 0.5;
+  return [[i0, j0], [i1, j0], [i1, j1], [i0, j1]].map(([i, j]) => lamInv(G.x0 + i * G.dx, G.y0 + j * G.dx));
+}
+function hzFocusPick() {          // of the group's metrics, the one to show now: the clicked one if it is flagged at this hour, else the highest level
+  const f = HZ.focus, ctx = hzCtx(), got = HZ_METRICS.filter((m) => m.group === f.group && !m.ctx).map((m) => hzWhere(ctx, m.key, S.ti));
+  let best = null;
+  for (const r of got) if (r.m && (!best || r.level > best.level || (r.level === best.level && r.m.key === f.pref))) best = r;
+  const pref = got.find((r) => r.m && r.m.key === f.pref);
+  return pref && pref.level > 0 ? pref : best || got[0];
+}
+function hzDrawFocus(fit) {
+  const box = $('#hzFocus');
+  if (hzLayer) { hzLayer.remove(); hzLayer = null; }
+  if (!HZ.focus || !HZ.ok || !HZ.geo || !HZ.region || !map || !S.times.length) { if (box) box.hidden = true; return; }
+  const r = hzFocusPick(), g = HZ.res && HZ.res.groups.find((x) => x.key === HZ.focus.group), name = (HZ_GROUPS.find((x) => x.key === HZ.focus.group) || {}).name || '';
+  if (!r || !r.m) { box.hidden = true; return; }
+  const css = getComputedStyle(document.body), col = (l) => css.getPropertyValue('--hz' + l).trim() || '#d02a1c', rings = [[], [], [], [], []], parts = [];
+  r.blocks.forEach((b, k) => rings[r.levels[k]].push(hzBlockRing(b)));
+  hzLayer = L.layerGroup();
+  for (let l = 1; l <= 4; l++) if (rings[l].length) hzLayer.addLayer(L.polygon(rings[l], { pane: 'hz', interactive: false, color: col(l), weight: 1.5, opacity: 0.9, fillColor: col(l), fillOpacity: 0.3, lineJoin: 'round' }));
+  if (r.peakB >= 0) {
+    const c = HZ.geo, txt = r.m.fmt(r.peakV) || 'met';
+    hzLayer.addLayer(L.marker([c.lat[r.peakB], c.lon[r.peakB]], { interactive: false, keyboard: false, icon: L.divIcon({ className: 'hzpeak', html: `<span class="l${hzLevel(r.m, r.peakV)}">${txt}</span>`, iconSize: [0, 0] }) }));
+  }
+  hzLayer.addTo(map);
+  const n = r.blocks.length, when = hzLong(S.ti);
+  parts.push(`<i class="hzdot l${r.level || 1}"></i><b>${name}</b><span class="hzfm">${r.m.label}</span>`);
+  parts.push(n ? `<span class="hzfn">${n} block${n > 1 ? 's' : ''} of 24 km &middot; ${when}</span>` : `<span class="hzfn">none flagged at ${when}</span>`);
+  const row = g && g.rows.find((o) => o.m.key === r.m.key);
+  if (row && row.peakTi >= 0 && row.peakTi !== S.ti) parts.push(`<button type="button" class="lnk" data-act="peak" data-t="${row.peakTi}" data-k="${r.m.prod}" data-m="${r.m.key}">Go to peak</button>`);
+  parts.push('<button type="button" class="hzx" data-act="clear" aria-label="Clear the hazard outline" title="Clear">&times;</button>');
+  box.innerHTML = parts.join('');
+  box.hidden = false;
+  if (fit && n) {          // bring the whole hazard into view if some of it is off screen, but never zoom in on it
+    const pts = r.blocks.flatMap((b) => hzBlockRing(b)), bb = L.latLngBounds(pts);
+    if (!map.getBounds().contains(bb)) map.fitBounds(bb, { padding: [60, 60], maxZoom: Math.max(map.getZoom(), 5), animate: false });
+  }
+}
+function hzClearFocus() { HZ.focus = null; hzDrawFocus(); if (openPop === 'haz') hzRenderPop(); }
+function hzOpen() {
+  if (HZ.state === 'lean') { HZ.state = 'idle'; hzStart(); }
+  hzUpdate();
+  hzRenderPop();
+}
+// </hazard-ui>
+
 // ================================================================================== UI
 const POPULAR = ['v_rb', 'v_snow', 'v_crystal', 'v_snowlik', 'v_q6', 't2m', 'v_ptrefl'];          // listed first in the product menu
 function buildProductMenu() {
@@ -1789,7 +2298,7 @@ function moveProd(d) {
   prodSel = (prodSel + d + n) % n; markProd(true);
 }
 // ---- dropdown panels. One is open at a time; they close on an outside click, on Escape, and when their choice is made.
-const POPS = { product: ['#btnProduct', '#popProduct'], info: ['#btnInfo', '#popInfo'], layers: ['#btnLayers', '#popLayers'], display: ['#btnDisplay', '#popDisplay'] };
+const POPS = { product: ['#btnProduct', '#popProduct'], info: ['#btnInfo', '#popInfo'], layers: ['#btnLayers', '#popLayers'], display: ['#btnDisplay', '#popDisplay'], haz: ['#btnHaz', '#popHaz'] };
 let openPop = null;
 const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
 function closePops() {
@@ -1808,6 +2317,7 @@ function togglePop(name) {
     pop.style.right = 'auto';
     pop.style.left = Math.max(8, Math.min(br.left - wr.left, wr.width - pop.offsetWidth - 8)) + 'px';
   }
+  if (name === 'haz') hzOpen();
   if (name === 'product') {
     $('#prodQ').value = ''; fillProducts();
     if (!matchMedia('(pointer: coarse)').matches) $('#prodQ').focus();
@@ -1869,7 +2379,7 @@ function updateRunInfo() {
 }
 function setMode(m) {
   S.mode = m; $('#selMode').value = m;
-  syncControls(); render(); saveHash();
+  syncControls(); render(); saveHash(); hzUpdateSoon();
 }
 function setProduct(k) {
   if (!S.pby[k]) k = 't2m';
@@ -1943,7 +2453,7 @@ async function pollManifest() {
 function initMap(h) {
   map = L.map('map', { zoomControl: true, zoomSnap: 0.5, zoomDelta: 0.5, wheelPxPerZoomLevel: 90, zoomAnimation: false, fadeAnimation: false, markerZoomAnimation: false,
     minZoom: 5, maxZoom: 10, preferCanvas: true, attributionControl: true, worldCopyJump: false });
-  for (const [n, z] of [['base', 200], ['wx', 250], ['bnd', 300]]) { const p = map.createPane(n); p.style.zIndex = z; if (n !== 'base') p.style.pointerEvents = 'none'; }
+  for (const [n, z] of [['base', 200], ['wx', 250], ['bnd', 300], ['hz', 310]]) { const p = map.createPane(n); p.style.zIndex = z; if (n !== 'base') p.style.pointerEvents = 'none'; }
   map.attributionControl.setPrefix(false);
   BM.init(map);
   setScale(S.scale);
@@ -1951,7 +2461,7 @@ function initMap(h) {
   else map.fitBounds([[38.9, -80.8], [47.5, -66.5]]);                  // the whole Northeast, from Erie to Downeast Maine and Cape May to the border
   map.setMaxBounds([[36.0, -83.0], [50.5, -60.0]]);
   wx = createWxLayer();
-  const redraw = () => { render(); saveHash(); };
+  const redraw = () => { render(); saveHash(); hzUpdateSoon(250); };
   map.on('moveend', redraw);
   let rz = 0;
   map.on('resize', () => { clearTimeout(rz); rz = setTimeout(redraw, 140); });          // a rotating phone or a dragged window fires many resizes
@@ -2024,6 +2534,7 @@ async function boot() {
   wire();
   getStack('hrrr', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); refreshTip(); if (S.relief) buildShade(); }).catch(() => getStack('rrfs', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); }).catch(() => {}));
   await render();
+  hzInit();
   setInterval(pollManifest, 5 * 60e3);
   setInterval(() => { if (!document.hidden) updateRunInfo(); }, 60e3);
   document.addEventListener('visibilitychange', () => {          // a hidden tab neither animates nor polls; coming back checks for a new run at once
@@ -2037,13 +2548,13 @@ function wire() {
   if (wired) return; wired = true;
   const pick = (id, fn) => $(id).addEventListener('change', (e) => fn(e.target.value));
   pick('#selMode', (v) => setMode(v));
-  pick('#selW', (v) => { S.w = +v / 100; render(); saveHash(); });
+  pick('#selW', (v) => { S.w = +v / 100; render(); saveHash(); hzUpdateSoon(); });
   pick('#selCry', (v) => { S.cryMix = v === 'mix'; S.cryP = v === 'mix' ? 50 : +v; render(); saveHash(); });
   pick('#selAccum', (v) => { S.accum = v; render(); saveHash(); });
   pick('#selRatio', (v) => { S.ratio = v; render(); saveHash(); });
   pick('#selBase', (v) => { setBase(v); render(); saveHash(); });
   pick('#selOpacity', (v) => { S.opacity = +v / 100; if (wx) wx.raster.style.opacity = S.opacity; saveHash(); });
-  pick('#selMethod', (v) => { S.method = v; render(); });
+  pick('#selMethod', (v) => { S.method = v; render(); hzUpdateSoon(); });
   pick('#selThr', (v) => { S.thr = +v; render(); });
   $('#chkSmooth').addEventListener('change', (e) => { S.smooth = e.target.checked; render(); });
   $('#chkSelf').addEventListener('change', (e) => { S.self = e.target.checked; render(); });
@@ -2087,9 +2598,21 @@ function wire() {
   $('#ptSnd').addEventListener('click', () => { S.pmode = 'snd'; drawPoint(); });
   $('#pointClose').addEventListener('click', () => { S.point = null; $('#point').style.display = 'none'; });
   $('#btnNow').addEventListener('click', () => setTime(pickStartTime(), true));
+  pick('#selHzArea', (v) => { HZ.area = v === 'domain' ? 'domain' : 'view'; try { localStorage.setItem('wxb-hzarea', HZ.area); } catch (e) { /* private mode */ } hzUpdate(); });
+  $('#hzList').addEventListener('click', (e) => {          // a time or a strip cell jumps there on the product that shows the hazard; a heading jumps to the peak
+    const t = e.target.closest('[data-t]'), row = e.target.closest('.hzrow');
+    if (t && row) hzGo(+t.dataset.t, t.dataset.k || row.dataset.k, t.dataset.m || row.dataset.m);
+    else if (row && e.target.closest('.hzhead')) hzGo(+row.dataset.pt, row.dataset.k, row.dataset.m);
+  });
+  $('#hzFocus').addEventListener('click', (e) => {          // the chip on the map: go to the peak hour of what is outlined, or clear the outline
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    if (b.dataset.act === 'clear') hzClearFocus(); else hzGo(+b.dataset.t, b.dataset.k, b.dataset.m);
+  });
   document.addEventListener('keydown', (e) => {
     if ((e.key === 'k' && (e.ctrlKey || e.metaKey)) || (e.key === '/' && !/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName))) { if (openPop !== 'product') togglePop('product'); else $('#prodQ').focus(); e.preventDefault(); return; }
     if (e.key === 'Escape' && openPop) { const b = $(POPS[openPop][0]); closePops(); b.focus(); return; }
+    if (e.key === 'Escape' && HZ.focus && !/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) { hzClearFocus(); return; }
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== 'range') return;
     if (e.key === 'ArrowLeft') { setTime(S.ti - 1, true); e.preventDefault(); }
     else if (e.key === 'ArrowRight') { setTime(S.ti + 1, true); e.preventDefault(); }
@@ -2099,5 +2622,5 @@ function wire() {
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 // exposed for tests and for poking around in the console
-window.WX = { getMap: () => map, S, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
+window.WX = { getMap: () => map, S, HZ, hzUpdate, hzGo, hzClearFocus, hzLayer: () => hzLayer, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
 })();

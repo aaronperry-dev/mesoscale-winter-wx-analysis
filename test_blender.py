@@ -1002,3 +1002,154 @@ def test_totals_keep_a_model_after_its_forecast_ends():
     assert "if (!run && n - lag < 1) return null;" in js                     # a fixed window with no hours left is blank for that model only
     assert "const start = run ? 1 :" in js                                   # the run total stays whole
     assert "spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread'" in js
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------- winter hazard flags
+def _hazard_prog(body):
+    """The pure hazard logic of app.js (between its markers) plus snsqValue, followed by a test body that prints JSON."""
+    js = _js()
+    block = re.search(r"// <hazard-block>(.*?)// </hazard-block>", js, re.S).group(1)
+    snsq = re.search(r"function snsqValue\(.*?\n}\n", js, re.S).group(0)
+    return snsq + block + """
+const fld = (arr, sc, off) => ({ raw: Uint8Array.from(arr), base: 0, sc, off: off || 0 });
+const NaNs = (a) => Array.from(a, (v) => (v !== v ? null : v));
+""" + body
+
+
+def _run_hazard(body):
+    return json.loads(subprocess.run(["node", "-e", _hazard_prog(body)], capture_output=True, text=True, check=True).stdout)
+
+
+def test_hazard_block_is_marked_and_covers_the_hazards_the_page_promises():
+    js = _js()
+    assert "// <hazard-block>" in js and "// </hazard-block>" in js
+    block = re.search(r"// <hazard-block>(.*?)// </hazard-block>", js, re.S).group(1)
+    for group in ("snow", "blizz", "squall", "ice", "flash", "gust", "wind", "chill", "vis", "fzdz"):
+        assert f"key: '{group}'" in block, group
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_hazard_levels_follow_the_tiers_inclusively_for_high_and_low_metrics():
+    out = _run_hazard("""
+const M = (k) => HZ_METRICS.find((m) => m.key === k);
+console.log(JSON.stringify({
+  gust: [45.9, 46, 57.9, 58, 74, 120].map((v) => hzLevel(M('gust'), v)),
+  chill: [-14, -15, -25, -35.5, 10].map((v) => hzLevel(M('wchill'), v)),
+  vis: [1, 0.26, 0.25, 0.1, 0].map((v) => hzLevel(M('vis'), v)),
+  snow: [2.9, 3, 6, 12, 18, 30].map((v) => hzLevel(M('snow12'), v)),
+  ice: [0.09, 0.1, 0.25, 0.5].map((v) => hzLevel(M('ice'), v)),
+  nan: hzLevel(M('gust'), NaN), ctx: hzLevel(M('snowtot'), 99),
+  noRepeat: HZ_METRICS.length === new Set(HZ_METRICS.map((m) => m.key)).size,
+}));""")
+    assert out["gust"] == [0, 1, 1, 2, 3, 3]
+    assert out["chill"] == [0, 1, 2, 3, 0]
+    assert out["vis"] == [0, 0, 2, 3, 3]
+    assert out["snow"] == [0, 1, 2, 3, 4, 4]
+    assert out["ice"] == [0, 2, 3, 4]
+    assert out["nan"] == 0 and out["ctx"] == 0 and out["noRepeat"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_hazard_blocks_and_map_view_region():
+    out = _run_hazard("""
+const g = hzMakeGeo(20, 10, 8, (i, j) => [40 + j * 0.1, -75 + i * 0.1]);   // 3 x 2 blocks, the last column and row are partial
+const all = Array.from(hzRegion(g, null));
+const east = Array.from(hzRegion(g, { s: 39, n: 42, w: -73.4, e: -73 }));   // only the east column (blocks 2 and 5); the view is padded by half a block
+const none = Array.from(hzRegion(g, { s: 10, n: 11, w: 0, e: 1 }));
+console.log(JSON.stringify({ NB: g.NB, NBX: g.NBX, blk: [g.blk[0], g.blk[7], g.blk[8], g.blk[16], g.blk[19], g.blk[8 * 20], g.blk[8 * 20 + 19], g.blk[9 * 20 + 19]],
+  lat: NaNs(g.lat), lon: NaNs(g.lon), all, east, none }));""")
+    assert out["NB"] == 6 and out["NBX"] == 3
+    assert out["blk"] == [0, 0, 1, 2, 2, 3, 5, 5]
+    # block centres: columns 3.5, 11.5 and 17.5 (the partial block is centred on its own cells), rows 3.5 and 8.5
+    assert out["lon"][:3] == pytest.approx([-75 + 0.35, -75 + 1.15, -75 + 1.75], abs=1e-4)
+    assert out["lat"][0] == pytest.approx(40.35, abs=1e-4) and out["lat"][3] == pytest.approx(40.85, abs=1e-4)
+    assert out["all"] == [0, 1, 2, 3, 4, 5] and out["east"] == [2, 5] and out["none"] == []
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_hazard_scan_of_a_tiny_grid_finds_each_hazard_and_not_its_negative_controls():
+    out = _run_hazard("""
+// 4 cells in a row, 2 blocks of 2 cells: block 0 = cells 0 and 1, block 1 = cells 2 and 3
+const geo = hzMakeGeo(4, 1, 2, (i, j) => [40, -75 + i]);
+const nF = 4, NB = geo.NB, N = geo.N, keys = ['gust', 'wind', 'snow12', 'snowrate', 'snowtot', 'flash', 'snsq', 'blizz', 'vis', 'wchill'];
+const M = {}; for (const k of keys) M[k] = new Float32Array(nF * NB);
+const st = hzNewState(N);
+// t: cell 0 falls 36 -> 20 F in 3 h with rain around (flash freeze); cell 1 falls 36 -> 30 F (too slow); cells 2-3 stay cold and dry
+const T = [[76, 76, 80, 80], [75, 74, 80, 80], [74, 72, 80, 80], [60, 70, 80, 80]];                // raw = F + 40
+const Q = [[2, 2, 0, 0], [2, 2, 0, 0], [2, 2, 0, 0], [2, 2, 0, 0]];                                 // 0.02 in each hour
+const V = [[20, 90, 90, 90], [20, 90, 90, 90], [20, 90, 90, 90], [50, 90, 90, 90]];               // 0.01 mi; cell 0 is at 0.2 mi for three hours
+const G = [[40, 20, 55, 30], [40, 20, 60, 30], [40, 20, 45, 30], [40, 20, 80, 30]];               // mph
+const S = [[10, 0, 0, 0], [10, 0, 0, 0], [10, 0, 0, 0], [0, 0, 0, 0]];                           // liquid snow, 0.01 in
+const L = [[10, 10, 10, 10], [10, 10, 10, 10], [10, 10, 10, 10], [10, 10, 10, 10]];               // snow ratio 10:1
+for (let fi = 0; fi < nF; fi++) {
+  const F = { t2m: fld(T[fi], 1, -40), qpf: fld(Q[fi], 0.01), vis: fld(V[fi], 0.01), gust: fld(G[fi], 1), wind10: fld(G[fi].map((x) => Math.round(x / 2)), 1), snow_le: fld(S[fi], 0.01), slr: fld(L[fi], 1),
+    sq_rh: fld([1, 1, 1, 1], 1), sq_dthe: fld([1, 1, 1, 1], 1), sq_wind: fld([1, 1, 1, 1], 1), tw2m: fld([1, 1, 1, 1], 1) };
+  hzProcessFrame(st, fi, F, M, geo, snsqValue);
+}
+const rows = (k) => Array.from({ length: nF }, (_, f) => NaNs(M[k].subarray(f * NB, (f + 1) * NB)));
+console.log(JSON.stringify(Object.fromEntries(keys.map((k) => [k, rows(k)]))));""")
+    # highest value in each block
+    assert out["gust"] == [[40, 55], [40, 60], [40, 45], [40, 80]]
+    assert out["wind"] == [[20, 28], [20, 30], [20, 23], [20, 40]]
+    # flash freeze: block 0 has the 16 F fall in 3 h at the fourth hour; the slow fall and the dry cold block never flag
+    assert [r[0] for r in out["flash"]] == [0, 0, 0, 16] and [r[1] for r in out["flash"]] == [0, 0, 0, 0]
+    # blizzard: cell 0 has 0.2 mi and 40 mph gusts for three hours in a row, then the visibility improves
+    assert [r[0] for r in out["blizz"]] == [1, 2, 3, 0] and all(r[1] == 0 for r in out["blizz"])
+    assert [r[0] for r in out["vis"]] == pytest.approx([0.2, 0.2, 0.2, 0.5]) and out["vis"][0][1] == pytest.approx(0.9)
+    # snow: 0.10 in liquid at 10:1 is 1 in an hour; the 12-hour total and the run total add up
+    assert [r[0] for r in out["snowrate"]] == [1, 1, 1, 0] and [r[0] for r in out["snow12"]] == [1, 2, 3, 3] and [r[0] for r in out["snowtot"]] == [1, 2, 3, 3]
+    assert all(r[1] == 0 for r in out["snow12"])
+    # wind chill is the NWS formula: 36 F and 20 mph is 28.6 F-ish, 20 F and 10 mph is 9 F-ish
+    assert out["wchill"][0][0] > -40 and out["wchill"][3][0] < out["wchill"][0][0]
+    # squall: rh 1 % is far too dry for any squall parameter
+    assert all(v == 0 for r in out["snsq"] for v in r)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_hazard_summary_blends_models_like_the_map_and_flags_by_level():
+    out = _run_hazard("""
+const NB = 2, region = Int32Array.from([0, 1]);
+const mk = (rows) => ({ M: { gust: Float32Array.from(rows.flat()) } });
+const D = { hrrr: mk([[40, 50], [60, 45], [75, 10]]), rrfs: mk([[50, 50], [40, 40]]) };
+const frameAt = (m, ti) => (m === 'rrfs' && ti > 1 ? undefined : ti);                  // RRFS has no third hour
+const run = (o) => { const r = hzSummarize({ nT: 3, D, NB, region, frameAt, mode: 'blend', w: 0.5, method: 'weighted', ...o }); const g = r.groups.find((x) => x.key === 'gust');
+  return { series: g.rows[0].peak, level: g.level, first: g.first, last: g.last, hours: g.hours, lv: Array.from(g.lv), peakTi: g.rows[0].peakTi, names: r.groups.map((x) => x.key) }; };
+console.log(JSON.stringify({ blend: run({}), hrrr: run({ mode: 'hrrr' }), rrfs: run({ mode: 'rrfs' }), max: run({ method: 'max' }), oneBlock: run({ region: Int32Array.from([1]) }), calm: run({ D: { hrrr: mk([[10, 10], [10, 10], [10, 10]]), rrfs: null } }) }));""")
+    # blend 50/50: hour 0 -> blocks 45 and 50, hour 1 -> 50 and 42.5, hour 2 (HRRR only) -> 75 and 10; worst block each hour 50, 50, 75
+    assert out["blend"]["lv"] == [1, 1, 3] and out["blend"]["level"] == 3 and out["blend"]["peakTi"] == 2
+    assert (out["blend"]["first"], out["blend"]["last"], out["blend"]["hours"]) == (0, 2, 3)
+    assert out["blend"]["names"] == ["gust"]                                          # groups with no data are left out
+    assert out["hrrr"]["lv"] == [1, 2, 3]                                             # 50, 60, 75
+    assert out["rrfs"]["lv"] == [1, 0, 0]                                             # RRFS 50, 40, and no third hour
+    assert out["max"]["lv"] == [1, 2, 3]                                              # hour 1: max(60, 40) = 60 -> level 2
+    assert out["oneBlock"]["lv"] == [1, 0, 0]                                         # block 1 only: 50, 42.5, 10
+    assert out["calm"]["level"] == 0 and out["calm"]["first"] == -1 and out["calm"]["hours"] == 0
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_hazard_where_lists_the_flagged_blocks_with_the_same_blend_as_the_summary():
+    out = _run_hazard("""
+const NB = 4, region = Int32Array.from([0, 1, 2, 3]);
+const mk = (rows) => ({ M: { gust: Float32Array.from(rows.flat()), vis: Float32Array.from([0.9, 0.2, 0.05, 0.5]) } });
+const D = { hrrr: mk([[40, 50, 60, 80], [10, 10, 10, 10]]), rrfs: mk([[50, 40, 70, 10], [10, 10, 10, 10]]) };
+const frameAt = (m, ti) => ti;
+const base = { D, NB, region, frameAt, mode: 'blend', w: 0.5, method: 'weighted' };
+const sl = (r) => ({ blocks: r.blocks, levels: r.levels, vals: r.vals, level: r.level, peakB: r.peakB, peakV: r.peakV });
+console.log(JSON.stringify({
+  blend: sl(hzWhere(base, 'gust', 0)),                                            // 45, 45, 65, 45 -> only block 2 (65 mph) reaches a level
+  hrrr: sl(hzWhere({ ...base, mode: 'hrrr' }, 'gust', 0)),                         // 40, 50, 60, 80
+  max: sl(hzWhere({ ...base, method: 'max' }, 'gust', 0)),                         // 50, 50, 70, 80
+  view: sl(hzWhere({ ...base, mode: 'hrrr', region: Int32Array.from([0, 1]) }, 'gust', 0)),
+  calm: sl(hzWhere(base, 'gust', 1)),
+  vis: sl(hzWhere(base, 'vis', 0)),                                               // low metric: the peak is the lowest value
+  missing: sl(hzWhere(base, 'snow12', 0)), unknown: sl(hzWhere(base, 'nope', 0)),
+  rrfsOnlyLater: sl(hzWhere({ ...base, frameAt: (m, ti) => (m === 'hrrr' ? undefined : ti) }, 'gust', 0)),
+}));""")
+    assert out["blend"]["blocks"] == [2] and out["blend"]["levels"] == [2] and out["blend"]["peakB"] == 2 and out["blend"]["peakV"] == 65
+    assert out["hrrr"]["blocks"] == [1, 2, 3] and out["hrrr"]["levels"] == [1, 2, 3] and out["hrrr"]["peakB"] == 3 and out["hrrr"]["level"] == 3
+    assert out["max"]["blocks"] == [0, 1, 2, 3] and out["max"]["peakB"] == 3
+    assert out["view"]["blocks"] == [1] and out["view"]["peakB"] == 1                  # only the blocks of the map view count
+    assert out["calm"]["blocks"] == [] and out["calm"]["level"] == 0 and out["calm"]["peakB"] == -1
+    assert out["vis"]["blocks"] == [1, 2] and out["vis"]["levels"] == [2, 3] and out["vis"]["peakB"] == 2   # 0.2 mi and 0.05 mi, lowest wins
+    assert out["missing"]["blocks"] == [] and out["unknown"]["blocks"] == []
+    assert out["rrfsOnlyLater"]["blocks"] == [0, 2] and out["rrfsOnlyLater"]["peakV"] == 70    # HRRR has no frame: the RRFS value alone

@@ -101,6 +101,33 @@ HRRR and RRFS CONUS use the same 3 km Lambert grid, so blending is cell for cell
 - **Surface**: 2 m temperature, dew point, wet-bulb, MSLP, 10 m wind and gust, visibility, composite reflectivity, snow depth, terrain.
 - **Blizzard criteria** shows one instant of visibility at or below a quarter mile with gusts at or above 35 mph. A real warning needs three hours of it.
 
+## Winter hazards (toolbar flags)
+
+The **Winter hazards** section of the toolbar, between **Blend weight** and **Layers**, lists the impactful winter weather that shows up at *any* hour of the forecast, as colored chips ordered from most to least severe. Click it for a details panel: for each hazard a strip with one cell per forecast hour (colored by level, the current map time marked), the worst value and when it happens, the first, peak and last flagged hours, and the count of flagged hours. Click a time to jump the map to it, or the hazard's name to open the matching product.
+
+- **What is flagged:** snowfall (12 h total and hourly rate, with the run total as context), blizzard conditions (consecutive hours), snow squall parameter, freezing rain (24 h liquid and a flat-ice estimate), flash freeze, wind gusts, strong sustained wind, wind chill, low visibility, and freezing drizzle.
+- **Levels** (Notable, Significant, Major, Extreme) are rules of thumb loosely based on criteria the National Weather Service uses in the Northeast. They mean "worth a look in a model hour", not a watch or warning, and they are not tuned to any one office.
+
+| Hazard | Metric | Notable | Significant | Major | Extreme |
+|---|---|---|---|---|---|
+| Snowfall | Kuchera snow in 12 h | 3 in | 6 in | 12 in | 18 in |
+| Snowfall | hourly rate | | 1 in/h | 2 in/h | |
+| Blizzard | consecutive hours with visibility at or below 1/4 mi and gusts at or above 35 mph | | 1 h | 3 h | |
+| Snow squall | snow squall parameter (needs liquid precipitation and a 2 m wet-bulb at or below 33.8 F) | 1 | 2 | 3 | |
+| Freezing rain | 24 h liquid that fell as freezing rain | any (0.01 in) | | | |
+| Freezing rain | 24 h flat ice estimate | | 0.10 in | 0.25 in | 0.50 in |
+| Flash freeze | 2 m temperature fall in 3 h, from 33 F or warmer to 30 F or colder, with 0.01 in of liquid in the last 6 h | 10 F | 15 F | 25 F | |
+| Wind gusts | 10 m gust | 46 mph | 58 mph | 74 mph | |
+| Strong wind | 10 m sustained | 31 mph | 40 mph | 58 mph | |
+| Wind chill | NWS formula, low value | -15 F | -25 F | -35 F | |
+| Low visibility | lowest | | 1/4 mi | 1/10 mi | |
+| Freezing drizzle | the drizzle rule of the map is met | any | | | |
+
+- **Where it is:** click **Show on map** on a hazard (or any of its times, or its name). The map jumps to that hour and product and outlines the blocks that reach a level at the displayed hour, in the level's color, with the most extreme block labelled with its value (for example "58 mph"). The outline follows the time slider, the model menu, the blend weight and the area, so you can scrub through the event and watch it move. It zooms out to fit if part of the hazard is off screen. A chip at the top of the map names what is outlined, offers **Go to peak**, and clears the outline (the x, or the Esc key). The outline is made of the scan's 24 km blocks, so it is coarse by design; use the product's own colors for detail.
+- **Area:** the flags cover the **map view** by default and follow you as you pan and zoom, or you can choose the **whole domain** in the panel (the choice is remembered). The model and blend weight in the toolbar decide whether HRRR, RRFS or the blend is read, with the same weighting, maximum or minimum rule as the map.
+- **How it works:** after the first map is up, the page reads every forecast hour of about a dozen stored fields once, in the background, and keeps for each hour and each 8 x 8 cell block (24 km) the worst value of every metric. That is about 22 MB of memory and a few seconds of work spread over small time slices, with no change to the build and no new data files. Everything after that (panning, changing model, weight or area) is a lookup, so it needs no further downloads. On a data-saver or slow connection the scan waits until you click the section.
+- **Caveats:** the flags show the *worst block* in the area, so a summit or one windy ridge in the view will flag wind and cold for the whole view. Zoom in or pick a smaller area to ask about one place. Freezing rain and flash freeze depend on the models getting the surface temperature right within a degree or two. Snowfall uses the Kuchera ratio, whatever the Snow ratio menu says. Thundersnow is not a flag; use the thundersnow product. A hazard whose input fields are missing from the build is left out instead of shown as "none".
+
 ## Base map
 
 The old CARTO tile layer now requires an API key, so the base map is drawn by `basemap.js` from `basemap.json` and nothing can expire. Cartographic choices:
