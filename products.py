@@ -79,7 +79,6 @@ GROUPS = [
     ("snoww", "Totals: snowfall (1-48 h)"),
     ("qpfprob", "Probability: QPF at or above"),
     ("snowprob", "Probability: snowfall at or above"),
-    ("ensstat", "Minimum, mean and maximum: QPF and snowfall"),
     ("zrw", "Totals: freezing rain and ice (1-48 h)"),
     ("snowm", "Snowfall by method"),
     ("slr", "Snow-to-liquid ratio"),

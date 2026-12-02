@@ -266,17 +266,8 @@ PROB_QPF.forEach((t, n) => VIRTUAL.push({ key: 'v_pq_' + String(t).replace('.', 
 PROB_SNOW.forEach((t, n) => VIRTUAL.push({ key: 'v_ps_' + String(t).replace('.', 'p'), label: `Probability of snowfall \u2265 ${t} in`, group: 'snowprob', first: n === 0, after: n ? 'v_ps_' + String(PROB_SNOW[n - 1]).replace('.', 'p') : null,
   kind: 'prob', thr: t, members: SNOW_METHODS, need: ['snow_le', 'slr'], unit: '%', ramp: 'ProbSnow', breaks: PROB_BREAKS, decimals: 0,
   why: `Chance that snowfall over the Window period reaches ${t} in or more at a grid cell. Each model supplies six members: its snow liquid equivalent times 12:1, 13:1, Kuchera, Cobb, KAKQ and its own ASNOW ratio, so the spread is the ratio uncertainty only; QPF and precipitation type are the same in all six. The Snow ratio menu does not apply.` + PROB_NOTE }));
-// ---- minimum, mean and maximum of the same members: QPF has one per model (so these pool HRRR and RRFS), snowfall has six per model (the ratio methods)
-const ENS_NOTE = ' Blend mode pools the two models: the minimum is the lower of the two models\' minimums, the maximum the higher of their maximums, and the mean is weighted by the Blend weight. The Blend method menu does not apply. One model alone shows that model\'s own statistic, which for QPF is just its total.';
-const ENS_STATS = [['min', 'Minimum', 'Lowest'], ['mean', 'Mean', 'Average'], ['max', 'Maximum', 'Highest']];
-ENS_STATS.forEach(([stat, name, what], n) => VIRTUAL.push({ key: 'v_eq_' + stat, label: `QPF, ${name}`, group: 'ensstat', first: n === 0, after: n ? 'v_eq_' + ENS_STATS[n - 1][0] : null, kind: 'ens', stat, members: [[{ key: 'qpf', mult: 1 }]], need: ['qpf'],
-  unit: 'in', ramp: 'QPF', breaks: QPF_BREAKS, decimals: 2, why: `${what} liquid precipitation (QPF) over the Window period among the members: one per model, its own total.` + ENS_NOTE }));
-ENS_STATS.forEach(([stat, name, what], n) => VIRTUAL.push({ key: 'v_es_' + stat, label: `Snowfall, ${name}`, group: 'ensstat', after: n ? 'v_es_' + ENS_STATS[n - 1][0] : 'v_eq_max', kind: 'ens', stat, members: SNOW_METHODS, need: ['snow_le', 'slr'],
-  unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES,
-  why: `${what} snowfall over the Window period among the members: each model\'s snow liquid equivalent times 12:1, 13:1, Kuchera, Cobb, KAKQ and its own ASNOW ratio. The spread is ratio uncertainty only; QPF and precipitation type are the same in all six.` + ENS_NOTE + NOTE_SETTLE }));
-const NEW_GROUPS = [['qpfprob', 'Probability: QPF at or above', 'snoww'], ['snowprob', 'Probability: snowfall at or above', 'qpfprob'], ['ensstat', 'Minimum, mean and maximum: QPF and snowfall', 'snowprob']];          // added to the menu when an older manifest does not list them
-const CAT_KINDS = new Set(['type', 'cat', 'ptrefl', 'crystal']);
-const TOTAL_KINDS = new Set(['precip', 'ratio', 'spread', 'prob', 'ens']);          // maps built from a sum over the Window period: they carry on after a forecast ends, and the Window menu applies          // maps that are not a single number per cell
+const PROB_GROUPS = [['qpfprob', 'Probability: QPF at or above', 'snoww'], ['snowprob', 'Probability: snowfall at or above', 'qpfprob']];          // added to the menu when an older manifest does not list them
+const CAT_KINDS = new Set(['type', 'cat', 'ptrefl', 'crystal']);          // maps that are not a single number per cell
 
 // ================================================================================== snow crystal habits
 // <crystal-block>
@@ -748,44 +739,27 @@ async function precipMask(model, fi) {
   for (let i = 0; i < G.N; i++) m[i] = q[i] >= t ? 1 : 0;
   return m;
 }
-// The totals over the Window period of every member of a product at one model, handed one at a time to fn(array); null when the model has no window or no usable member.  A member needs
-// the products it is built from, so a ratio product missing from older data drops that member.
-async function eachMember(spec, model, ti, fn) {
+// Probability that a model's total over the Window period reaches spec.thr, at each grid cell: each member (one QPF total, or the snowfall by one ratio method) votes yes or no, and
+// the share of yes votes is the probability.  The two models' fields are then blended like any other product.
+async function probField(spec, model, ti) {
   const members = spec.members.filter((m) => m.every((p) => S.pby[p.key] && (typeof p.mult !== 'string' || S.pby[p.mult])));
   const win = windowFrames(model, ti);
   if (!win || !members.length) return null;
   await stacksOf(model, members.flat(), win.frames);
-  const flags = { truncated: false, ended: false, aligned: false };
+  const o = new Float32Array(G.N), t = spec.thr - 1e-4, vote = 100 / members.length;          // 1e-4 in is below the stored precision, so a total of exactly the threshold counts
+  let trunc = false, ended = false, aligned = false;
   for (const parts of members) {
     const a = await accumulate(model, parts, ti);
-    flags.truncated = flags.truncated || !!a.truncated; flags.ended = flags.ended || !!a.ended; flags.aligned = flags.aligned || !!a.aligned;
-    fn(a);
+    trunc = trunc || !!a.truncated; ended = ended || !!a.ended; aligned = aligned || !!a.aligned;
+    for (let i = 0; i < G.N; i++) if (a[i] >= t) o[i] += vote;
   }
-  return { n: members.length, flags };
-}
-// Probability that a model's total over the Window period reaches spec.thr, at each grid cell: each member (one QPF total, or the snowfall by one ratio method) votes yes or no, and
-// the share of yes votes is the probability.  The two models' fields are then blended like any other product.
-async function probField(spec, model, ti) {
-  const o = new Float32Array(G.N), t = spec.thr - 1e-4;          // 1e-4 in is below the stored precision, so a total of exactly the threshold counts
-  const r = await eachMember(spec, model, ti, (a) => { for (let i = 0; i < G.N; i++) if (a[i] >= t) o[i] += 1; });
-  if (!r) return null;
-  for (let i = 0; i < G.N; i++) o[i] *= 100 / r.n;
-  return Object.assign(o, r.flags);
-}
-// The lowest, mean or highest total among a model's members at each grid cell (spec.stat).  compose pools the two models: min of mins, max of maxes, weighted mean of means.
-async function ensField(spec, model, ti) {
-  const lo = new Float32Array(G.N).fill(Infinity), hi = new Float32Array(G.N).fill(-Infinity), sum = new Float32Array(G.N);
-  const r = await eachMember(spec, model, ti, (a) => { for (let i = 0; i < G.N; i++) { const v = a[i]; if (v < lo[i]) lo[i] = v; if (v > hi[i]) hi[i] = v; sum[i] += v; } });
-  if (!r) return null;
-  const o = spec.stat === 'min' ? lo : spec.stat === 'max' ? hi : sum;
-  if (spec.stat === 'mean') for (let i = 0; i < G.N; i++) o[i] /= r.n;
-  return Object.assign(o, r.flags);
+  o.truncated = trunc; o.ended = ended; o.aligned = aligned;
+  return o;
 }
 async function modelField(spec, model, ti) {
   const fi = frameAt(model, ti);
-  if (fi === undefined && !TOTAL_KINDS.has(spec.kind)) return null;     // totals carry on after a forecast ends; everything else needs a frame
-  if (spec.kind === 'prob') return probField(spec, model, ti);
-  if (spec.kind === 'ens') return ensField(spec, model, ti);
+  if (fi === undefined && !(spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread' || spec.kind === 'prob')) return null;
+  if (spec.kind === 'prob') return probField(spec, model, ti);     // totals carry on after a forecast ends; everything else needs a frame
   if (spec.kind === 'precip') return accumulate(model, partsOf(spec), ti, spec.hrs);
   if (spec.kind === 'ratio') {
     const [n, d] = [await accumulate(model, spec.num, ti), await accumulate(model, spec.den, ti)], o = new Float32Array(G.N);
@@ -932,7 +906,7 @@ async function compose(key, ti, opts = {}) {
     res = { kind: 'ptrefl', spec, P: T.P, Z: combine(zh, zr, mode === 'diff' ? 'blend' : mode, S.method, S.w), avail: T.avail };
   } else {
     const [H, R] = await Promise.all(MODELS.map((m) => modelField(spec, m, ti).catch(() => null)));
-    const B = combine(H, R, mode, spec.kind === 'ens' ? spec.stat : S.method, S.w), totals = TOTAL_KINDS.has(spec.kind);
+    const B = combine(H, R, mode, S.method, S.w), totals = spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread' || spec.kind === 'prob';
     if (mode === 'diff' && B && H && R && (spec.kind === 'precip' || spec.mask_precip || spec.mask_snow)) for (let i = 0; i < G.N; i++) if (H[i] === 0 && R[i] === 0) B[i] = NaN;   // nothing to compare where both are dry
     res = { kind: 'scalar', spec, H, R, B, avail: totals ? { hrrr: !!H, rrfs: !!R } : { hrrr: frameAt('hrrr', ti) !== undefined, rrfs: frameAt('rrfs', ti) !== undefined } };
   }
@@ -1292,7 +1266,7 @@ function niceNum(x, key) {
   return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p;
 }
 function windowLabel() { return S.accum === 'run' ? 'run total' : S.accum + (S.accum === '1' ? ' h' : ' h total'); }
-function productTitle(spec) { return spec.label + (spec.hrs ? '' : TOTAL_KINDS.has(spec.kind) ? ` – ${windowLabel()}` : ''); }
+function productTitle(spec) { return spec.label + (spec.hrs ? '' : spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread' || spec.kind === 'prob' ? ` – ${windowLabel()}` : ''); }
 
 // The new map is composed first and swapped in at once, so changing the hour or the product never shows an empty map in between (the old one stays, greyed after a moment).
 let renderTimer = 0;
@@ -1411,7 +1385,7 @@ function drawLegend(spec, sv, res) {
       `<div class="rr"><b></b><span class="rtk">${tk}</span></div></div>`;
   } else if (sv.info.discrete) {
     const br = spec.breaks, list = RAMPS[spec.ramp] || RAMPS.Blues;
-    const n = br.length, txt = br.map((x) => String((spec.kind === 'precip' || spec.kind === 'ens') && spec.decimals != null ? x.toFixed(spec.decimals) : x));
+    const n = br.length, txt = br.map((x) => String(spec.kind === 'precip' && spec.decimals != null ? x.toFixed(spec.decimals) : x));
     const need = Math.max(...txt.map((t) => lgTextW(t, 10.5))) + 6, avail = lgAvail();
     // every step gets its label when the bar is wide enough; otherwise the labels alternate between two lines (with a small tick to the swatch), and only if even that is too tight does it label every 2nd, 3rd... step
     let cw = Math.max(need, 24), two = false, stride = 1, pad = 0;
@@ -1492,7 +1466,7 @@ function coverageNote(res, spec) {
     if (!av.hrrr && av.rrfs) notes.push('HRRR has no data at this time: showing RRFS only');
     if (!av.rrfs && av.hrrr) notes.push('RRFS has no data at this time: showing HRRR only');
   } else if (!av[S.mode]) notes.push(MLABEL[S.mode] + ' has no data at this time');
-  if (res.kind === 'scalar' && TOTAL_KINDS.has(spec.kind)) {
+  if (res.kind === 'scalar' && (spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread' || spec.kind === 'prob')) {
     const tr = [];
     for (const m of MODELS) if (res[m === 'hrrr' ? 'H' : 'R'] && res[m === 'hrrr' ? 'H' : 'R'].truncated) tr.push(MLABEL[m]);
     const en = [];
@@ -1520,7 +1494,6 @@ function updateAbout(spec) {
     cat: 'Each model votes with its own precipitation flags; the blend weights the votes. Drawn only where a model has precipitation.',
     ratio: 'Computed over the period set in the Window menu, then blended. Blank where less than 0.01 in fell as snow.',
     spread: 'Computed over the period set in the Window menu, from each method separately, then blended.',
-    ens: 'Computed for each model over the period set in the Window menu from its members, then pooled for the blend. Drawn at the same steps as the totals.',
     prob: 'Computed for each model over the period set in the Window menu: each member says yes or no at each grid cell, the share of yes votes is the probability, and the two models are blended. Drawn from 5%. Difference mode shows RRFS minus HRRR in percentage points.',
     crystal: 'Each model classifies its own column; where they differ the model with the larger blend weight names the class (a tie goes to the newer run). Difference mode shows the blend. Shares in the legend count the cells with snow over the whole model domain.',
     ptrefl: 'Reflectivity is blended like any scalar; the type is the blended Revised Bourgouin vote. Drawn at 9 dBZ and above, with the WeatherBELL-style color tables.',
@@ -1954,7 +1927,7 @@ async function drawPoint() {
   const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
   const dark = document.body.classList.contains('dark'), fg = dark ? '#e6e6e6' : '#1d1d1d', grid = dark ? '#555' : '#ccc';
   if (spec.kind === 'crystal') return drawCrystalStrip(pt, ctx, W, H, fg, grid);
-  if (CAT_KINDS.has(spec.kind) || spec.kind === 'ratio' || spec.kind === 'spread' || spec.kind === 'prob' || spec.kind === 'ens') {
+  if (CAT_KINDS.has(spec.kind) || spec.kind === 'ratio' || spec.kind === 'spread' || spec.kind === 'prob') {
     ctx.fillStyle = fg; ctx.font = '12px sans-serif'; ctx.fillText('Pick a numeric product to see a time series here.', 10, 24);
     $('#pointInfo').innerHTML = ''; return;
   }
@@ -3220,7 +3193,7 @@ function buildProductMenu() {
   }
   S.items = [];
   const groups = S.man.groups.slice();
-  for (const [key, label, after] of NEW_GROUPS) if (!groups.some((g) => g.key === key)) groups.splice(groups.findIndex((g) => g.key === after) + 1 || groups.length, 0, { key, label: titleCase(label) });
+  for (const [key, label, after] of PROB_GROUPS) if (!groups.some((g) => g.key === key)) groups.splice(groups.findIndex((g) => g.key === after) + 1 || groups.length, 0, { key, label: titleCase(label) });
   for (const g of groups) for (const p of items.filter((q) => q.group === g.key)) S.items.push({ key: p.key, label: p.label, group: g.label, unit: p.unit });
   if (!S.items.some((i) => i.key === S.product)) S.product = 't2m';
   $('#productName').textContent = productSpec(S.product).label;
@@ -3286,10 +3259,9 @@ function syncControls() {
   const spec = productSpec(S.product); if (!spec) return;
   const k = spec.kind, thr = ['type', 'cat', 'ptrefl', 'crystal', 'snowlik', 'ltgidx', 'tsnow'].includes(k) || spec.mask_precip || spec.mask_snow;
   $('#ctlCry').hidden = !(k === 'crystal' || spec.mask_snow);
-  $('#ctlAccum').hidden = !((k === 'precip' && !spec.hrs) || (TOTAL_KINDS.has(k) && k !== 'precip'));
+  $('#ctlAccum').hidden = !((k === 'precip' && !spec.hrs) || k === 'ratio' || k === 'spread' || k === 'prob');
   $('#ctlRatio').hidden = !spec.chosen;
-  $('#ctlW').hidden = S.mode !== 'blend';
-  $('#rowMethod').hidden = S.mode !== 'blend' || k === 'ens';          // a minimum, mean or maximum product pools the two models its own way
+  $('#ctlW').hidden = $('#rowMethod').hidden = S.mode !== 'blend';
   $('#rowThr').hidden = !thr;
   $('#chkSelf').closest('label').hidden = !(spec.contours && spec.contours.length);          // nothing to switch for a product without contour lines
 }

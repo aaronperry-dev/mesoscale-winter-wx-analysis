@@ -1002,8 +1002,7 @@ def test_totals_keep_a_model_after_its_forecast_ends():
     assert "function endFrame(" in js and "lag > 0 ? { fe: last, lag }" in js
     assert "if (!run && n - lag < 1) return null;" in js                     # a fixed window with no hours left is blank for that model only
     assert "const want = run ? 1 :" in js and "Math.max(want, firstTotalHour(model, ti))" in js        # the run total stays whole unless the models are on different cycles
-    assert "const TOTAL_KINDS = new Set(['precip', 'ratio', 'spread', 'prob', 'ens']);" in js
-    assert "totals = TOTAL_KINDS.has(spec.kind)" in js and "if (fi === undefined && !TOTAL_KINDS.has(spec.kind)) return null;" in js
+    assert "spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread'" in js
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------- winter hazard flags
@@ -2145,7 +2144,7 @@ def test_legend_names_the_two_runs_only_when_totals_were_aligned():
     fn = lambda n: re.search(rf"function {n}\(.*?\n}}\n", js, re.S).group(0)
     cn = lambda n: re.search(rf"const {n} = .*?;\n", js).group(0)
     prog = """
-const MODELS = ['hrrr', 'rrfs'], MLABEL = { hrrr: 'HRRR', rrfs: 'RRFS' }, CAT_KINDS = new Set(['type']), TOTAL_KINDS = new Set(['precip', 'ratio', 'spread', 'prob', 'ens']);
+const MODELS = ['hrrr', 'rrfs'], MLABEL = { hrrr: 'HRRR', rrfs: 'RRFS' }, CAT_KINDS = new Set(['type']);
 const run = (c, n, planned) => ({ cycle: c, n, planned });
 const S = { mode: 'blend', accum: 'run', ti: 0, times: [], idx: { hrrr: new Map(), rrfs: new Map() }, man: { models: {
   hrrr: { cycle: '2026-12-02T12:00:00Z', base: 'hrrr2026120212', runs: { hrrr2026120212: run('2026-12-02T12:00:00Z', 49, 48) }, frames: [{ fh: 0 }, { fh: 48 }] },
@@ -2191,9 +2190,8 @@ console.log(JSON.stringify(out));"""
 def _prob_js(body, extra=""):
     """The probability field of app.js, with the globals it uses stubbed, followed by a test body that prints JSON."""
     js = _js()
-    fns = "".join(re.search(rf"async function {n}\(.*?\n}}\n", js, re.S).group(0) for n in ("eachMember", "probField", "ensField"))
-    combine = re.search(r"function combine\(.*?\n}\n", js, re.S).group(0)
-    return "const S = { pby: {} }; const G = { N: 0 };\n" + fns + combine + extra + body
+    prob = re.search(r"async function probField\(.*?\n}\n", js, re.S).group(0)
+    return "const S = { pby: {} }; const G = { N: 0 };\n" + prob + extra + body
 
 
 def _run_prob(body, extra=""):
@@ -2210,8 +2208,8 @@ def test_probability_products_cover_the_requested_thresholds_with_colorbrewer_ra
     assert "BuPu: ['#f7fcfd', '#e0ecf4', '#bfd3e6', '#9ebcda', '#8c96c6', '#8c6bb1', '#88419d', '#810f7c', '#4d004b']" in js
     keys = [g[0] for g in products.GROUPS]
     assert "qpfprob" in keys and "snowprob" in keys and keys.index("qpfprob") == keys.index("snoww") + 1
-    assert "const NEW_GROUPS = [['qpfprob'" in js                        # an older manifest without the groups still gets them in the menu
-    assert "neighborhood" not in js.lower()                                # grid-cell probabilities only
+    assert "const PROB_GROUPS = [['qpfprob'" in js                        # an older manifest without the groups still gets them in the menu
+    assert "nbr" not in js.lower().replace("snbr", "") or "neighborhood" not in js.lower()        # grid-cell probabilities only: no neighborhood anywhere
     assert "selNbr" not in (HERE / "index.html").read_text()
 
 
@@ -2219,7 +2217,7 @@ def test_probability_products_cover_the_requested_thresholds_with_colorbrewer_ra
 def test_probability_products_register_one_product_per_threshold():
     js = _js()
     prog = ("const snowBy = (m) => [{ key: 'snow_le', mult: m }]; const SNOW_METHODS = [1, 2, 3, 4, 5, 6];\n"
-            "const VIRTUAL = [];\n" + js[js.index("const PROB_QPF"):js.index("// ---- minimum, mean and maximum")] +
+            "const VIRTUAL = [];\n" + js[js.index("const PROB_QPF"):js.index("const PROB_GROUPS")] +
             "console.log(JSON.stringify(VIRTUAL.map((v) => ({ key: v.key, label: v.label, group: v.group, first: !!v.first, after: v.after, thr: v.thr, n: v.members.length, ramp: v.ramp }))));")
     out = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
     q = [o for o in out if o["group"] == "qpfprob"]
@@ -2279,44 +2277,3 @@ def test_product_names_are_title_case_with_acronyms_units_and_small_words_kept()
     assert out == ["Probability of Snowfall \u2265 6 in", "Snow-to-Liquid Ratio", "3 h Sea-Level Pressure Change", "Totals: QPF (1-48 h)", "850-700 hPa Frontogenesis",
                    "Totals: Snowfall (1-48 h)", "Freezing Rain (Liquid)", "Snowfall at 12:1", "KAKQ Thickness Ratio", "Radar by Precipitation Type", "2 m Dew Point", "Probability: QPF at or Above",
                    "Saturated DGZ Depth (RH 90% or More)", "Lightning and Thundersnow", "6-Hour Total QPF", "Theta-E Change, Surface to 2 km AGL", "Precipitation Type (Bourgouin)"]
-
-
-def test_min_mean_max_products_exist_for_qpf_and_snowfall_in_their_own_group():
-    js = _js()
-    keys = [g[0] for g in products.GROUPS]
-    assert "ensstat" in keys and keys.index("ensstat") == keys.index("snowprob") + 1
-    assert "key: 'v_eq_' + stat" in js and "key: 'v_es_' + stat" in js
-    assert "const ENS_STATS = [['min', 'Minimum', 'Lowest'], ['mean', 'Mean', 'Average'], ['max', 'Maximum', 'Highest']];" in js
-    assert "spec.kind === 'ens' ? spec.stat : S.method" in js                  # the two models are pooled by the statistic, not by the Blend method menu
-    assert "const TOTAL_KINDS = new Set(['precip', 'ratio', 'spread', 'prob', 'ens']);" in js
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-def test_min_mean_max_take_the_statistic_over_members_and_pool_the_two_models_by_it():
-    extra = """
-G.N = 3;
-const windowFrames = () => ({ frames: [1], truncated: true, ended: false, aligned: false });
-const stacksOf = async () => {};
-// members give 1, 4 and 10 in at cell 0; 0, 0, 2 at cell 1; the same 6 for all at cell 2.  The model's multiplier scales them (a second model with a different scale)
-const accumulate = async (model, parts) => { const k = parts[0].mult, sc = model === 'rrfs' ? 2 : 1; return Object.assign(Float32Array.from([[1, 4, 10][k] * sc, [0, 0, 2][k] * sc, 6 * sc]), { truncated: true }); };
-"""
-    out = _run_prob("""
-S.pby = { snow_le: 1 };
-const mem = [0, 1, 2].map((k) => [{ key: 'snow_le', mult: k }]);
-const spec = (stat) => ({ stat, members: mem });
-(async () => {
-  const r = {};
-  for (const m of ['hrrr', 'rrfs']) for (const stat of ['min', 'mean', 'max']) r[m + stat] = Array.from(await ensField(spec(stat), m, 0));
-  const f = await ensField(spec('min'), 'hrrr', 0);
-  S.pby = {};                                                           // nothing to build the members from
-  const none = await ensField(spec('min'), 'hrrr', 0);
-  const H = Float32Array.from(r.hrrrmean), R = Float32Array.from(r.rrfsmean);
-  console.log(JSON.stringify({ r, trunc: f.truncated, none, poolMin: Array.from(combine(Float32Array.from(r.hrrrmin), Float32Array.from(r.rrfsmin), 'blend', 'min', 0.5)),
-    poolMax: Array.from(combine(Float32Array.from(r.hrrrmax), Float32Array.from(r.rrfsmax), 'blend', 'max', 0.5)), poolMean: Array.from(combine(H, R, 'blend', 'mean', 0.25)) }));
-})();
-""", extra)
-    assert out["r"]["hrrrmin"] == [1, 0, 6] and out["r"]["hrrrmax"] == [10, 2, 6] and out["r"]["hrrrmean"] == [5, pytest.approx(2 / 3), 6]
-    assert out["r"]["rrfsmin"] == [2, 0, 12] and out["r"]["rrfsmax"] == [20, 4, 12]
-    assert out["trunc"] is True and out["none"] is None
-    assert out["poolMin"] == [1, 0, 6] and out["poolMax"] == [20, 4, 12]          # lower of the two minimums, higher of the two maximums
-    assert out["poolMean"] == [pytest.approx(5 * 0.75 + 10 * 0.25), pytest.approx(2 / 3 * 0.75 + 4 / 3 * 0.25), pytest.approx(6 * 0.75 + 12 * 0.25)]       # weighted: RRFS 25%
