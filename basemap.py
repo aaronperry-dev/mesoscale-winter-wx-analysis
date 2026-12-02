@@ -1,7 +1,8 @@
 """Build basemap.json: the vector basemap the viewer draws itself (no map tiles, so nothing can start asking for an API key).
 
-Sources, all public domain: Natural Earth 1:10m (land, lakes, rivers, coastline, state/province lines, national boundary lines, populated places,
-admin-1 and admin-2 polygons).  The US county lines in Natural Earth come from the Census Bureau.  Run:  python basemap.py   (needs network, numpy)
+Sources: Natural Earth 1:10m, public domain (land, lakes, rivers, coastline, state/province lines, national boundary lines, populated places, admin-1 and
+admin-2 polygons; the US county lines in it come from the Census Bureau), and GeoNames (CC BY 4.0, geonames.org) for the smaller towns, from its list of
+places with 1,000 or more people.  Run:  python basemap.py   (needs network, numpy);  python basemap.py basemap.json --places-only  redoes only the place names.
 
 The file is committed to the repo and only rebuilt when you change the area.  Layout of basemap.json (all coordinates [lon, lat], rounded to 3 decimals):
   land      list of rings (filled, draws under everything)
@@ -9,7 +10,7 @@ The file is committed to the repo and only rebuilt when you change the area.  La
   rivers    [[zmin, weight, line], ...]
   coast     lines
   states    state and province lines;  border  national boundary lines;  counties  county rings (US only)
-  places    [[name, lat, lon, zmin, rank], ...]  rank 0 = state/provincial capital, 1 = other
+  places    [[name, lat, lon, zmin, rank], ...]  rank 0 = state/provincial capital, 1 = other; ordered by zmin, then by size, so the big ones are placed first
   regions   [[name, lat, lon, kind], ...]        state and province names, kind 'S' or 'P'
 """
 from __future__ import annotations
@@ -25,6 +26,7 @@ from build import _simplify, _clip_line
 
 BOX = (-85.0, -58.0, 34.5, 52.0)         # lon0, lon1, lat0, lat1: must stay wider than the viewer's pan limits (app.js setMaxBounds: 36 to 50.5 N, 83 to 60 W), or clipped polygon edges show up as false shoreline
 NE = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/"
+GEONAMES = "https://raw.githubusercontent.com/nabilashraf/cities1000/master/cities1000.txt"          # GeoNames cities1000 (CC BY 4.0), tab separated, one place a line
 OUT = "basemap.json"
 
 # water body names Natural Earth does not label at this scale: name, lat, lon, lowest zoom, size (0 large .. 2 small)
@@ -106,11 +108,119 @@ def in_box(lon, lat):
     return BOX[0] <= lon <= BOX[1] and BOX[2] <= lat <= BOX[3]
 
 
+ZOOMS = (5, 6, 7, 8, 9, 10)                                      # the viewer's zoom range (app.js: minZoom 5, maxZoom 10)
+# Names are spaced by map distance so every part of the map gets labels at every zoom, not just where the big cities are: a place is given the lowest zoom at which no bigger
+# place that is already showing is closer than SEP pixels (the viewer's map is 256 * 2^zoom pixels around), and a place is never shown before its size allows (POP_FLOOR).
+SEP = {5: 30, 6: 42, 7: 46, 8: 46, 9: 42, 10: 36}
+POP_FLOOR = ((700000, 5), (100000, 6), (35000, 7), (12000, 8), (4000, 9))      # (at least this many people, lowest zoom); smaller places start at 10
+CAPITAL_FLOOR = 6                                                # a state or provincial capital shows from here whatever its size
+QUOTA = ((3, 6), (6, 7), (12, 8), (24, 9))                       # (a state's or province's nth biggest place or fewer, lowest zoom): sparse states still get names, not only crowded ones
+CAPITAL_BONUS = 200000                                           # and ranks as if it had this many more people, so it keeps its spot over a similar-sized neighbor
+GN_CODES = {"PPL", "PPLA", "PPLA2", "PPLA3", "PPLA4", "PPLC", "PPLG"}         # GeoNames: populated places, not the sections of one (PPLX) or localities (PPLL)
+
+
 def zoom_for_pop(pop):
-    for z, lim in ((5, 700000), (6, 250000), (7, 90000), (8, 40000), (9, 15000)):
+    for lim, z in POP_FLOOR:
         if pop >= lim:
             return z
     return 10
+
+
+def _norm(name):
+    return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+def _px(lon, lat, z):
+    """World pixel position of points at map zoom z (Web Mercator, 256 px tiles), as numpy arrays."""
+    k = 256.0 * 2.0 ** z
+    lat = np.clip(np.asarray(lat, dtype=float), -85.0, 85.0)
+    return (np.asarray(lon, dtype=float) + 180.0) / 360.0 * k, (0.5 - np.log(np.tan(np.pi / 4 + np.radians(lat) / 2)) / (2 * np.pi)) * k
+
+
+def geonames_places(text):
+    """Places of the US and Canada inside BOX from the text of GeoNames cities1000: [{name, lat, lon, pop}, ...]."""
+    out = []
+    for line in text.splitlines():
+        f = line.split("\t")
+        if len(f) < 15 or f[8] not in KEEP_ADM0 or f[7] not in GN_CODES:
+            continue
+        lat, lon = float(f[4]), float(f[5])
+        pop = int(f[14] or 0)
+        if in_box(lon, lat) and pop >= 1000:
+            out.append({"name": f[2] or f[1], "lat": lat, "lon": lon, "pop": pop, "reg": f[8] + f[10]})
+    return out
+
+
+def merge_places(base, extra):
+    """The extra places that are not already in base: not within 0.06 degrees of one, and not the same name within 0.5 degrees of one."""
+    if not base:
+        return list(extra)
+    blat = np.array([b["lat"] for b in base]); blon = np.array([b["lon"] for b in base]); bn = [_norm(b["name"]) for b in base]
+    out = []
+    for e in extra:
+        d = np.hypot(blat - e["lat"], (blon - e["lon"]) * np.cos(np.radians(e["lat"])))
+        if (d < 0.06).any():
+            continue
+        en = _norm(e["name"])
+        if any(bn[i] == en or bn[i].startswith(en) or en.startswith(bn[i]) for i in np.flatnonzero(d < 0.5)):
+            continue
+        out.append(e)
+    return out
+
+
+def select_places(cands):
+    """[[name, lat, lon, zoom, rank], ...] from candidates {name, lat, lon, pop, cap}.  By size (a capital counts as bigger by CAPITAL_BONUS); each takes the lowest zoom (not
+    below its size's floor) at which it clears every already chosen place showing at that zoom by SEP[zoom] pixels.  One that clears none even at the highest zoom is left out."""
+    order = sorted(cands, key=lambda c: (-(c["pop"] + (CAPITAL_BONUS if c.get("cap") else 0)), c["name"]))
+    lon = np.array([c["lon"] for c in order]); lat = np.array([c["lat"] for c in order])
+    xy = {z: _px(lon, lat, z) for z in ZOOMS}
+    zs = np.full(len(order), 99)                                 # zoom each place was given; 99 = not chosen
+    seen = {}                                                    # places of each state or province so far: the ones that come first are its biggest
+    for i, c in enumerate(order):
+        floor = min(CAPITAL_FLOOR, zoom_for_pop(c["pop"])) if c.get("cap") else zoom_for_pop(c["pop"])
+        n = 0
+        if c.get("reg"):
+            n = seen[c["reg"]] = seen.get(c["reg"], 0) + 1
+        for upto, qz in QUOTA:
+            if n and n <= upto:
+                floor = min(floor, qz)
+                break
+        for z in ZOOMS:
+            if z < floor:
+                continue
+            shown = np.flatnonzero(zs[:i] <= z)
+            x, y = xy[z]
+            if not len(shown) or (np.hypot(x[shown] - x[i], y[shown] - y[i]) >= SEP[z]).all():
+                zs[i] = z
+                break
+    kept = sorted((int(zs[i]), 0 if order[i].get("cap") else 1, i) for i in range(len(order)) if zs[i] < 99)    # by zoom, capitals first, then by size (order is by size)
+    return [[order[i]["name"], round(order[i]["lat"], 3), round(order[i]["lon"], 3), z, rank] for z, rank, i in kept]
+
+
+def build_places():
+    print("places ...", flush=True)
+    ne = []
+    for f in get(NE + "ne_10m_populated_places_simple.geojson")["features"]:
+        p = f["properties"]
+        lon, lat = p["longitude"], p["latitude"]
+        if not in_box(lon, lat) or p.get("iso_a2") not in KEEP_ADM0:
+            continue
+        pop = p.get("pop_max") or 0
+        cap = str(p.get("adm0cap")) in ("1", "1.0") or "capital" in str(p.get("featurecla", "")).lower()
+        if pop < 3000 and not cap:
+            continue
+        ne.append({"name": p["nameascii"] or p["name"], "lat": lat, "lon": lon, "pop": pop, "cap": cap})
+    r = requests.get(GEONAMES, timeout=300)
+    r.raise_for_status()
+    allgn = geonames_places(r.content.decode("utf8"))
+    glat = np.array([g["lat"] for g in allgn]); glon = np.array([g["lon"] for g in allgn])
+    for e in ne:                                                 # Natural Earth's places take the state or province of the nearest GeoNames place
+        d = np.hypot(glat - e["lat"], (glon - e["lon"]) * np.cos(np.radians(e["lat"])))
+        j = int(d.argmin())
+        e["reg"] = allgn[j]["reg"] if d[j] < 0.6 else None
+    gn = merge_places(ne, allgn)
+    print(f"  Natural Earth {len(ne)}, GeoNames added {len(gn)}", flush=True)
+    return select_places(ne + gn)
 
 
 def main(path=OUT):
@@ -194,18 +304,7 @@ def main(path=OUT):
     out["counties"] = counties
 
     print("places, regions ...", flush=True)
-    places = []
-    for f in get(NE + "ne_10m_populated_places_simple.geojson")["features"]:
-        p = f["properties"]
-        lon, lat = p["longitude"], p["latitude"]
-        if not in_box(lon, lat) or p.get("iso_a2") not in KEEP_ADM0:
-            continue
-        pop = p.get("pop_max") or 0
-        cap = 0 if str(p.get("adm0cap")) in ("1", "1.0") or "capital" in str(p.get("featurecla", "")).lower() else 1
-        if pop < 3000 and cap:
-            continue
-        places.append([p["nameascii"] or p["name"], round(lat, 3), round(lon, 3), zoom_for_pop(pop) if cap else min(zoom_for_pop(pop), 7), cap])
-    out["places"] = places
+    out["places"] = build_places()
     regions = []
     for f in get(NE + "ne_10m_admin_1_states_provinces.geojson")["features"]:
         p = f["properties"]
@@ -226,4 +325,14 @@ def main(path=OUT):
 
 
 if __name__ == "__main__":
-    main(*(sys.argv[1:2]))
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if "--places-only" in sys.argv:
+        fn = args[0] if args else OUT
+        with open(fn) as fh:
+            data = json.load(fh)
+        data["places"] = build_places()
+        with open(fn, "w") as fh:
+            json.dump(data, fh, separators=(",", ":"))
+        print(f"wrote {fn}: {len(data['places'])} places, {os.path.getsize(fn) / 1e3:.0f} kB")
+    else:
+        main(*args[:1])

@@ -2320,3 +2320,68 @@ const spec = (stat) => ({ stat, members: mem });
     assert out["trunc"] is True and out["none"] is None
     assert out["poolMin"] == [1, 0, 6] and out["poolMax"] == [20, 4, 12]          # lower of the two minimums, higher of the two maximums
     assert out["poolMean"] == [pytest.approx(5 * 0.75 + 10 * 0.25), pytest.approx(2 / 3 * 0.75 + 4 / 3 * 0.25), pytest.approx(6 * 0.75 + 12 * 0.25)]       # weighted: RRFS 25%
+
+
+def _place(name, lat, lon, pop, **kw):
+    return dict(name=name, lat=lat, lon=lon, pop=pop, **kw)
+
+
+def test_place_selection_keeps_labels_apart_at_every_zoom_and_gives_each_its_lowest_zoom():
+    import numpy as np
+    import basemap
+    cands = [_place("Big", 44.0, -70.0, 900000), _place("Near", 44.2, -70.0, 800000), _place("Far", 45.5, -68.0, 800000), _place("Tiny", 43.0, -72.0, 1500)]
+    out = basemap.select_places(cands)
+    by = {p[0]: p for p in out}
+    assert by["Big"][3] == 5 and by["Far"][3] == 5            # big places show from the start
+    assert by["Near"][3] > 5                                  # too close to Big to share its zoom
+    assert by["Tiny"][3] == 10                                # a small place waits for the closest zoom
+    for z in basemap.ZOOMS:                                   # nothing showing at z sits closer than SEP[z] to anything else showing at z
+        shown = [p for p in out if p[3] <= z]
+        x, y = basemap._px([p[2] for p in shown], [p[1] for p in shown], z)
+        for i in range(len(shown)):
+            for j in range(i):
+                assert np.hypot(x[i] - x[j], y[i] - y[j]) >= basemap.SEP[z] - 1e-6
+
+
+def test_place_selection_capitals_come_first_and_show_from_the_capital_floor():
+    import basemap
+    out = basemap.select_places([_place("Cap", 44.3, -69.8, 19000, cap=True), _place("Mall", 44.4, -69.8, 21000)])
+    by = {p[0]: p for p in out}
+    assert by["Cap"][4] == 0 and by["Mall"][4] == 1           # rank 0 is a capital
+    assert by["Cap"][3] == basemap.CAPITAL_FLOOR              # a small capital still shows early and wins its spot over a slightly bigger neighbor
+    assert by["Mall"][3] > by["Cap"][3]
+
+
+def test_place_selection_gives_sparse_states_their_biggest_towns_at_low_zoom():
+    import basemap
+    far = [_place("T%d" % i, 46.0 + 0.4 * i, -68.0, 3000 + i, reg="USME") for i in range(4)]
+    out = basemap.select_places(far)
+    assert all(p[3] <= basemap.QUOTA[1][1] for p in out[:3])  # a state's three or four biggest towns appear by zoom 7 even though each has only a few thousand people
+    assert min(p[3] for p in out) <= basemap.QUOTA[0][1]
+
+
+def test_geonames_filter_keeps_only_populated_places_of_the_us_and_canada_inside_the_box():
+    import basemap
+    def row(name, lat, lon, code, cc, adm1, pop):
+        f = [""] * 19
+        f[1] = f[2] = name; f[4], f[5] = str(lat), str(lon); f[7] = code; f[8] = cc; f[10] = adm1; f[14] = str(pop)
+        return "\t".join(f)
+    text = "\n".join([row("Fryeburg", 44.016, -70.98, "PPL", "US", "ME", 3300), row("Section", 44.0, -71.0, "PPLX", "US", "ME", 5000),
+                      row("Paris", 48.85, 2.35, "PPLC", "FR", "A8", 2000000), row("Hamlet", 44.0, -70.5, "PPL", "US", "ME", 500)])
+    out = basemap.geonames_places(text)
+    assert [p["name"] for p in out] == ["Fryeburg"] and out[0]["reg"] == "USME"
+
+
+def test_place_merge_drops_extras_already_present_by_location_or_name():
+    import basemap
+    base = [_place("Portland", 43.66, -70.26, 68000)]
+    extra = [_place("Portland", 43.67, -70.26, 68000), _place("South Portland", 43.64, -70.24, 25000), _place("Bangor", 44.80, -68.77, 32000)]
+    assert [p["name"] for p in basemap.merge_places(base, extra)] == ["Bangor"]
+
+
+def test_shipped_places_are_ordered_unique_and_credit_geonames():
+    d = json.loads((HERE / "basemap.json").read_text())["places"]
+    assert len(d) > 3000 and all(len(p) == 5 and 5 <= p[3] <= 10 and p[4] in (0, 1) for p in d)
+    assert [p[3] for p in d] == sorted(p[3] for p in d)       # the viewer relies on lowest zoom first
+    assert {"Fryeburg", "Augusta", "Concord", "Montpelier"} <= {p[0] for p in d}
+    assert "GeoNames" in (HERE / "app.js").read_text() and "GeoNames" in (HERE / "README.md").read_text()

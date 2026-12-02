@@ -1,4 +1,4 @@
-/* Vector basemap drawn on two canvases from basemap.json (Natural Earth, public domain; US county lines are Census Bureau data republished by Natural Earth).
+/* Vector basemap drawn on two canvases from basemap.json (Natural Earth, public domain; place names also from GeoNames, CC BY 4.0; US county lines are Census Bureau data republished by Natural Earth).
  *
  * Why not tiles: free tile servers now ask for API keys. This draws the map itself, so nothing can expire.
  *
@@ -207,11 +207,13 @@
       const p = P(w.p);
       put(w.name, p[0], p[1], `italic ${w.size === 0 ? 600 : 500} ${w.size === 0 ? 13.5 : 11.5}px ${FONT}`, T.water, { spacing: w.size === 0 ? 2 : 0.4, haloW: 3 });
     }
+    // the file lists places by zoom, then by size, so this keeps that order; only the ones near the window are measured, as there are thousands at the top zoom
     const places = data.places.filter((c) => c.z <= z + 0.01).sort((a, b) => (a.rank === 0 ? -1 : 0) - (b.rank === 0 ? -1 : 0) || a.z - b.z);
     for (const c of places) {
       const p = P(c.p), big = c.z <= 5, cap = c.rank === 0;
+      if (p[0] < -40 || p[0] > W + 40 || p[1] < -40 || p[1] > H + 40) continue;
       const font = `${cap || big ? 700 : c.z <= 7 ? 600 : 500} ${big ? 13 : c.z <= 7 ? 12 : 11}px ${FONT}`;
-      const r = put(c.name, p[0] + 6, p[1] - 1, font, T.text, { align: 'left', haloW: 3.2 });
+      const r = put(c.name, p[0] + 6, p[1] - 1, font, T.text, { align: 'left', haloW: 2.2 });
       if (r) {                                              // marker only when the name found room, so there are no orphan dots
         ctx.beginPath();
         if (cap) { ctx.rect(p[0] - 3, p[1] - 3, 6, 6); } else { ctx.arc(p[0], p[1], big ? 3 : 2.3, 0, 6.2832); }

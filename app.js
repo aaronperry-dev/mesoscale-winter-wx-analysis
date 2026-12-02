@@ -1200,7 +1200,7 @@ const BASES = {
   topo: { name: 'Topographic (Esri tiles)', dark: false, url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', attr: 'Tiles &copy; Esri' },
   imagery: { name: 'Imagery (Esri tiles)', dark: true, url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', attr: 'Tiles &copy; Esri' },
 };
-const VECTOR_ATTR = '<a href="https://www.naturalearthdata.com/">Natural Earth</a>, US Census Bureau';
+const VECTOR_ATTR = '<a href="https://www.naturalearthdata.com/">Natural Earth</a>, US Census Bureau, <a href="https://www.geonames.org/">GeoNames</a>';
 let baseLayer = null;
 function setBase(key) {
   if (!BASES[key]) key = 'light';
@@ -3042,7 +3042,7 @@ async function gifCompose(ctx, g, ti, pos, n) {
   ctx.fillStyle = th.bg; ctx.fillRect(0, fy, W, ft);
   ctx.fillStyle = th.line; ctx.fillRect(0, fy, W, 1);
   const bar = Math.max(2, Math.round(3 * s)), ty = fy + (ft - bar) / 2 + 0.5;
-  const attr = 'Data: NOAA HRRR, RRFS · ' + (BASES[S.base].vector ? 'Map: Natural Earth, US Census Bureau' : String(BASES[S.base].attr || '').replace(/&copy;/g, '©'));
+  const attr = 'Data: NOAA HRRR, RRFS · ' + (BASES[S.base].vector ? 'Map: Natural Earth, US Census Bureau, GeoNames' : String(BASES[S.base].attr || '').replace(/&copy;/g, '©'));
   ctx.fillStyle = th.text; gifFit(ctx, GIF_CREDIT, F('700'), 12.5 * s, W - 2 * pad, 8);
   const cw = ctx.measureText(GIF_CREDIT).width;
   ctx.fillText(GIF_CREDIT, pad, ty);
