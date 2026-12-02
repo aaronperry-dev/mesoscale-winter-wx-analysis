@@ -77,8 +77,6 @@ GROUPS = [
     ("moist", "Reflectivity and moisture"),
     ("qpfw", "Totals: QPF (1-48 h)"),
     ("snoww", "Totals: snowfall (1-48 h)"),
-    ("qpfprob", "Probability: QPF at or above"),
-    ("snowprob", "Probability: snowfall at or above"),
     ("zrw", "Totals: freezing rain and ice (1-48 h)"),
     ("snowm", "Snowfall by method"),
     ("slr", "Snow-to-liquid ratio"),

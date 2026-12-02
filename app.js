@@ -20,7 +20,7 @@ if (!window.BM) {
 
 const S = {
   man: null, product: 't2m', mode: 'blend', method: 'mean', w: 0.5, ti: 0, times: [], idx: { hrrr: null, rrfs: null },
-  opacity: 0.85, smooth: true, accum: '6', ratio: 'kuchera', thr: 0.003, nbr: 40,
+  opacity: 0.85, smooth: true, accum: '6', ratio: 'kuchera', thr: 0.003,
   base: 'light', theme: 'light', states: true, counties: false, labels: true, relief: false, grat: false, scale: true, shore: true, self: true, lines: {},
   playing: false, cur: null, view: null, point: null,
   sqLines: { sq_conv: true },          // snow squall map: the companion lines that are on (low-level convergence to begin with)
@@ -98,9 +98,6 @@ const RAMPS = {
   Spread: ['#ffffcc', '#ffeda0', '#fed976', '#feb24c', '#fd8d3c', '#fc4e2a', '#e31a1c', '#bd0026', '#800026'],
   Reflectivity: REFL_RAIN,
 };
-// exceedance-probability maps: ColorBrewer YlGnBu (liquid) and BuPu (snow), 9-class sequential, less their near-white first class so that 5% still shows on a light map
-RAMPS.ProbQPF = RAMPS.YlGnBu.slice(1);
-RAMPS.ProbSnow = RAMPS.BuPu.slice(1);
 const STEPPED = new Set(['Reflectivity']);
 // diverging ramps: [from the low end up to the neutral value, from the neutral value up to the high end]
 const DIVERGING = {
@@ -255,19 +252,6 @@ PERIODS.forEach((h, n) => {
   VIRTUAL.push({ key: 'v_sn' + h, label: `${h}-hour total snowfall`, group: 'snoww', first: !ps, after: ps, chosen: true, kind: 'precip', hrs: h, unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES,
     why: `Snowfall over the ${h} hour${h > 1 ? 's' : ''} ending at the valid time, using the snow-to-liquid ratio chosen in the Snow ratio menu (the Kuchera ratio by default; 12:1 and 13:1 are there for the Northeast).` + NOTE_SETTLE + (h >= 24 ? ' Later hours depend on the run: HRRR reaches 18 h in most cycles and RRFS about 36 h.' : '') });
 });
-// ---- exceedance probabilities: the chance that the total over the Window period reaches a threshold, from a small pseudo-ensemble (see probField)
-const PROB_QPF = [0.01, 0.1, 0.25, 0.5, 1, 2, 4, 6, 8, 10, 12];
-const PROB_SNOW = [0.1, 0.5, 1, 2, 4, 6, 8, 10, 12, 18, 24, 36, 48];
-const PROB_BREAKS = [5, 10, 20, 30, 40, 50, 60, 70, 80, 90];
-const NBR_KM = [0, 15, 25, 40, 60, 100];          // neighborhood radius choices; 0 = the grid cell alone
-const PROB_NOTE = ' This is not a calibrated forecast: it counts agreement among a handful of model-derived members, so it says how widely the guidance agrees and not how often an event of that size really happens.';
-PROB_QPF.forEach((t, n) => VIRTUAL.push({ key: 'v_pq_' + String(t).replace('.', 'p'), label: `Probability of QPF \u2265 ${t} in`, group: 'qpfprob', first: n === 0, after: n ? 'v_pq_' + String(PROB_QPF[n - 1]).replace('.', 'p') : null,
-  kind: 'prob', thr: t, members: [[{ key: 'qpf', mult: 1 }]], need: ['qpf'], unit: '%', ramp: 'ProbQPF', breaks: PROB_BREAKS, decimals: 0,
-  why: `Chance that the liquid precipitation (QPF) over the Window period reaches ${t} in or more within the neighborhood set in the Neighborhood menu. Each model supplies one member, its own QPF; the blend weights the two models' probabilities like any other product.` + PROB_NOTE }));
-PROB_SNOW.forEach((t, n) => VIRTUAL.push({ key: 'v_ps_' + String(t).replace('.', 'p'), label: `Probability of snowfall \u2265 ${t} in`, group: 'snowprob', first: n === 0, after: n ? 'v_ps_' + String(PROB_SNOW[n - 1]).replace('.', 'p') : null,
-  kind: 'prob', thr: t, members: SNOW_METHODS, need: ['snow_le', 'slr'], unit: '%', ramp: 'ProbSnow', breaks: PROB_BREAKS, decimals: 0,
-  why: `Chance that snowfall over the Window period reaches ${t} in or more within the neighborhood set in the Neighborhood menu. Each model supplies six members: its snow liquid equivalent times 12:1, 13:1, Kuchera, Cobb, KAKQ and its own ASNOW ratio, so the spread is the ratio uncertainty only; QPF and precipitation type are the same in all six. The Snow ratio menu does not apply.` + PROB_NOTE }));
-const PROB_GROUPS = [['qpfprob', 'Probability: QPF at or above', 'snoww'], ['snowprob', 'Probability: snowfall at or above', 'qpfprob']];          // added to the menu when an older manifest does not list them
 const CAT_KINDS = new Set(['type', 'cat', 'ptrefl', 'crystal']);          // maps that are not a single number per cell
 
 // ================================================================================== snow crystal habits
@@ -508,22 +492,17 @@ async function inflate(buf) {
 }
 function productSpec(key) { return S.pby[key]; }
 
-// A product is stored as one file per CHUNK forecast hours of a run ({run}.{key}.{c}.bin, run = model + cycle, e.g. hrrr2026120212), so the page downloads only the days it is
-// showing; a static product (terrain) is one file of the model's newest run. A model's timeline (manifest frames) is stitched by valid time from up to a few runs: frame i is valid
-// i hours after the newest run's start and comes from that run once it has built the hour, else from the run before it (frame.run).  A finished file never changes; the file of a run
-// still being built grows and gets a new version token (?v=) each time, so the browser and the service worker keep every file for as long as it is the same one.
-const srcOf = (model, fi) => { const mi = S.man.models[model], f = mi && mi.frames[fi]; return f ? { rid: f.run || mi.base, fh: f.fh } : null; };
-const runInfo = (rid) => S.man.models[rid.replace(/\d+$/, '')].runs[rid];
-const chunkOf = (spec, fh) => (spec.static ? 0 : Math.floor(fh / (S.man.chunk || 24)));
-const fileToken = (rid, key, c) => { const r = runInfo(rid), sp = key === 'snd' ? null : productSpec(key); return (!sp || sp.static ? r.created : r.cv[c]) || S.man.generated; };
-const stackKey = (rid, key, c) => rid + '.' + key + '.' + c;
+// A product is stored as one file per CHUNK forecast hours ({model}.{key}.{c}.bin), so the page downloads only the days it is showing; a static product (terrain) is one file.
+const chunkOf = (spec, fi) => (spec.static ? 0 : Math.floor(fi / (S.man.chunk || 24)));
 // Download and decode one chunk file. getStack keeps the result in the LRU cache below; the hazard scan calls this directly so reading every hour of a dozen products does not push out what the map is showing.
-async function loadStack(rid, key, c) {
-  const spec = productSpec(key), CH = S.man.chunk || 24, run = runInfo(rid);
-  const r = await fetch(DATA + stackKey(rid, key, c) + '.bin?v=' + encodeURIComponent(fileToken(rid, key, c)));
-  if (!r.ok) throw new Error(stackKey(rid, key, c) + ' ' + r.status);
+async function loadStack(model, key, c) {
+  const spec = productSpec(key), ck = model + '.' + key + '.' + c;
+  const mi = S.man.models[model], CH = S.man.chunk || 24;
+  if (!mi) throw new Error('no ' + model);
+  const r = await fetch(DATA + ck + '.bin?v=' + encodeURIComponent(S.man.generated));
+  if (!r.ok) throw new Error(ck + ' ' + r.status);
   const bytes = await inflate(await r.arrayBuffer());
-  const nf = spec.static ? 1 : Math.min(CH, run.n - c * CH), n = G.N, nx = G.nx;
+  const nf = spec.static ? 1 : Math.min(CH, mi.frames.length - c * CH), n = G.N, nx = G.nx;
   let raw;
   if (spec.dtype === 'u8') {
     raw = bytes;
@@ -534,37 +513,32 @@ async function loadStack(rid, key, c) {
     for (let i = 0; i < hi; i++) raw[i] = bytes[i] | (bytes[hi + i] << 8);
     for (let o = 0; o < hi; o += nx) for (let x = 1; x < nx; x++) raw[o + x] = (raw[o + x] + raw[o + x - 1]) & 65535;
   }
-  return { raw, nf, spec, mx: spec.dtype === 'u8' ? 255 : 65535, base: c * CH, tok: fileToken(rid, key, c) };
+  return { raw, nf, spec, mx: spec.dtype === 'u8' ? 255 : 65535, base: c * CH };
 }
-const stackTok = new Map();
 function getStack(model, key, fi = 0) {
-  const spec = productSpec(key), mi = S.man.models[model];
-  if (!mi) return Promise.reject(new Error('no ' + model));
-  const src = spec.static ? { rid: mi.base, fh: 0 } : srcOf(model, fi);
-  if (!src) return Promise.reject(new Error('no frame ' + fi + ' of ' + model));
-  const c = chunkOf(spec, src.fh), ck = stackKey(src.rid, key, c), tok = fileToken(src.rid, key, c);
-  if (stackCache.has(ck) && stackTok.get(ck) === tok) return touch(stackCache, ck);
-  const pr = loadStack(src.rid, key, c).then((st) => { stackBytes.set(ck, st.raw.byteLength); return st; });          // a chunk that has grown since is read again
-  stackCache.set(ck, pr); stackTok.set(ck, tok); stackBytes.delete(ck);
-  pr.then(trimStacks, () => { if (stackCache.get(ck) === pr) { stackCache.delete(ck); stackBytes.delete(ck); stackTok.delete(ck); } });
+  const spec = productSpec(key), c = chunkOf(spec, fi), ck = model + '.' + key + '.' + c;
+  if (stackCache.has(ck)) return touch(stackCache, ck);
+  const pr = loadStack(model, key, c).then((st) => { stackBytes.set(ck, st.raw.byteLength); return st; });
+  stackCache.set(ck, pr);
+  pr.then(trimStacks, () => { stackCache.delete(ck); stackBytes.delete(ck); });
   return pr;
 }
-const slot = (st, fh) => (st.spec.static ? 0 : fh - st.base);          // frame number within its chunk
-function decodeFrame(st, fh) {
-  const n = G.N, out = new Float32Array(n), base = slot(st, fh) * n, { raw, mx, spec } = st, sc = spec.scale, off = spec.offset;
+const slot = (st, fi) => (st.spec.static ? 0 : fi - st.base);          // frame number within its chunk
+function decodeFrame(st, fi) {
+  const n = G.N, out = new Float32Array(n), base = slot(st, fi) * n, { raw, mx, spec } = st, sc = spec.scale, off = spec.offset;
   for (let i = 0; i < n; i++) { const c = raw[base + i]; out[i] = c === mx ? NaN : c * sc + off; }
   return out;
 }
 async function getFrame(model, key, fi) {
-  const src = srcOf(model, fi), ck = src.rid + '.' + key + '.' + src.fh;          // an hour of a run never changes, so its decoded frame stays valid while the timeline is re-stitched
+  const ck = model + '.' + key + '.' + fi;
   if (frameCache.has(ck)) return touch(frameCache, ck);
-  const f = decodeFrame(await getStack(model, key, fi), src.fh);
+  const f = decodeFrame(await getStack(model, key, fi), fi);
   frameCache.set(ck, f);
   trim(frameCache, LIM.frame);
   return f;
 }
 async function cellValue(model, key, fi, idx) {
-  const st = await getStack(model, key, fi), c = st.raw[slot(st, srcOf(model, fi).fh) * G.N + idx];
+  const st = await getStack(model, key, fi), c = st.raw[slot(st, fi) * G.N + idx];
   return c === st.mx ? NaN : c * st.spec.scale + st.spec.offset;
 }
 const frameAt = (model, ti) => { const m = S.idx[model]; if (!m) return undefined; return m.get(S.times[ti]); };
@@ -631,7 +605,7 @@ function windowFrames(model, ti, hrs) {
 const stacksOf = (model, parts, frames) => {
   const keys = new Set(parts.flatMap((p) => [p.key].concat(typeof p.mult === 'string' ? [p.mult, 'slr'] : [])));
   const reqs = [];
-  for (const k of keys) for (const f of new Map(frames.map((x) => { const q = srcOf(model, x); return [q.rid + chunkOf(productSpec(k), q.fh), x]; })).values()) reqs.push(getStack(model, k, f));
+  for (const k of keys) for (const f of new Map(frames.map((x) => [chunkOf(productSpec(k), x), x])).values()) reqs.push(getStack(model, k, f));
   return Promise.all(reqs);
 };
 async function accumulate(model, parts, ti, hrs) {
@@ -725,59 +699,9 @@ async function precipMask(model, fi) {
   for (let i = 0; i < G.N; i++) m[i] = q[i] >= t ? 1 : 0;
   return m;
 }
-// Neighborhood probability: the mean of an exceedance field (0 to 1 per cell) over a disk of r grid cells around each cell, in percent.  A disk is a stack of row segments, so each
-// row of the field gets one running-sum table and every segment costs two lookups; a disk cut by the edge of the grid averages over the cells it has.  Nothing exceeding anywhere
-// (the usual case for a high threshold) skips the work.
-function nepMean(f, nx, ny, r) {
-  const N = nx * ny, out = new Float32Array(N);
-  let any = false;
-  for (let i = 0; i < N; i++) if (f[i] > 0) { any = true; break; }
-  if (!any) return out;
-  if (!(r >= 1)) { for (let i = 0; i < N; i++) out[i] = f[i] * 100; return out; }
-  r = Math.round(r);
-  const W = nx + 1, P = new Float64Array(W * ny), hw = [];
-  for (let y = 0; y < ny; y++) { let s = 0; const a = y * W, b = y * nx; for (let x = 0; x < nx; x++) { s += f[b + x]; P[a + x + 1] = s; } }
-  for (let d = 0; d <= r; d++) hw.push(Math.floor(Math.sqrt(r * r - d * d + 1e-9)));
-  const acc = new Float64Array(nx), cnt = new Float64Array(nx);
-  for (let y = 0; y < ny; y++) {
-    acc.fill(0); cnt.fill(0);
-    for (let dy = -r; dy <= r; dy++) {
-      const yy = y + dy;
-      if (yy < 0 || yy >= ny) continue;
-      const h = hw[dy < 0 ? -dy : dy], a = yy * W;
-      for (let x = 0; x < nx; x++) {
-        const x0 = x < h ? 0 : x - h, x1 = x + h >= nx ? nx - 1 : x + h;
-        acc[x] += P[a + x1 + 1] - P[a + x0]; cnt[x] += x1 - x0 + 1;
-      }
-    }
-    const b = y * nx;
-    for (let x = 0; x < nx; x++) out[b + x] = 100 * acc[x] / cnt[x];
-  }
-  return out;
-}
-const nbrCells = () => S.nbr * 1000 / G.dx;
-// Probability that a model's total over the Window period reaches spec.thr: each member (one QPF total, or the snowfall by one ratio method) votes yes or no per cell, the votes are
-// averaged, and that fraction is averaged again over the neighborhood.  The two models' fields are then blended like any other product.
-async function probField(spec, model, ti) {
-  const members = spec.members.filter((m) => m.every((p) => S.pby[p.key] && (typeof p.mult !== 'string' || S.pby[p.mult])));
-  const win = windowFrames(model, ti);
-  if (!win || !members.length) return null;
-  await stacksOf(model, members.flat(), win.frames);
-  const ex = new Float32Array(G.N), t = spec.thr - 1e-4, vote = 1 / members.length;          // 1e-4 in is below the stored precision, so a total of exactly the threshold counts
-  let trunc = false, ended = false, aligned = false;
-  for (const parts of members) {
-    const a = await accumulate(model, parts, ti);
-    trunc = trunc || !!a.truncated; ended = ended || !!a.ended; aligned = aligned || !!a.aligned;
-    for (let i = 0; i < G.N; i++) if (a[i] >= t) ex[i] += vote;
-  }
-  const o = nepMean(ex, G.nx, G.ny, nbrCells());
-  o.truncated = trunc; o.ended = ended; o.aligned = aligned;
-  return o;
-}
 async function modelField(spec, model, ti) {
   const fi = frameAt(model, ti);
-  if (fi === undefined && !(spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread' || spec.kind === 'prob')) return null;
-  if (spec.kind === 'prob') return probField(spec, model, ti);     // totals carry on after a forecast ends; everything else needs a frame
+  if (fi === undefined && !(spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread')) return null;     // totals carry on after a forecast ends; everything else needs a frame
   if (spec.kind === 'precip') return accumulate(model, partsOf(spec), ti, spec.hrs);
   if (spec.kind === 'ratio') {
     const [n, d] = [await accumulate(model, spec.num, ti), await accumulate(model, spec.den, ti)], o = new Float32Array(G.N);
@@ -911,7 +835,7 @@ async function composeCrystal(spec, ti) {
 const _composeCache = new Map();
 async function compose(key, ti, opts = {}) {
   const spec = productSpec(key), mode = opts.mode || S.mode;
-  const ck = [key, ti, mode, S.method, S.w, S.accum, S.ratio, S.thr, S.cryP, S.cryMix, S.nbr, S.man.generated].join('|');
+  const ck = [key, ti, mode, S.method, S.w, S.accum, S.ratio, S.thr, S.cryP, S.cryMix, S.man.generated].join('|');
   if (_composeCache.has(ck)) return _composeCache.get(ck);
   let res;
   if (spec.kind === 'type' || spec.kind === 'cat') {
@@ -924,7 +848,7 @@ async function compose(key, ti, opts = {}) {
     res = { kind: 'ptrefl', spec, P: T.P, Z: combine(zh, zr, mode === 'diff' ? 'blend' : mode, S.method, S.w), avail: T.avail };
   } else {
     const [H, R] = await Promise.all(MODELS.map((m) => modelField(spec, m, ti).catch(() => null)));
-    const B = combine(H, R, mode, S.method, S.w), totals = spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread' || spec.kind === 'prob';
+    const B = combine(H, R, mode, S.method, S.w), totals = spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread';
     if (mode === 'diff' && B && H && R && (spec.kind === 'precip' || spec.mask_precip || spec.mask_snow)) for (let i = 0; i < G.N; i++) if (H[i] === 0 && R[i] === 0) B[i] = NaN;   // nothing to compare where both are dry
     res = { kind: 'scalar', spec, H, R, B, avail: totals ? { hrrr: !!H, rrfs: !!R } : { hrrr: frameAt('hrrr', ti) !== undefined, rrfs: frameAt('rrfs', ti) !== undefined } };
   }
@@ -1284,7 +1208,7 @@ function niceNum(x, key) {
   return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p;
 }
 function windowLabel() { return S.accum === 'run' ? 'run total' : S.accum + (S.accum === '1' ? ' h' : ' h total'); }
-function productTitle(spec) { return spec.label + (spec.hrs ? '' : spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread' || spec.kind === 'prob' ? ` – ${windowLabel()}` : ''); }
+function productTitle(spec) { return spec.label + (spec.hrs ? '' : spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread' ? ` – ${windowLabel()}` : ''); }
 
 // The new map is composed first and swapped in at once, so changing the hour or the product never shows an empty map in between (the old one stays, greyed after a moment).
 let renderTimer = 0;
@@ -1468,27 +1392,21 @@ function legendExtras(spec) {
   }
   return h;
 }
-const legendNote = (spec) => spec.kind === 'prob' ? `<div class="lnote">${S.nbr ? S.nbr + ' km neighborhood' : 'Grid cell only'} · ${spec.members.length > 1 ? spec.members.length + ' ratio methods per model' : 'one QPF member per model'} · not calibrated</div>` : spec.legendNote ? `<div class="lnote">${spec.legendNote}</div>` : '';
+const legendNote = (spec) => spec.legendNote ? `<div class="lnote">${spec.legendNote}</div>` : '';
 function coverageNote(res, spec) {
   const notes = [];
   if (S.mode === 'diff' && !CAT_KINDS.has(res.kind)) notes.push('Positive: RRFS higher than HRRR');
   if ((S.mode === 'diff') && CAT_KINDS.has(res.kind)) notes.push('Difference not defined for type maps; showing the blend');
   const av = res.avail || {};
-  for (const m of MODELS) {
-    const b = buildState(m), i = frameAt(m, S.ti);
-    if (!b || (S.mode === 'hrrr' && m !== 'hrrr') || (S.mode === 'rrfs' && m !== 'rrfs')) continue;
-    if (i !== undefined && S.man.models[m].frames[i].run && S.man.models[m].frames[i].run !== S.man.models[m].base) notes.push(`${MLABEL[m]} at this time comes from its ${frameLabel(m, i).replace(MLABEL[m] + ' ', '').replace(/ f\d+$/, '')} run: the newer run has not published this hour yet`);
-    else if (!b.done && i === undefined) notes.push(`${MLABEL[m]} ${cycleLabel(m).split(' ')[1]} run has only reached f${String(b.n - 1).padStart(2, '0')} so far`);
-  }
   if (S.mode === 'blend' || S.mode === 'diff') {
     if (!av.hrrr && av.rrfs) notes.push('HRRR has no data at this time: showing RRFS only');
     if (!av.rrfs && av.hrrr) notes.push('RRFS has no data at this time: showing HRRR only');
   } else if (!av[S.mode]) notes.push(MLABEL[S.mode] + ' has no data at this time');
-  if (res.kind === 'scalar' && (spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread' || spec.kind === 'prob')) {
+  if (res.kind === 'scalar' && (spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread')) {
     const tr = [];
     for (const m of MODELS) if (res[m === 'hrrr' ? 'H' : 'R'] && res[m === 'hrrr' ? 'H' : 'R'].truncated) tr.push(MLABEL[m]);
     const en = [];
-    for (const m of MODELS) { const f = res[m === 'hrrr' ? 'H' : 'R']; if (f && f.ended) en.push(frameLabel(m, S.man.models[m].frames.length - 1).replace(MLABEL[m] + ' ', MLABEL[m] + ' (') + ')'); }
+    for (const m of MODELS) { const f = res[m === 'hrrr' ? 'H' : 'R']; if (f && f.ended) en.push(MLABEL[m] + ' (f' + String(S.man.models[m].frames[S.man.models[m].frames.length - 1].fh).padStart(2, '0') + ')'); }
     if (en.length) notes.push(en.join(' and ') + (en.length > 1 ? ' forecasts end' : ' forecast ends') + ' before this time: ' + (spec.hrs || S.accum !== 'run' ? 'its total counts only the hours of the window it has' : 'its run total stays at the final value'));
     if (tr.length) notes.push(tr.join(' and ') + (tr.length > 1 ? ' have' : ' has') + (spec.hrs ? ` fewer than ${spec.hrs} h of forecast at this time` : ' fewer forecast hours than the window') + ': total covers the hours it has');
     if (MODELS.some((m) => { const f = res[m === 'hrrr' ? 'H' : 'R']; return f && f.aligned; })) {
@@ -1512,7 +1430,6 @@ function updateAbout(spec) {
     cat: 'Each model votes with its own precipitation flags; the blend weights the votes. Drawn only where a model has precipitation.',
     ratio: 'Computed over the period set in the Window menu, then blended. Blank where less than 0.01 in fell as snow.',
     spread: 'Computed over the period set in the Window menu, from each method separately, then blended.',
-    prob: 'Computed for each model over the period set in the Window menu: each member says yes or no per cell, the votes are averaged, then averaged again over the disk set in the Neighborhood menu ("Grid cell" skips that step), and the two models are blended. Drawn from 5%. Difference mode shows RRFS minus HRRR in percentage points.',
     crystal: 'Each model classifies its own column; where they differ the model with the larger blend weight names the class (a tie goes to the newer run). Difference mode shows the blend. Shares in the legend count the cells with snow over the whole model domain.',
     ptrefl: 'Reflectivity is blended like any scalar; the type is the blended Revised Bourgouin vote. Drawn at 9 dBZ and above, with the WeatherBELL-style color tables.',
   }[spec.kind] || '';
@@ -1540,20 +1457,13 @@ function pickStartTime() {
   if (k < 0) k = S.times.length - 1;
   return Math.max(0, k);
 }
-// "HRRR f09" for an hour of the model's newest run, "HRRR 06Z f09" for one filled in from the run before it
-function frameLabel(m, i) {
-  const mi = S.man.models[m], f = mi.frames[i], pad = String(f.fh).padStart(2, '0');
-  return f.run && f.run !== mi.base ? `${MLABEL[m]} ${String(runInfo(f.run).cycle.slice(11, 13))}Z f${pad}` : `${MLABEL[m]} f${pad}`;
-}
-// the model's newest run has built `n` of its `planned + 1` hours; later hours of the page come from the run before it
-const buildState = (m) => { const mi = S.man.models[m], r = mi && mi.runs && mi.runs[mi.base]; return r ? { n: r.n, last: r.planned, done: r.n >= r.planned + 1, filler: mi.frames.some((f) => f.run && f.run !== mi.base) } : null; };
 function zhour(t) { return String(new Date(t).getUTCHours()).padStart(2, '0') + 'Z'; }
 function updateTimeLabel() {
   const t = S.times[S.ti];
   if (t == null) return;
   const d = new Date(t);
   const loc = d.toLocaleString(undefined, { weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', timeZoneName: 'short' });
-  const fh = (m) => { const i = frameAt(m, S.ti); return i === undefined ? '' : frameLabel(m, i); };
+  const fh = (m) => { const mi = S.man.models[m], i = frameAt(m, S.ti); return i === undefined ? '' : `${MLABEL[m]} f${String(mi.frames[i].fh).padStart(2, '0')}`; };
   $('#timelabel').innerHTML = `<b>${loc}</b> <span class="zt">(${d.toISOString().slice(5, 10)} ${zhour(t)})</span><small>${[fh('hrrr'), fh('rrfs')].filter(Boolean).join(' · ')}</small>`;
   $('#rngTime').value = S.ti;
   hzMarkTime();
@@ -1692,13 +1602,13 @@ async function pointSeries(spec, idx) {
 }
 // ================================================================================== model sounding (Skew-T at the clicked point)
 const sndCache = new Map();
-function getSounding(rid, fh) {
-  const ck = rid + '.' + fh;
+function getSounding(model, fh) {
+  const ck = model + '.' + fh;
   if (sndCache.has(ck)) return sndCache.get(ck);
   const pr = (async () => {
     const sm = S.man.sounding;
     if (!sm) throw new Error('no sounding data');
-    const r = await fetch(DATA + rid + '.snd.' + String(fh).padStart(2, '0') + '.bin?v=' + encodeURIComponent(fileToken(rid, 'snd', 0)));
+    const r = await fetch(DATA + model + '.snd.' + String(fh).padStart(2, '0') + '.bin?v=' + encodeURIComponent(S.man.generated));
     if (!r.ok) throw new Error('sounding ' + r.status);
     const bytes = await inflate(await r.arrayBuffer());
     const n = sm.nx * sm.ny, hi = sm.vars.length * n, raw = new Uint16Array(hi);
@@ -1820,7 +1730,7 @@ async function drawSounding() {
   for (const m of models) {
     const i = frameAt(m, S.ti);
     if (i === undefined) continue;
-    try { const q = srcOf(m, i), pr = sndProfile(await getSounding(q.rid, q.fh), pt.idx); if (pr) profs.push({ m, pr }); } catch (e) { /* model has no sounding at this time */ }
+    try { const pr = sndProfile(await getSounding(m, S.man.models[m].frames[i].fh), pt.idx); if (pr) profs.push({ m, pr }); } catch (e) { /* model has no sounding at this time */ }
   }
   if (S.point !== pt) return;
   if (!profs.length) { msg('No model sounding at this point and time.'); return; }
@@ -1945,7 +1855,7 @@ async function drawPoint() {
   const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
   const dark = document.body.classList.contains('dark'), fg = dark ? '#e6e6e6' : '#1d1d1d', grid = dark ? '#555' : '#ccc';
   if (spec.kind === 'crystal') return drawCrystalStrip(pt, ctx, W, H, fg, grid);
-  if (CAT_KINDS.has(spec.kind) || spec.kind === 'ratio' || spec.kind === 'spread' || spec.kind === 'prob') {
+  if (CAT_KINDS.has(spec.kind) || spec.kind === 'ratio' || spec.kind === 'spread') {
     ctx.fillStyle = fg; ctx.font = '12px sans-serif'; ctx.fillText('Pick a numeric product to see a time series here.', 10, 24);
     $('#pointInfo').innerHTML = ''; return;
   }
@@ -1987,11 +1897,9 @@ async function drawPoint() {
 // ================================================================================== winter hazard flags
 // <hazard-block>
 // Flags impactful winter weather that shows up at any hour of the forecast. The page reads every forecast hour of a dozen stored fields once, in the background, and keeps for each hour and each
-// 8 x 8 cell block (24 km) the worst value of every hazard metric (highest, or lowest for wind chill and visibility), except the amounts that add up over hours (snowfall, freezing rain, ice),
-// where a block's value is the 95th percentile of its cells so that a one-cell spike does not set the flag. Nothing is kept per cell, so the flags follow the map view, the model menu and
+// 8 x 8 cell block (24 km) the worst value of every hazard metric (highest, or lowest for wind chill and visibility). Nothing is kept per cell, so the flags follow the map view, the model menu and
 // the blend weight with no further downloads. The levels are rules of thumb loosely based on criteria the National Weather Service uses in the Northeast: "worth a look" in a model hour, not a warning.
 const HZ_B = 8;
-const HZ_PCT = 0.95;         // a block's snowfall, freezing rain and ice is this percentile of its cells: at most (1 - HZ_PCT) of them are higher (the 4th highest of 64), so a narrow band of 4 or more cells still counts but one to three cells do not
 const HZ_LEVELS = ['', 'Notable', 'Significant', 'Major', 'Extreme'];
 const HZ_GROUPS = [
   { key: 'snow', name: 'Snowfall' }, { key: 'blizz', name: 'Blizzard' }, { key: 'squall', name: 'Snow squall' }, { key: 'ice', name: 'Freezing rain' }, { key: 'flash', name: 'Flash freeze' },
@@ -2029,16 +1937,11 @@ const hzLevel = (m, v) => {
 function hzMakeGeo(nx, ny, B, toLL) {
   const NBX = Math.ceil(nx / B), NBY = Math.ceil(ny / B), NB = NBX * NBY, N = nx * ny, blk = new Uint16Array(N), lat = new Float32Array(NB), lon = new Float32Array(NB);
   for (let j = 0; j < ny; j++) { const bj = Math.floor(j / B) * NBX, o = j * nx; for (let i = 0; i < nx; i++) blk[o + i] = bj + Math.floor(i / B); }
-  const start = new Uint32Array(NB + 1), order = new Uint32Array(N);          // the cells of block b are order[start[b] .. start[b + 1]): what a percentile reads
-  for (let c = 0; c < N; c++) start[blk[c] + 1]++;
-  for (let b = 0; b < NB; b++) start[b + 1] += start[b];
-  const fill = start.slice(0, NB);
-  for (let c = 0; c < N; c++) order[fill[blk[c]]++] = c;
   for (let by = 0; by < NBY; by++) for (let bx = 0; bx < NBX; bx++) {
     const ci = bx * B + (Math.min(B, nx - bx * B) - 1) / 2, cj = by * B + (Math.min(B, ny - by * B) - 1) / 2, ll = toLL(ci, cj);
     lat[by * NBX + bx] = ll[0]; lon[by * NBX + bx] = ll[1];
   }
-  return { nx, ny, B, NBX, NBY, NB, N, blk, lat, lon, order, start };
+  return { nx, ny, B, NBX, NBY, NB, N, blk, lat, lon };
 }
 // the blocks in the view (bounds = {s, w, n, e}), padded by half a block so a block that only touches the view still counts; no bounds = the whole domain
 function hzRegion(geo, bounds) {
@@ -2110,21 +2013,11 @@ function hzRollRaw(ring, sum, W, f, N, fi) {          // sum of the last W hours
   const raw = f.raw, base = f.base, so = (fi % W) * N;
   for (let i = 0; i < N; i++) { let v = raw[base + i]; if (v === 255) v = 0; const old = ring[so + i]; ring[so + i] = v; sum[i] += v - old; }
 }
-// each block's HZ_PCT percentile of a per-cell integer field, times mul / div: the (k + 1)th highest cell, k = the cells that may be higher (none in a block of fewer than 20 cells)
-function hzBlockPct(out, vals, geo, mul, div) {
-  const { order, start, NB } = geo, top = hzScratch('pctTop', Int32Array, geo.B * geo.B + 1);
-  for (let b = 0; b < NB; b++) {
-    const s0 = start[b], s1 = start[b + 1], k = Math.floor((1 - HZ_PCT) * (s1 - s0) + 1e-9);
-    let m = 0;
-    for (let p = s0; p < s1; p++) {          // keep the k + 1 highest values, highest first
-      const v = vals[order[p]];
-      if (m === k + 1 && v <= top[k]) continue;
-      let q = m < k + 1 ? m++ : k;
-      while (q > 0 && top[q - 1] < v) { top[q] = top[q - 1]; q--; }
-      top[q] = v;
-    }
-    out[b] = div ? top[k] / div : top[k] * (mul || 1);
-  }
+function hzMaxI32(row, arr, blk, N, NB, scale) {
+  const tmp = hzScratch('i32a', Int32Array, NB);
+  tmp.fill(0, 0, NB);
+  for (let i = 0; i < N; i++) { const v = arr[i], b = blk[i]; if (v > tmp[b]) tmp[b] = v; }
+  for (let b = 0; b < NB; b++) row[b] = tmp[b] * scale;
 }
 // F maps a product key to {raw, base, sc, off} for this hour (base = where the hour starts in raw). M[key] holds the block values of every hour; a metric is scanned only if M has it.
 // Frames must come in order, one model at a time: the rolling sums depend on it. snsqFn is the snow squall parameter of the map (rh %, theta-e change K, wind mph, 2 m wet-bulb F).
@@ -2136,20 +2029,25 @@ function hzProcessFrame(st, fi, F, M, geo, snsqFn) {
   // snow: liquid that fell as snow times the Kuchera ratio, like the Snowfall map, as hundredths of an inch
   if (M.snow12 && F.snow_le && F.slr) {
     const a = F.snow_le, r = F.slr, ring = st.snowRing, sum = st.snowSum, cum = st.snowCum, so = (fi % 12) * N, ka = a.sc * 100;
+    const tq = hzScratch('i32a', Int32Array, NB), ts = hzScratch('i32b', Int32Array, NB), tc = hzScratch('i32c', Int32Array, NB);
+    tq.fill(0, 0, NB); ts.fill(0, 0, NB); tc.fill(0, 0, NB);
     for (let i = 0; i < N; i++) {
       let q = 0;
       const sa = a.raw[a.base + i];
       if (sa !== 255 && sa > 0) { const rv = r.raw[r.base + i]; if (rv !== 255) { q = Math.round(sa * ka * (rv * r.sc + r.off)); if (q > 65535) q = 65535; } }
       const old = ring[so + i]; ring[so + i] = q;
-      sum[i] += q - old;
-      if (q) cum[i] += q;
+      const s = (sum[i] += q - old);
+      let c = cum[i]; if (q) { c += q; cum[i] = c; }
+      const b = blk[i];
+      if (q > tq[b]) tq[b] = q;
+      if (s > ts[b]) ts[b] = s;
+      if (c > tc[b]) tc[b] = c;
     }
-    hzBlockPct(row('snowrate'), ring.subarray(so, so + N), geo, 0, 100);
-    hzBlockPct(row('snow12'), sum, geo, 0, 100);
-    hzBlockPct(row('snowtot'), cum, geo, 0, 100);
+    const rate = row('snowrate'), s12 = row('snow12'), tot = row('snowtot');
+    for (let b = 0; b < NB; b++) { rate[b] = tq[b] / 100; s12[b] = ts[b] / 100; tot[b] = tc[b] / 100; }
   }
-  if (M.zrl && F.zr_le) { hzRollRaw(st.zlRing, st.zlSum, 24, F.zr_le, N, fi); hzBlockPct(row('zrl'), st.zlSum, geo, F.zr_le.sc); }
-  if (M.ice && F.zr_ice) { hzRollRaw(st.iceRing, st.iceSum, 24, F.zr_ice, N, fi); hzBlockPct(row('ice'), st.iceSum, geo, F.zr_ice.sc); }
+  if (M.zrl && F.zr_le) { hzRollRaw(st.zlRing, st.zlSum, 24, F.zr_le, N, fi); hzMaxI32(row('zrl'), st.zlSum, blk, N, NB, F.zr_le.sc); }
+  if (M.ice && F.zr_ice) { hzRollRaw(st.iceRing, st.iceSum, 24, F.zr_ice, N, fi); hzMaxI32(row('ice'), st.iceSum, blk, N, NB, F.zr_ice.sc); }
   // flash freeze: 2 m temperature 33 F or warmer three hours ago, 30 F or colder now, a fall of at least 10 F, and 0.01 in of liquid in the last six hours to leave the roads wet
   if (M.flash && F.t2m && F.qpf) {
     const t = F.t2m, q = F.qpf, tr = st.tRing, qr = st.qRing, qs = st.qSum, t0 = (fi % 4) * N, tOld = ((fi + 1) % 4) * N, qo = (fi % 6) * N;
@@ -2340,29 +2238,19 @@ async function hzStart() {
       HZ.D[m] = { nF: nF[m], M };
       st[m] = hzNewState(N);
     }
-    const keys = HZ_NEEDS.filter((k) => S.pby[k] && S.pby[k].dtype === 'u8');
-    // a model's hours come from one or more runs; they are read in timeline order, one file (run, chunk) at a time, the models taking turns so both show up early
-    const segs = {};
-    for (const m of mods) {
-      const mi = S.man.models[m]; segs[m] = [];
-      mi.frames.forEach((f, i) => {
-        const rid = f.run || mi.base, c = Math.floor(f.fh / CH), last = segs[m][segs[m].length - 1];
-        if (last && last.rid === rid && last.c === c) last.f.push([i, f.fh]); else segs[m].push({ rid, c, f: [[i, f.fh]] });
-      });
-    }
-    const nSeg = Math.max(...mods.map((m) => segs[m].length));
-    for (let q = 0; q < nSeg; q++) {
+    const keys = HZ_NEEDS.filter((k) => S.pby[k] && S.pby[k].dtype === 'u8'), nChunks = Math.max(...mods.map((m) => Math.ceil(nF[m] / CH)));
+    for (let c = 0; c < nChunks; c++) {
       for (const m of mods) {
-        const seg = segs[m][q];
-        if (!seg) continue;
-        const stacks = await Promise.all(keys.map((k) => hzLoad(seg.rid, k, seg.c)));
+        if (c * CH >= nF[m]) continue;
+        const stacks = await Promise.all(keys.map((k) => hzLoad(m, k, c)));
         if (token !== HZ.token) return;
         const have = {};
         keys.forEach((k, n) => { if (stacks[n]) have[k] = stacks[n]; else HZ.failed++; });
-        for (const [fi, fh] of seg.f) {
+        const nf = Math.min(CH, nF[m] - c * CH);
+        for (let s = 0; s < nf; s++) {
           const F = {};
-          for (const k of Object.keys(have)) { const sp = have[k].spec; F[k] = { raw: have[k].raw, base: (fh - seg.c * CH) * N, sc: sp.scale, off: sp.offset }; }
-          hzProcessFrame(st[m], fi, F, HZ.D[m].M, geo, snsqValue);
+          for (const k of Object.keys(have)) { const sp = have[k].spec; F[k] = { raw: have[k].raw, base: s * N, sc: sp.scale, off: sp.offset }; }
+          hzProcessFrame(st[m], c * CH + s, F, HZ.D[m].M, geo, snsqValue);
           HZ.done++;
           await hzTick();          // let the map and the controls breathe between hours
           if (token !== HZ.token) return;
@@ -2378,9 +2266,9 @@ async function hzStart() {
   }
 }
 // a chunk another part of the page has already decoded is reused; otherwise it is read without entering the page's cache
-async function hzLoad(rid, key, c) {
-  const ck = stackKey(rid, key, c);
-  try { return stackCache.has(ck) && stackTok.get(ck) === fileToken(rid, key, c) ? await stackCache.get(ck) : await loadStack(rid, key, c); } catch (e) { return null; }
+async function hzLoad(model, key, c) {
+  const ck = model + '.' + key + '.' + c;
+  try { return stackCache.has(ck) ? await stackCache.get(ck) : await loadStack(model, key, c); } catch (e) { return null; }
 }
 
 let hzTimer = 0;
@@ -2478,7 +2366,7 @@ function hzNotesHtml(metrics) {
     return `<tr><th>${m.label}</th>${cell(1)}${cell(2)}${cell(3)}${cell(4)}</tr>`;
   }).join('');
   return `<table class="hztab"><tr><th></th><th>Notable</th><th>Significant</th><th>Major</th><th>Extreme</th></tr>${rows}</table>
-    <p>Levels are rules of thumb loosely modeled on criteria the National Weather Service uses in the Northeast. They mark model hours worth a look; they are not warnings and not calibrated to observed impacts. Each value is the highest (lowest for wind chill and visibility) found in any 24 km block of the area, from the model chosen in the Model menu. Snowfall, freezing rain and ice are the exception: a block's value is the 95th percentile of its 64 cells (the 4th highest), so one to three spiky cells in the model do not set the flag, while a band a few cells wide still does. Mountain summits can flag wind and cold in nearly every storm: zoom in and the flags follow the view.</p>
+    <p>Levels are rules of thumb loosely modeled on criteria the National Weather Service uses in the Northeast. They mark model hours worth a look; they are not warnings and not calibrated to observed impacts. Each value is the highest (lowest for wind chill and visibility) found in any 24 km block of the area, from the model chosen in the Model menu. Mountain summits can flag wind and cold in nearly every storm: zoom in and the flags follow the view.</p>
     <p><b>Wind scale</b> (Beaufort / NWS marine wording) tags the wind and gust hazards: ${HZ_WIND_SCALE.map((t, i) => `${t.name.toLowerCase()} ${t.kt}${HZ_WIND_SCALE[i + 1] ? '&ndash;' + (HZ_WIND_SCALE[i + 1].kt - 1) : '+'} kt (${t.mph}${HZ_WIND_SCALE[i + 1] ? '&ndash;' + (HZ_WIND_SCALE[i + 1].mph - 1) : '+'} mph)`).join(', ')}. The tag follows the peak value of the hazard; it is separate from the flag's level, and a gust is tagged by its speed like a sustained wind.</p>
     <p><b>CONUS only:</b> the flags count only 24 km blocks that hold land of the contiguous United States (the Great Lakes on the US side included). Hazards in Canada or over the open ocean are never flagged, but <b>Show on map</b> still outlines them with dashed lines.</p>
     <p><b>Snowfall</b> uses the Kuchera ratio and ignores the Snow ratio menu. <b>Flash freeze</b>: 2 m temperature 33&deg;F or warmer three hours earlier and 30&deg;F or colder now, a fall of 10&deg;F or more, and at least 0.01 in of liquid precipitation in the previous six hours. <b>Snow squall</b>: the SNSQ parameter, only where the model has precipitation. <b>Blizzard</b>: visibility of a quarter mile or less with gusts of 35 mph or more, counted in consecutive hours (the NWS asks for 3). <b>Freezing rain</b>: model freezing-rain liquid and the flat-surface ice estimate over 24 h. <b>Freezing drizzle</b>: the cloud-top rule of the Freezing drizzle potential map, at its strongest setting.</p>`;
@@ -2786,7 +2674,7 @@ function gifFrameText(ti) {
   const fh = [];
   for (const m of MODELS) {
     const mi = S.man.models[m], i = mi ? frameAt(m, ti) : undefined;
-    if (i !== undefined && !(S.mode === 'hrrr' && m !== 'hrrr') && !(S.mode === 'rrfs' && m !== 'rrfs')) fh.push(frameLabel(m, i));
+    if (i !== undefined && !(S.mode === 'hrrr' && m !== 'hrrr') && !(S.mode === 'rrfs' && m !== 'rrfs')) fh.push(`${MLABEL[m]} f${String(mi.frames[i].fh).padStart(2, '0')}`);
   }
   const loc = d.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', timeZoneName: 'short' });
   return {
@@ -3200,7 +3088,6 @@ function buildProductMenu() {
   for (const v of VIRTUAL) {
     if (v.aux) continue;
     if (v.parts && !v.parts.every((q) => S.pby[q.key])) continue;
-    if (v.need && !v.need.every((k) => S.pby[k])) continue;
     if (v.kind === 'snsq' && !SNSQ_KEYS.every((k) => S.pby[k])) continue;
     if (v.kind === 'crystal' && !['cry', 'rb_sn', 'rb_pl', 'qpf'].every((k) => S.pby[k])) continue;          // data from before the crystal product: leave it out
     if ((v.kind === 'tsnow' || v.kind === 'ltgidx') && !TSNOW_KEYS.every((k) => S.pby[k])) continue;          // data from before this product existed: leave it out rather than fail
@@ -3210,9 +3097,7 @@ function buildProductMenu() {
     else items.push(v);
   }
   S.items = [];
-  const groups = S.man.groups.slice();
-  for (const [key, label, after] of PROB_GROUPS) if (!groups.some((g) => g.key === key)) groups.splice(groups.findIndex((g) => g.key === after) + 1 || groups.length, 0, { key, label });
-  for (const g of groups) for (const p of items.filter((q) => q.group === g.key)) S.items.push({ key: p.key, label: p.label, group: g.label, unit: p.unit });
+  for (const g of S.man.groups) for (const p of items.filter((q) => q.group === g.key)) S.items.push({ key: p.key, label: p.label, group: g.label, unit: p.unit });
   if (!S.items.some((i) => i.key === S.product)) S.product = 't2m';
   $('#productName').textContent = productSpec(S.product).label;
 }
@@ -3277,8 +3162,7 @@ function syncControls() {
   const spec = productSpec(S.product); if (!spec) return;
   const k = spec.kind, thr = ['type', 'cat', 'ptrefl', 'crystal', 'snowlik', 'ltgidx', 'tsnow'].includes(k) || spec.mask_precip || spec.mask_snow;
   $('#ctlCry').hidden = !(k === 'crystal' || spec.mask_snow);
-  $('#ctlAccum').hidden = !((k === 'precip' && !spec.hrs) || k === 'ratio' || k === 'spread' || k === 'prob');
-  $('#ctlNbr').hidden = k !== 'prob';
+  $('#ctlAccum').hidden = !((k === 'precip' && !spec.hrs) || k === 'ratio' || k === 'spread');
   $('#ctlRatio').hidden = !spec.chosen;
   $('#ctlW').hidden = $('#rowMethod').hidden = S.mode !== 'blend';
   $('#rowThr').hidden = !thr;
@@ -3300,7 +3184,7 @@ function syncValues() {          // put the state into the dropdowns (at startup
   const r = Math.round(S.w * 100);
   setSelect($('#selMode'), S.mode); setSelect($('#selW'), r, wText(r));
   $('#selCry').value = S.cryMix ? 'mix' : String(S.cryP);
-  setSelect($('#selAccum'), S.accum); setSelect($('#selNbr'), S.nbr, S.nbr + ' km'); setSelect($('#selRatio'), S.ratio); setSelect($('#selMethod'), S.method);
+  setSelect($('#selAccum'), S.accum); setSelect($('#selRatio'), S.ratio); setSelect($('#selMethod'), S.method);
   setSelect($('#selOpacity'), Math.round(S.opacity * 100), Math.round(S.opacity * 100) + '%'); setSelect($('#selThr'), S.thr, S.thr.toFixed(3) + ' in/h');
 }
 function buildLineList() {
@@ -3325,8 +3209,7 @@ function updateRunInfo() {
   const man = S.man, parts = [];
   for (const m of MODELS) {
     if (!man.models[m]) continue;
-    const b = buildState(m);
-    parts.push(cycleLabel(m) + (b && !b.done ? ` <span class="flag live" title="This run is still coming in from NOAA; the hours it has not reached yet are filled in from the run before it">f${String(b.n - 1).padStart(2, '0')}/f${String(b.last).padStart(2, '0')}${b.filler ? ' + earlier run' : ''}</span>` : ''));
+    parts.push(cycleLabel(m));
   }
   const age = Math.max(0, Math.round((Date.now() - Date.parse(man.generated)) / 60e3));
   const ageTxt = age < 90 ? `${age} min ago` : `${Math.round(age / 60)} h ago`;
@@ -3365,7 +3248,6 @@ function hashEncode(o) {
   if (o.theme === 'dark') add('theme', 'dark');
   if (o.cryP !== 50) add('crystal_snow_chance', o.cryP);
   if (o.cryMix) add('crystal_mix', 'yes');
-  if (o.nbr != null && o.nbr !== 40) add('neighborhood_km', o.nbr);
   if (o.product === 'v_snsq' && o.sqLines) add('squall_lines', o.sqLines.length ? o.sqLines.join(',') : 'none');          // 'none' so that switching every line off is remembered
   add('layers', HASH_LAYERS.filter((x) => o.layers[x[0]]).map((x) => x[1]).join(','));
   return q.join('&');
@@ -3374,7 +3256,7 @@ function hashDecode(str) {
   const p = new URLSearchParams(String(str).replace(/^#/, '')), h = {};
   const get = (n, old) => { const v = p.get(n); return v != null && v !== '' ? v : p.get(old); };
   const product = get('product', 'p'), mode = get('model', 'm'), w = get('rrfs_weight', 'w'), base = get('basemap', 'b'), op = get('opacity', 'o'), t = get('time', 't');
-  const acc = (get('window', 'a') || '').replace(/h$/, ''), ratio = get('snow_ratio', 'r'), lines = get('contours', 'l'), cp = get('crystal_snow_chance', 'cp'), nb = p.get('neighborhood_km');
+  const acc = (get('window', 'a') || '').replace(/h$/, ''), ratio = get('snow_ratio', 'r'), lines = get('contours', 'l'), cp = get('crystal_snow_chance', 'cp');
   if (product) h.product = product;
   if (['hrrr', 'rrfs', 'blend', 'diff'].includes(mode)) h.mode = mode;
   if (w != null && w !== '' && isFinite(+w)) h.w = clamp(+w / 100, 0, 1);
@@ -3390,7 +3272,6 @@ function hashDecode(str) {
   else if (p.get('ll')) { const a = p.get('ll').split(',').map(Number); if (a.length === 3 && a.every((x) => isFinite(x))) h.view = a; }
   if (p.get('theme') === 'dark' || p.get('d')) h.dark = true;
   if (['30', '50', '70'].includes(cp)) h.cryP = +cp;
-  if (nb != null && NBR_KM.includes(+nb)) h.nbr = +nb;
   if (p.get('crystal_mix') === 'yes' || p.get('cm') === '1') h.cryMix = true;
   if (p.has('squall_lines')) h.sq = p.get('squall_lines').split(',').filter((k) => k && k !== 'none');
   if (p.has('layers')) {          // kept in the older one-letter form the page applies: s c n r g k, x = no shoreline, - = explicit
@@ -3407,7 +3288,7 @@ function saveHash() {
     const c = map.getCenter();
     try {
       history.replaceState(null, '', '#' + hashEncode({ product: S.product, mode: S.mode, w: S.w, base: S.base, accum: S.accum, ratio: S.ratio, opacity: S.opacity, lat: c.lat, lon: c.lng, zoom: map.getZoom(),
-        lines: Object.keys(S.lines).filter((k) => S.lines[k]), time: S.times[S.ti], theme: S.theme, cryP: S.cryP, cryMix: S.cryMix, nbr: S.nbr, sqLines: Object.keys(S.sqLines).filter((k) => S.sqLines[k]), layers: S }));
+        lines: Object.keys(S.lines).filter((k) => S.lines[k]), time: S.times[S.ti], theme: S.theme, cryP: S.cryP, cryMix: S.cryMix, sqLines: Object.keys(S.sqLines).filter((k) => S.sqLines[k]), layers: S }));
     } catch (e) { /* ignore */ }
   }, 500);
 }
@@ -3420,47 +3301,15 @@ function toast(msg, action) {
   if (action) $('#toastBtn').onclick = action.fn;
   else setTimeout(() => { t.style.display = 'none'; }, 5000);
 }
-// A new manifest of the same format is taken in place, so hours appear on the map as the build publishes them; anything else (a new format or grid) asks for a reload.
-// The decoded frames of an hour never change, so what is on screen stays; only the files that grew are read again.
-function sameShape(a, b) { return a.version === b.version && a.grid.nx === b.grid.nx && a.grid.ny === b.grid.ny && a.products.length === b.products.length; }
-function manifestNews(oldMan, man) {
-  const out = [];
-  for (const m of MODELS) {
-    const a = oldMan.models[m], b = man.models[m];
-    if (!b) continue;
-    if (!a || a.base !== b.base) out.push(`${MLABEL[m]} ${b.cycle.slice(11, 13)}Z run`);
-    else if (b.runs[b.base].n > a.runs[a.base].n) out.push(`${MLABEL[m]} f${String(b.runs[b.base].n - 1).padStart(2, '0')}`);
-  }
-  return out;
-}
-function applyManifest(man) {
-  const oldMan = S.man, tNow = S.times[S.ti];
-  S.man = man;
-  buildTimeline();
-  S.ti = Math.max(0, S.times.indexOf(tNow) >= 0 ? S.times.indexOf(tNow) : S.times.findIndex((t) => t >= tNow));
-  if (S.ti < 0 || S.times[S.ti] === undefined) S.ti = S.times.length - 1;
-  $('#rngTime').value = S.ti;
-  updateRunInfo();
-  const news = manifestNews(oldMan, man);
-  toast(news.length ? 'New model data: ' + news.join(', ') + '.' : 'Model data updated.');
-  HZ.state = 'idle'; HZ.token++;
-  if (HZ.ok) setTimeout(hzStart, 400);
-  render();
-}
-let pollTimer = 0;
-const anyBuilding = () => MODELS.some((m) => { const b = S.man && S.man.models[m] && buildState(m); return b && !b.done; });
 async function pollManifest() {
-  clearTimeout(pollTimer);
+  if (document.hidden) return;
   try {
-    if (document.hidden) return;
     const r = await fetch(DATA + 'manifest.json?_=' + Date.now(), { cache: 'no-store' });
     if (!r.ok) return;
     const m = await r.json();
-    if (m.generated === S.man.generated) updateRunInfo();
-    else if (sameShape(S.man, m)) applyManifest(m);
-    else toast('New model data is available.', { label: 'Reload', fn: () => location.reload() });
+    if (m.generated !== S.man.generated) toast('New model data is available.', { label: 'Reload', fn: () => location.reload() });
+    else updateRunInfo();
   } catch (e) { /* offline */ }
-  finally { pollTimer = setTimeout(pollManifest, anyBuilding() ? 2 * 60e3 : 5 * 60e3); }          // a run still coming in is looked at more often
 }
 
 // ================================================================================== startup
@@ -3512,7 +3361,6 @@ async function boot() {
   if (h.sq) { S.sqLines = {}; h.sq.forEach((k) => { if (SQUALL_BY[k]) S.sqLines[k] = true; }); }
   if (h.ov) { const o = h.ov; S.states = o.includes('s'); S.counties = o.includes('c'); S.labels = o.includes('n'); S.relief = o.includes('r'); S.grat = o.includes('g'); S.scale = o.includes('k'); S.shore = !o.includes('x'); }
   if (h.product) S.product = h.product;
-  if (h.nbr != null) S.nbr = h.nbr;
   if (h.cryP) S.cryP = h.cryP; if (h.cryMix) { S.cryMix = true; S.cryP = 50; }          // "Snow or snow/sleet mix" is one choice in the menu: the 50% snow level plus the mix
   // selects that do not depend on data
   const sb = $('#selBase');
@@ -3551,7 +3399,7 @@ async function boot() {
   getStack('hrrr', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); refreshTip(); if (S.relief) buildShade(); }).catch(() => getStack('rrfs', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); }).catch(() => {}));
   await render();
   hzInit();
-  pollTimer = setTimeout(pollManifest, anyBuilding() ? 2 * 60e3 : 5 * 60e3);
+  setInterval(pollManifest, 5 * 60e3);
   setInterval(() => { if (!document.hidden) updateRunInfo(); }, 60e3);
   document.addEventListener('visibilitychange', () => {          // a hidden tab neither animates nor polls; coming back checks for a new run at once
     if (document.hidden) { if (S.playing) stopPlay(); } else { pollManifest(); updateRunInfo(); }
@@ -3567,7 +3415,6 @@ function wire() {
   pick('#selW', (v) => { S.w = +v / 100; render(); saveHash(); hzUpdateSoon(); });
   pick('#selCry', (v) => { S.cryMix = v === 'mix'; S.cryP = v === 'mix' ? 50 : +v; render(); saveHash(); });
   pick('#selAccum', (v) => { S.accum = v; render(); saveHash(); });
-  pick('#selNbr', (v) => { S.nbr = +v; render(); saveHash(); });
   pick('#selRatio', (v) => { S.ratio = v; render(); saveHash(); });
   pick('#selBase', (v) => { setBase(v); render(); saveHash(); });
   pick('#selOpacity', (v) => { S.opacity = +v / 100; if (wx) wx.raster.style.opacity = S.opacity; saveHash(); });
@@ -3651,5 +3498,5 @@ function wire() {
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 // exposed for tests and for poking around in the console
-window.WX = { niceTicks, tickLabel, drawTimeAxis, lgTicks, gifExport, gifPalette, gifDrawLegend, gifCompose, gifGeom, drawCrystalLegend, GF, getMap: () => map, S, HZ, pollManifest, frameLabel, hzUpdate, hzWhere, hzCtx, hzGo, hzClearFocus, hzLayer: () => hzLayer, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
+window.WX = { niceTicks, tickLabel, drawTimeAxis, lgTicks, gifExport, gifPalette, gifDrawLegend, gifCompose, gifGeom, drawCrystalLegend, GF, getMap: () => map, S, HZ, hzUpdate, hzWhere, hzCtx, hzGo, hzClearFocus, hzLayer: () => hzLayer, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
 })();

@@ -982,7 +982,7 @@ def test_data_files_are_chunks_of_24_frames_and_the_page_loads_them_lazily():
     assert build.CHUNK == 24
     js = _js()
     assert "S.man.chunk" in js and "chunkOf(" in js
-    assert "stackKey(rid, key, c) + '.bin?v='" in js and "fileToken(rid, key, c)" in js
+    assert "'.bin?v='" in js and "ck + '.bin" in js
     assert "function getStack(model, key, fi = 0)" in js
 
 
@@ -1104,33 +1104,6 @@ console.log(JSON.stringify(Object.fromEntries(keys.map((k) => [k, rows(k)]))));"
     assert out["wchill"][0][0] > -40 and out["wchill"][3][0] < out["wchill"][0][0]
     # squall: rh 1 % is far too dry for any squall parameter
     assert all(v == 0 for r in out["snsq"] for v in r)
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-def test_a_blocks_snowfall_is_its_95th_percentile_so_a_few_spiky_cells_cannot_set_the_flag():
-    assert "const HZ_PCT = 0.95;" in _js()
-    out = _run_hazard("""
-// one 8 x 8 block (64 cells): at most 3 may be higher than its value
-const geo = hzMakeGeo(8, 8, 8, (i, j) => [40, -75]);
-const pct = (vals) => { const o = new Float32Array(1); hzBlockPct(o, Int32Array.from(vals), geo, 0, 100); return o[0]; };
-const cells = (n, v, base) => Array.from({ length: 64 }, (_, i) => (i < n ? v : base));
-const small = hzMakeGeo(5, 4, 8, (i, j) => [40, -75]);                       // one partial block of 20 cells: at most 1 may be higher
-const o2 = new Float32Array(1); hzBlockPct(o2, Int32Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 900]), small, 0, 100);
-const mid = hzMakeGeo(5, 3, 8, (i, j) => [40, -75]);                         // 15 cells: none may be higher, so the maximum
-const o4 = new Float32Array(1); hzBlockPct(o4, Int32Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 900]), mid, 0, 100);
-const tiny = hzMakeGeo(3, 1, 8, (i, j) => [40, -75]);                         // 3 cells: the maximum
-const o3 = new Float32Array(1); hzBlockPct(o3, Int32Array.from([5, 900, 7]), tiny, 0, 100);
-// the full scan: 9 in in one cell and 6 in in two others, 1 in elsewhere
-const NB = geo.NB, N = geo.N, M = { snow12: new Float32Array(NB), snowrate: new Float32Array(NB), snowtot: new Float32Array(NB) };
-const st = hzNewState(N);
-const S = Array.from({ length: 64 }, (_, i) => (i === 0 ? 90 : i < 3 ? 60 : 10)), L = Array(64).fill(10);       // liquid in 0.01 in, ratio 10:1
-hzProcessFrame(st, 0, { snow_le: fld(S, 0.01), slr: fld(L, 1) }, M, geo, snsqValue);
-console.log(JSON.stringify({ one: pct(cells(1, 900, 100)), three: pct(cells(3, 500, 100)), four: pct(cells(4, 500, 100)), spikePlusTwo: pct([900, 500, 500].concat(Array(61).fill(100))),
-  partial: o2[0], mid: o4[0], tiny: o3[0], scan: Array.from(M.snow12), rate: Array.from(M.snowrate) }));""")
-    assert out["one"] == 1 and out["three"] == 1                                # 1 or 3 cells above the rest do not move the block
-    assert out["four"] == 5 and out["spikePlusTwo"] == 1                        # 4 cells do (the 4th highest is 500); a spike and two more leave the 4th at the base
-    assert out["partial"] == pytest.approx(0.19) and out["mid"] == 9 and out["tiny"] == 9       # 20 cells allow one above, fewer than 20 none
-    assert out["scan"] == [pytest.approx(1.0)] and out["rate"] == [pytest.approx(1.0)]       # 9 in in one cell and 6 in in two are not the block's value: the 4th highest cell is the 1 in
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -1730,326 +1703,74 @@ def _fake_have(complete):
     return lambda model, c, fh: fh <= complete.get((model, c.day, c.hour), -1)
 
 
-# ---- build.py: runs, the stitched timeline, planning from the live site, and the files that are carried over
-def _fmt(c):
-    return c.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _run(cycle, n, planned, stamp="2026-12-02T14:00:00Z"):
-    return dict(cycle=cycle, n=n, planned=planned, created=stamp, cv=[stamp] * max(1, -(-n // build.CHUNK)))
-
-
-def _manifest(hrrr=None, rrfs=None, version=None, snd=False):
-    """A v3 manifest as the live site would serve it: {model: {run id: run}}."""
-    models = {}
-    for m, runs in (("hrrr", hrrr), ("rrfs", rrfs)):
-        if not runs:
-            continue
-        base = max(runs, key=lambda r: runs[r]["cycle"])
-        models[m] = dict(label=m.upper(), cycle=_fmt(runs[base]["cycle"]), base=base, frames=[], missing=[],
-                         runs={rid: dict(r, cycle=_fmt(r["cycle"])) for rid, r in runs.items()})
-    man = dict(version=version or build.FORMAT_VERSION, generated="2026-12-02T14:30:00Z", chunk=build.CHUNK, models=models)
-    if snd:
-        man["sounding"] = dict(step=4)
-    return man
-
-
-H06, H12, R06, R12 = _utc(2026, 12, 2, 6), _utc(2026, 12, 2, 12), _utc(2026, 12, 2, 6), _utc(2026, 12, 2, 12)
-
-
-def test_run_ids_and_the_runs_a_manifest_holds():
-    assert build.run_id("hrrr", H12) == "hrrr2026120212"
-    man = _manifest(hrrr={"hrrr2026120206": _run(H06, 49, 48), "hrrr2026120212": _run(H12, 5, 48)})
-    runs = build.runs_from_manifest(man, "hrrr")
-    assert runs["hrrr2026120212"]["cycle"] == H12 and runs["hrrr2026120212"]["n"] == 5
-    assert not build.is_complete(runs["hrrr2026120212"]) and build.is_complete(runs["hrrr2026120206"])
-    assert build.runs_from_manifest(man, "rrfs") == {} and build.runs_from_manifest(None, "hrrr") == {}
-
-
-def test_compose_frames_takes_each_hour_from_the_newest_run_that_has_it():
-    runs = {"hrrr2026120206": _run(H06, 49, 48), "hrrr2026120212": _run(H12, 3, 48)}
-    runs = {r: dict(v, cycle=v["cycle"]) for r, v in runs.items()}
-    fr = build.compose_frames(H12, runs)
-    assert [(r, h) for r, h, _ in fr[:4]] == [("hrrr2026120212", 0), ("hrrr2026120212", 1), ("hrrr2026120212", 2), ("hrrr2026120206", 9)]
-    assert fr[-1][:2] == ("hrrr2026120206", 48) and len(fr) == 3 + 40                  # the old run's f48 is valid at 12Z + 42 h
-    assert all(v == H12 + timedelta(hours=i) for i, (_, _, v) in enumerate(fr))      # frame i is valid i hours after the newest run's start
-    # a run that is complete leaves nothing for the one before it
-    runs["hrrr2026120212"]["n"] = 49
-    fr = build.compose_frames(H12, runs)
-    assert len(fr) == 49 and {r for r, _, _ in fr} == {"hrrr2026120212"}
-    # a model whose newest run has no hour 0 yet has no timeline from it, but the older run is still the whole page
-    assert len(build.compose_frames(H06, {"hrrr2026120206": _run(H06, 49, 48)})) == 49
-
-
-def test_trim_runs_drops_runs_the_timeline_no_longer_uses_and_keeps_at_most_max_runs():
-    runs = {"hrrr2026120206": _run(H06, 49, 48), "hrrr2026120212": _run(H12, 49, 48)}
-    kept, fr = build.trim_runs("hrrr2026120212", runs)
-    assert list(kept) == ["hrrr2026120212"] and len(fr) == 49
-    runs = {"hrrr2026120206": _run(H06, 49, 48), "hrrr2026120212": _run(H12, 10, 48)}
-    kept, _ = build.trim_runs("hrrr2026120212", runs)
-    assert set(kept) == set(runs)
-    many = {f"hrrr20261201{h:02d}": _run(_utc(2026, 12, 1, h), 49, 48) for h in (0, 6, 12, 18)}
-    many["hrrr2026120206"] = _run(H06, 3, 48)                                       # three unfinished runs at once are possible if builds fail for a day
-    many["hrrr2026120200"] = _run(_utc(2026, 12, 2, 0), 3, 48)
-    kept, _ = build.trim_runs("hrrr2026120206", many)
-    assert len(kept) <= build.MAX_RUNS and "hrrr2026120206" in kept
-
-
-def test_data_names_lists_every_file_the_frames_need():
-    runs = {"hrrr2026120206": _run(H06, 49, 48), "hrrr2026120212": _run(H12, 3, 48)}
-    fr = build.compose_frames(H12, runs)
-    names = build.data_names("hrrr2026120212", fr, True)
-    assert "hrrr2026120212.terrain.0.bin" in names and "hrrr2026120206.terrain.0.bin" not in names     # static fields: the newest run's only
-    assert "hrrr2026120212.t2m.0.bin" in names and "hrrr2026120206.t2m.0.bin" in names and "hrrr2026120206.t2m.2.bin" in names
-    assert "hrrr2026120212.snd.02.bin" in names and "hrrr2026120206.snd.09.bin" in names and "hrrr2026120206.snd.00.bin" not in names
-    assert not any(n.endswith(".snd.03.bin") and n.startswith("hrrr2026120212") for n in names)
-    assert not any(".snd." in n for n in build.data_names("hrrr2026120212", fr, False))
-
-
-def test_file_tokens_follow_the_chunk_and_a_static_field_follows_the_run():
-    run = dict(_run(H12, 30, 48, "T0"), cv=["T1", "T2"])
-    assert build.file_token(run, "hrrr2026120212.t2m.0.bin") == "T1" and build.file_token(run, "hrrr2026120212.t2m.1.bin") == "T2"
-    assert build.file_token(run, "hrrr2026120212.snd.07.bin") == "T0" and build.file_token(run, "hrrr2026120212.terrain.0.bin") == "T0"
-
-
-def _have_through(**last):
-    """have_hour for a made-up archive: keyword 'hrrr_2_12' = 'model_day_hour' -> last forecast hour published."""
-    table = {tuple(k.split("_")[:1]) + tuple(int(x) for x in k.split("_")[1:]): v for k, v in last.items()}
-    return lambda model, c, fh: fh <= table.get((model, c.day, c.hour), -1)
-
-
-NOW = _utc(2026, 12, 2, 14, 30)
-
-
-def test_plan_starts_the_newest_run_over_the_saved_complete_one(monkeypatch):
-    monkeypatch.setattr(build, "have_hour", _have_through(hrrr_2_12=5, hrrr_2_6=48))
-    live = {"hrrr2026120206": _run(H06, 49, 48)}
-    p = build.plan_model("hrrr", NOW, build.runs_from_manifest(_manifest(hrrr=live), "hrrr"), 18, 48)
-    assert p["base"] == "hrrr2026120212" and not p["classic"] and p["new_hours"] == [0, 1, 2, 3, 4, 5]
-    assert set(p["runs"]) == {"hrrr2026120206", "hrrr2026120212"} and p["runs"]["hrrr2026120206"]["n"] == 49
-    assert "later hours from the 06Z" in build.describe_plan(p)
-
-
-def test_plan_adds_only_the_hours_published_since(monkeypatch):
-    monkeypatch.setattr(build, "have_hour", _have_through(hrrr_2_12=10, hrrr_2_6=48))
-    live = {"hrrr2026120206": _run(H06, 49, 48), "hrrr2026120212": _run(H12, 6, 48)}
-    p = build.plan_model("hrrr", NOW, build.runs_from_manifest(_manifest(hrrr=live), "hrrr"), 18, 48)
-    assert p["new_hours"] == [6, 7, 8, 9, 10] and "adding f06-f10 to the f00-f05 already live" in build.describe_plan(p)
-    monkeypatch.setattr(build, "have_hour", _have_through(hrrr_2_12=5, hrrr_2_6=48))                  # nothing since
-    p = build.plan_model("hrrr", NOW, build.runs_from_manifest(_manifest(hrrr=live), "hrrr"), 18, 48)
-    assert p["base"] == "hrrr2026120212" and p["new_hours"] == []
-
-
-def test_plan_waits_for_a_few_hours_before_switching_to_a_new_run(monkeypatch):
-    monkeypatch.setattr(build, "have_hour", _have_through(hrrr_2_12=build.MIN_LIVE_HOURS - 2, hrrr_2_6=48))
-    live = {"hrrr2026120206": _run(H06, 49, 48)}
-    p = build.plan_model("hrrr", NOW, build.runs_from_manifest(_manifest(hrrr=live), "hrrr"), 18, 48)
-    assert p["base"] == "hrrr2026120206" and p["new_hours"] == [] and not p["classic"]               # the page stays on the complete run
-
-
-def test_plan_finishing_run_needs_no_fallback(monkeypatch):
-    monkeypatch.setattr(build, "have_hour", _have_through(hrrr_2_12=48))
-    live = {"hrrr2026120212": _run(H12, 40, 48)}
-    p = build.plan_model("hrrr", NOW, build.runs_from_manifest(_manifest(hrrr=live), "hrrr"), 18, 48)
-    assert p["base"] == "hrrr2026120212" and p["new_hours"] == list(range(40, 49)) and not p["classic"]
-
-
-def test_plan_with_nothing_complete_saved_builds_the_newest_complete_run_whole(monkeypatch):
-    monkeypatch.setattr(build, "have_hour", _have_through(hrrr_2_12=20, hrrr_2_6=48))
-    p = build.plan_model("hrrr", NOW, {}, 18, 48)                                                    # first deploy, or a format change
-    assert p["classic"] and p["base"] == "hrrr2026120206" and p["new_hours"] == list(range(49)) and p["runs"]["hrrr2026120206"]["n"] == 0
-    live = {"hrrr2026120212": _run(H12, 10, 48)}                                                     # an unfinished run is not a fallback
-    p = build.plan_model("hrrr", NOW, build.runs_from_manifest(_manifest(hrrr=live), "hrrr"), 18, 48)
-    assert p["classic"] and p["base"] == "hrrr2026120206"
-    monkeypatch.setattr(build, "have_hour", lambda *a: False)
-    assert build.plan_model("hrrr", NOW, {}, 18, 48) is None
-
-
-def test_plan_keeps_a_complete_run_that_is_already_live(monkeypatch):
-    monkeypatch.setattr(build, "have_hour", _have_through(hrrr_2_12=1, hrrr_2_6=48))
-    live = {"hrrr2026120206": _run(H06, 49, 48)}
-    p = build.plan_model("hrrr", NOW, build.runs_from_manifest(_manifest(hrrr=live), "hrrr"), 18, 48)
-    assert p["base"] == "hrrr2026120206" and p["new_hours"] == [] and p["runs"]["hrrr2026120206"]["n"] == 49
-
-
-def test_each_model_takes_its_own_newest_run(monkeypatch, capsys):
-    # 14:30Z on the 2nd: HRRR has finished 12Z, RRFS is still on 06Z
-    monkeypatch.setattr(build, "have_hour", _have_through(hrrr_2_12=48, hrrr_2_6=48, rrfs_2_6=84, rrfs_2_12=40))
+def test_each_model_takes_its_own_newest_complete_long_cycle(monkeypatch, capsys):
+    # 14:30Z on the 2nd: HRRR has finished 12Z, RRFS has not (it is still on 06Z)
+    monkeypatch.setattr(build, "have_hour", _fake_have({("hrrr", 2, 12): 48, ("hrrr", 2, 6): 48, ("rrfs", 2, 6): 84, ("rrfs", 2, 12): 40}))
     assert build.main(["--check", "--now", "202612021430"]) == 0
     out = capsys.readouterr().out
-    assert "hrrr: cycle 2026-12-02 12Z: building f00-f48" in out and "rrfs: cycle 2026-12-02 06Z: building f00-f84" in out and "different cycles" in out
-    monkeypatch.setattr(build, "have_hour", _have_through(hrrr_2_12=48, rrfs_2_12=84, rrfs_2_6=84, hrrr_2_6=48))
+    assert "hrrr: cycle 2026-12-02 12Z, forecast hours 0-48" in out and "rrfs: cycle 2026-12-02 06Z, forecast hours 0-84" in out
+    assert "different cycles" in out
+    # an hour later RRFS has finished too, and both are on 12Z
+    monkeypatch.setattr(build, "have_hour", _fake_have({("hrrr", 2, 12): 48, ("rrfs", 2, 12): 84, ("rrfs", 2, 6): 84, ("hrrr", 2, 6): 48}))
     build.main(["--check", "--now", "202612021530"])
     out = capsys.readouterr().out
     assert "hrrr: cycle 2026-12-02 12Z" in out and "rrfs: cycle 2026-12-02 12Z" in out and "different cycles" not in out
 
 
-def test_from_live_does_nothing_when_the_site_has_everything(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(build, "have_hour", _have_through(hrrr_2_12=48, rrfs_2_12=84, hrrr_2_6=48, rrfs_2_6=84))
-    man = _manifest(hrrr={"hrrr2026120212": _run(H12, 49, 48)}, rrfs={"rrfs2026120212": _run(R12, 85, 84)})
-    monkeypatch.setattr(build, "live_manifest", lambda url: man)
+def _manifest(hrrr, rrfs, generated, hrrr_last=48, rrfs_last=84, version=None):
+    fr = lambda c, last: [dict(fh=h, valid=(c + timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")) for h in range(last + 1)]
+    return dict(version=version or build.FORMAT_VERSION, generated=generated.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                models={"hrrr": dict(cycle=hrrr.strftime("%Y-%m-%dT%H:%M:%SZ"), frames=fr(hrrr, hrrr_last)),
+                        "rrfs": dict(cycle=rrfs.strftime("%Y-%m-%dT%H:%M:%SZ"), frames=fr(rrfs, rrfs_last))})
+
+
+def test_live_site_check_decides_between_skip_and_build():
+    now = _utc(2026, 12, 2, 16, 0)
+    want = {"hrrr": (_utc(2026, 12, 2, 12), list(range(49))), "rrfs": (_utc(2026, 12, 2, 12), list(range(85)))}
+    fresh = now - timedelta(minutes=20)
+    ok, why = build.live_is_current(_manifest(_utc(2026, 12, 2, 12), _utc(2026, 12, 2, 12), fresh), want, now)
+    assert ok, why                                                                                       # same cycles, every hour there: nothing to do
+    ok, why = build.live_is_current(_manifest(_utc(2026, 12, 2, 12), _utc(2026, 12, 2, 6), fresh), want, now)
+    assert not ok and "rrfs" in why                                                                      # RRFS 12Z has finished since: build
+    ok, _ = build.live_is_current(_manifest(_utc(2026, 12, 2, 6), _utc(2026, 12, 2, 12), fresh), want, now)
+    assert not ok                                                                                        # HRRR 12Z has finished since: build
+    assert not build.live_is_current(None, want, now)[0]                                                 # no site yet, or unreadable
+    assert not build.live_is_current(_manifest(_utc(2026, 12, 2, 12), _utc(2026, 12, 2, 12), fresh, version=1), want, now)[0]
+    only_h = {"hrrr": want["hrrr"]}
+    assert not build.live_is_current(_manifest(_utc(2026, 12, 2, 12), _utc(2026, 12, 2, 12), fresh), only_h, now)[0]    # the live site has a model that has no usable cycle now
+
+
+def test_a_short_live_run_is_retried_but_not_on_every_poll():
+    now = _utc(2026, 12, 2, 16, 0)
+    want = {"hrrr": (_utc(2026, 12, 2, 12), list(range(49))), "rrfs": (_utc(2026, 12, 2, 12), list(range(85)))}
+    short = lambda age: _manifest(_utc(2026, 12, 2, 12), _utc(2026, 12, 2, 12), now - timedelta(minutes=age), rrfs_last=40)
+    ok, why = build.live_is_current(short(10), want, now)
+    assert ok and "short" in why                                                                         # a build 10 min ago lost hours: do not rebuild on every 15-minute poll
+    ok, why = build.live_is_current(short(50), want, now)
+    assert not ok and "retrying" in why                                                                  # but after 45 min try again
+
+
+def test_skip_if_live_does_nothing_when_the_site_is_current(monkeypatch, tmp_path, capsys):
+    now = _utc(2026, 12, 2, 16, 0)
+    monkeypatch.setattr(build, "have_hour", _fake_have({("hrrr", 2, 12): 48, ("rrfs", 2, 12): 84}))
+    monkeypatch.setattr(build, "live_manifest", lambda url: _manifest(_utc(2026, 12, 2, 12), _utc(2026, 12, 2, 12), now - timedelta(minutes=5)))
     monkeypatch.setattr(build, "ProcessPoolExecutor", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not build")))
     gh = tmp_path / "out"
     monkeypatch.setenv("GITHUB_OUTPUT", str(gh))
-    assert build.main(["--now", "202612021600", "--from-live", "https://example.invalid/site", "--out", str(tmp_path / "d")]) == 0
-    assert "SKIP" in capsys.readouterr().out and gh.read_text() == "built=false\n" and not (tmp_path / "d").exists()
+    assert build.main(["--now", "202612021600", "--skip-if-live", "https://example.invalid/site", "--out", str(tmp_path / "d")]) == 0
+    assert "SKIP" in capsys.readouterr().out and gh.read_text() == "built=false\n"
+    assert not (tmp_path / "d").exists()
 
 
-def test_from_live_builds_when_a_model_has_new_hours(monkeypatch, capsys):
-    monkeypatch.setattr(build, "have_hour", _have_through(hrrr_2_12=48, rrfs_2_12=84, hrrr_2_6=48, rrfs_2_6=84))
-    man = _manifest(hrrr={"hrrr2026120212": _run(H12, 49, 48)}, rrfs={"rrfs2026120206": _run(R06, 85, 84), "rrfs2026120212": _run(R12, 30, 84)})
-    monkeypatch.setattr(build, "live_manifest", lambda url: man)
-    assert build.main(["--check", "--now", "202612021600", "--from-live", "https://example.invalid/site"]) == 0
-    out = capsys.readouterr().out
-    assert "SKIP" not in out and "hrrr: cycle 2026-12-02 12Z: nothing new" in out and "adding f30-f84" in out
-    # forcing a cycle by hand (a replay) or limiting hours (a test) never uses the live site
-    called = []
-    monkeypatch.setattr(build, "live_manifest", lambda url: called.append(url))
-    build.main(["--check", "--now", "202612021600", "--from-live", "https://x", "--hours", "0,1"])
-    assert not called and "SKIP" not in capsys.readouterr().out
-
-
-def test_a_site_in_another_format_or_without_models_is_not_a_starting_point(monkeypatch):
-    for bad in (_manifest(hrrr={"hrrr2026120212": _run(H12, 5, 48)}, version=2), dict(version=build.FORMAT_VERSION, models={}), None):
-        monkeypatch.setattr(build, "live_get_json", lambda base, name, timeout=30.0, bad=bad: bad)
-        assert build.live_manifest("https://x") is None
-    ok = _manifest(hrrr={"hrrr2026120212": _run(H12, 5, 48)})
-    monkeypatch.setattr(build, "live_get_json", lambda base, name, timeout=30.0: ok)
-    assert build.live_manifest("https://x") == ok
-
-
-def test_probe_counts_published_hours_from_where_the_run_stands(monkeypatch):
-    monkeypatch.setattr(build, "have_hour", _have_through(hrrr_2_12=20))
-    assert build.probe_hours("hrrr", H12, 0, 48) == 21 and build.probe_hours("hrrr", H12, 15, 48) == 6 and build.probe_hours("hrrr", H12, 21, 48) == 0
-    monkeypatch.setattr(build, "AVAIL_CAP", 5)                                                       # the testing cap
-    assert build.probe_hours("hrrr", H12, 0, 48) == 5
-
-
-def test_long_cycles_are_the_synoptic_ones_newest_first():
-    assert build.long_cycles(_utc(2026, 12, 2, 14, 30)) == [H12, H06, _utc(2026, 12, 2, 0)]
-    assert build.long_cycles(_utc(2026, 12, 2, 0, 5))[0] == _utc(2026, 12, 2, 0)
-
-
-def test_decode_codes_inverts_encode_codes_for_both_widths():
-    rng = np.random.default_rng(11)
-    for dt, mx in ((np.uint8, 255), (np.uint16, 65535)):
-        a = rng.integers(0, mx, (5, 7, 9)).astype(dt)
-        b = build.decode_codes(build.encode_codes(a), a.shape, dt)
-        assert b.dtype == dt and np.array_equal(a, b)
-        with pytest.raises(ValueError):
-            build.decode_codes(build.encode_codes(a), (6, 7, 9), dt)                                  # a file that does not hold what the manifest says
-
-
-def _codes(fh, shape=(5, 7)):
-    rng = np.random.default_rng(fh)
-    return {p.key: rng.integers(0, 250 if p.dtype == "u8" else 60000, shape).astype(np.uint8 if p.dtype == "u8" else np.uint16) for p in products.PRODUCTS}
-
-
-def test_appending_frames_to_a_run_gives_the_same_files_as_writing_them_at_once(tmp_path):
-    whole, parts = tmp_path / "whole", tmp_path / "parts"
-    whole.mkdir(), parts.mkdir()
-    frames = {fh: _codes(fh) for fh in range(30)}                                                    # chunk 0 is full, chunk 1 has 6 frames
-    run_a, files_a = dict(cycle=H12, n=0, planned=48, created=None, cv=[]), {}
-    build.append_frames(str(whole), "hrrr2026120212", run_a, frames, "T1", files_a)
-    run_b, files_b = dict(cycle=H12, n=0, planned=48, created=None, cv=[]), {}
-    build.append_frames(str(parts), "hrrr2026120212", run_b, {fh: frames[fh] for fh in range(10)}, "T1", files_b)
-    assert run_b["n"] == 10 and run_b["cv"] == ["T1"]
-    build.append_frames(str(parts), "hrrr2026120212", run_b, {fh: frames[fh] for fh in range(10, 26)}, "T2", files_b)      # crosses into chunk 1
-    assert run_b["n"] == 26 and run_b["cv"] == ["T2", "T2"]
-    build.append_frames(str(parts), "hrrr2026120212", run_b, {fh: frames[fh] for fh in range(26, 30)}, "T3", files_b)
-    assert run_b["n"] == 30 and run_b["cv"] == ["T2", "T3"] and run_b["created"] == "T1"             # chunk 0 was finished at T2 and has not changed since
-    assert files_a == files_b and sorted(p.name for p in whole.iterdir()) == sorted(p.name for p in parts.iterdir())
-    assert all((whole / n).read_bytes() == (parts / n).read_bytes() for n in files_a)
-    assert sum(1 for n in files_a if ".terrain." in n) == 1                                          # the static field is written with the first frame only
-    with pytest.raises(ValueError):
-        build.append_frames(str(parts), "hrrr2026120212", run_b, {fh: _codes(fh) for fh in range(31, 33)}, "T4", files_b)  # a gap
-
-
-def test_a_chunk_that_cannot_be_read_back_is_a_carry_error_not_a_bad_file(tmp_path):
-    frames = {fh: _codes(fh) for fh in range(6)}
-    run = dict(cycle=H12, n=0, planned=48, created=None, cv=[])
-    files = {}
-    build.append_frames(str(tmp_path), "hrrr2026120212", run, {fh: frames[fh] for fh in range(3)}, "T1", files)
-    (tmp_path / "hrrr2026120212.t2m.0.bin").write_bytes(b"not zlib")
-    with pytest.raises(build.CarryError):
-        build.append_frames(str(tmp_path), "hrrr2026120212", run, {fh: frames[fh] for fh in range(3, 6)}, "T2", files)
-
-
-def test_hourly_snow_differences_the_accumulation_across_the_start_of_an_increment():
-    snow = products.BY_KEY["asnow"]
-    cum = {fh: {"asnow_cum": np.full((2, 2), fh * 0.5, np.float32)} for fh in (3, 4, 5)}
-    build.hourly_snow(cum, np.full((2, 2), 1.0, np.float32))                                         # f02 had accumulated 1.0 in
-    deq = [float(np.unique(build.quantize(np.full((2, 2), 0.5, np.float32), snow))[0])]
-    assert all("asnow_cum" not in f and float(np.unique(f["asnow"])[0]) == deq[0] for f in cum.values())
-    cum = {fh: {"asnow_cum": np.full((2, 2), fh * 0.5, np.float32)} for fh in (3, 4)}
-    build.hourly_snow(cum, None)                                                                     # predecessor unreadable: the first hour is missing, not the whole accumulation
-    assert np.all(cum[3]["asnow"] == (255 if snow.dtype == "u8" else 65535)) and float(np.unique(cum[4]["asnow"])[0]) == deq[0]
-    f0 = {0: {"asnow_cum": np.zeros((2, 2), np.float32)}}
-    build.hourly_snow(f0, None)
-    assert float(np.unique(f0[0]["asnow"])[0]) == float(np.unique(build.quantize(np.zeros((2, 2), np.float32), snow))[0])
-
-
-class _Resp:
-    def __init__(self, status, body=b""):
-        self.status_code, self.content = status, body
-
-
-def _site(tmp_path, runs_by_model, tamper=None):
-    """A made-up live site: files on disk, the checksums that files.json holds for them, and the manifest."""
-    d = tmp_path / "live"
-    d.mkdir()
-    sums = {}
-    for m, runs in runs_by_model.items():
-        for rid, run in runs.items():
-            for name in build.data_names(rid, build.compose_frames(run["cycle"], {rid: run}), False):
-                blob = zlib.compress(name.encode())
-                (d / name).write_bytes(blob)
-                sums[name] = [len(blob), zlib.crc32(blob)]
-    if tamper:
-        (d / tamper).write_bytes(b"x" + (d / tamper).read_bytes())
-    return d, sums
-
-
-def test_carry_over_verifies_every_file_against_the_live_checksums(monkeypatch, tmp_path):
-    runs = {"hrrr2026120212": _run(H12, 3, 48)}
-    d, sums = _site(tmp_path, {"hrrr": runs}, tamper=None)
-    man = _manifest(hrrr=runs)
-    asked = []
-
-    def fake_http(method, url, **k):
-        asked.append(url)
-        name = url.split("/data/")[1].split("?")[0]
-        return _Resp(200, (d / name).read_bytes()) if (d / name).exists() else _Resp(404)
-
-    monkeypatch.setattr(build, "http", fake_http)
-    monkeypatch.setattr(build, "live_get_json", lambda base, name, timeout=30.0: sums if name == "files.json" else None)
-    out = tmp_path / "out"
-    out.mkdir()
-    want = {"hrrr2026120212.t2m.0.bin", "hrrr2026120212.terrain.0.bin"}
-    got = build.carry_over("https://x", man, want, str(out))
-    assert set(got) == want and all((out / n).read_bytes() == (d / n).read_bytes() for n in want)
-    assert all("?v=T" not in u and "?v=2026-12-02T14:00:00Z" in u for u in asked)                  # each file is asked for under its own version
-    (d / "hrrr2026120212.t2m.0.bin").write_bytes(b"changed on the site")
-    with pytest.raises(build.CarryError, match="checksum"):
-        build.carry_over("https://x", man, want, str(out))
-    with pytest.raises(build.CarryError, match="not on the live site"):
-        build.carry_over("https://x", man, {"hrrr2026120212.nothing.0.bin"}, str(out))
-    monkeypatch.setattr(build, "live_get_json", lambda base, name, timeout=30.0: None)
-    with pytest.raises(build.CarryError, match="files.json"):
-        build.carry_over("https://x", man, want, str(out))
-
-
-def test_manifest_lists_each_run_and_marks_the_hours_filled_in_from_an_earlier_one():
-    runs = {"hrrr2026120206": _run(H06, 49, 48), "hrrr2026120212": _run(H12, 3, 48)}
-    fr = build.compose_frames(H12, runs)
-    man = build.build_manifest({"hrrr": ("hrrr2026120212", runs, fr)}, (0, 10, 0, 10), NOW, None)
-    mi = man["models"]["hrrr"]
-    assert man["version"] == build.FORMAT_VERSION and mi["base"] == "hrrr2026120212" and mi["cycle"] == "2026-12-02T12:00:00Z"
-    assert mi["runs"]["hrrr2026120212"]["n"] == 3 and mi["runs"]["hrrr2026120206"]["planned"] == 48 and "sounding" not in man
-    assert mi["frames"][0] == dict(fh=0, valid="2026-12-02T12:00:00Z")                               # the newest run's hours carry no run
-    assert mi["frames"][3] == dict(fh=9, valid="2026-12-02T15:00:00Z", run="hrrr2026120206")
-    assert len(mi["frames"]) == len(fr) == 43
-    json.dumps(man)
+def test_skip_if_live_still_builds_for_a_newer_cycle(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(build, "have_hour", _fake_have({("hrrr", 2, 12): 48, ("rrfs", 2, 12): 84, ("rrfs", 2, 6): 84, ("hrrr", 2, 6): 48}))
+    monkeypatch.setattr(build, "live_manifest", lambda url: _manifest(_utc(2026, 12, 2, 6), _utc(2026, 12, 2, 6), _utc(2026, 12, 2, 10)))
+    assert build.main(["--check", "--now", "202612021600", "--skip-if-live", "https://example.invalid/site"]) == 0
+    assert "BUILD" in capsys.readouterr().out
+    # forcing a cycle by hand (a replay) or limiting hours (a test) never skips
+    monkeypatch.setattr(build, "live_manifest", lambda url: _manifest(_utc(2026, 12, 2, 12), _utc(2026, 12, 2, 12), _utc(2026, 12, 2, 15)))
+    build.main(["--check", "--now", "202612021600", "--skip-if-live", "https://x", "--hours", "0,1"])
+    assert "SKIP" not in capsys.readouterr().out
 
 
 class _Inline:
@@ -2071,7 +1792,7 @@ class _Inline:
 
 
 def _run_build_with(monkeypatch, tmp_path, fail_until):
-    """Run main() for a 12-hour HRRR run in which hour 5 fails `fail_until` times.  Returns (exit code, hours that reached the writer)."""
+    """Run main() for a 12-hour HRRR run in which hour 5 fails `fail_until` times.  Returns (exit code, hours that reached write_dataset)."""
     calls, written = {}, {}
 
     def worker(t):
@@ -2081,17 +1802,11 @@ def _run_build_with(monkeypatch, tmp_path, fail_until):
             return m, fh, None, "ConnectionError: reset"
         return m, fh, {"asnow_cum": np.zeros((1, 1), np.float32)}, "0.0s"
 
-    def append(out, rid, run, frames, stamp, files, workers=4):
-        written["hours"] = sorted(frames)
-        run["n"] += len(frames)
-        run["created"], run["cv"] = stamp, [stamp]
-        return False
-
     monkeypatch.setattr(build, "ProcessPoolExecutor", _Inline)
     monkeypatch.setattr(build, "_worker", worker)
     monkeypatch.setattr(build.time, "sleep", lambda s: None)
     monkeypatch.setattr(build, "pick_cycle", lambda m, now, short, long, override=None, back=14: (_utc(2026, 12, 2, 12), list(range(13))))
-    monkeypatch.setattr(build, "append_frames", append)
+    monkeypatch.setattr(build, "write_dataset", lambda out, results, cycles, dom, now: written.update(hours=sorted(results["hrrr"])) or ({}, {}))
     rc = build.main(["--models", "hrrr", "--out", str(tmp_path / "d"), "--now", "202612021600"])
     return rc, written.get("hours"), calls
 
@@ -2106,25 +1821,22 @@ def test_an_hour_that_never_comes_cuts_the_run_there_with_a_warning(monkeypatch,
     rc, hours, calls = _run_build_with(monkeypatch, tmp_path, fail_until=99)
     out = capsys.readouterr().out
     assert rc == 0 and hours == [0, 1, 2, 3, 4]                                  # a hole would make accumulated products wrong, so the run stops before it
-    assert calls[5] == build.RETRY_PASSES + 1 and "::warning::hrrr 2026-12-02 12Z: built f00-f04 of f00-f12" in out
-    man = json.loads((tmp_path / "d" / "manifest.json").read_text())
-    assert man["models"]["hrrr"]["runs"]["hrrr2026120212"]["n"] == 5 and len(man["models"]["hrrr"]["frames"]) == 5
+    assert calls[5] == build.RETRY_PASSES + 1 and "::warning::hrrr 2026-12-02 12Z is short: built f00-f04 of f00-f12" in out
 
 
-def test_schedule_polls_only_in_the_hours_after_each_synoptic_cycle():
+def test_schedule_polls_the_windows_when_long_runs_finish_and_every_hour():
     import yaml
     wf = yaml.safe_load((HERE / ".github/workflows/update.yml").read_text())
     crons = [c["cron"] for c in wf[True]["schedule"]]                            # PyYAML reads the key `on` as True
-    assert len(crons) == 1                                                       # no hourly polling outside the cycle windows
-    poll = crons[0].split()
+    assert "17 * * * *" in crons                                                 # the hourly safety net stays
+    poll = [c for c in crons if c != "17 * * * *"][0].split()
     minutes, hours = [int(x) for x in poll[0].split(",")], set()
     for part in poll[1].split(","):
         a, _, b = part.partition("-")
         hours |= set(range(int(a), int(b or a) + 1))
-    assert 0 not in minutes and len(minutes) <= 2                                # never on the congested :00, at most every 30 min
-    for cyc in (0, 6, 12, 18):                                                   # f00 is out about 1 h after the cycle, HRRR f48 about 2 h, RRFS f84 about 3.4 h
-        assert {(cyc + 1) % 24, (cyc + 2) % 24, (cyc + 3) % 24, (cyc + 4) % 24} <= hours
-    assert hours == {(c + k) % 24 for c in (0, 6, 12, 18) for k in (1, 2, 3, 4)}
+    assert max(b - a for a, b in zip(minutes, minutes[1:])) <= 15 and 0 not in minutes     # every 15 min or better, never on the congested :00
+    for cyc in (0, 6, 12, 18):                                                   # HRRR f48 is out about 2 h after the cycle, RRFS f84 about 3.4 h; both must fall in a polled hour
+        assert {(cyc + 2) % 24, (cyc + 3) % 24, (cyc + 4) % 24} <= hours
 
 
 def test_deploy_runs_only_when_something_was_built():
@@ -2134,7 +1846,7 @@ def test_deploy_runs_only_when_something_was_built():
     assert wf["jobs"]["deploy"]["if"] == "needs.build.outputs.built == 'true'"
     steps = {s.get("id") or s.get("name"): s for s in wf["jobs"]["build"]["steps"]}
     assert steps["Assemble site"]["if"] == "steps.build.outputs.built == 'true'"
-    assert "--from-live" in steps["build"]["run"] and "SITE_URL:+" in steps["build"]["run"]       # only scheduled runs have a site URL, so a push or manual run always builds
+    assert "--skip-if-live" in steps["build"]["run"] and "SITE_URL:+" in steps["build"]["run"]       # only scheduled runs have a site URL, so a push or manual run always builds
     assert steps["site"]["if"] == "github.event_name == 'schedule'"
 
 
@@ -2142,148 +1854,15 @@ def test_deploy_runs_only_when_something_was_built():
 def test_legend_names_the_two_runs_only_when_totals_were_aligned():
     js = _js()
     fn = lambda n: re.search(rf"function {n}\(.*?\n}}\n", js, re.S).group(0)
-    cn = lambda n: re.search(rf"const {n} = .*?;\n", js).group(0)
     prog = """
 const MODELS = ['hrrr', 'rrfs'], MLABEL = { hrrr: 'HRRR', rrfs: 'RRFS' }, CAT_KINDS = new Set(['type']);
-const run = (c, n, planned) => ({ cycle: c, n, planned });
-const S = { mode: 'blend', accum: 'run', ti: 0, times: [], idx: { hrrr: new Map(), rrfs: new Map() }, man: { models: {
-  hrrr: { cycle: '2026-12-02T12:00:00Z', base: 'hrrr2026120212', runs: { hrrr2026120212: run('2026-12-02T12:00:00Z', 49, 48) }, frames: [{ fh: 0 }, { fh: 48 }] },
-  rrfs: { cycle: '2026-12-02T06:00:00Z', base: 'rrfs2026120206', runs: { rrfs2026120206: run('2026-12-02T06:00:00Z', 85, 84) }, frames: [{ fh: 0 }, { fh: 84 }] } } } };
-""" + fn("zhour") + fn("cycleLabel") + cn("runInfo") + fn("frameLabel") + cn("buildState") + cn("frameAt") + fn("coverageNote") + """
+const S = { mode: 'blend', accum: 'run', man: { models: {
+  hrrr: { cycle: '2026-12-02T12:00:00Z', frames: [{ fh: 0 }, { fh: 48 }] },
+  rrfs: { cycle: '2026-12-02T06:00:00Z', frames: [{ fh: 0 }, { fh: 84 }] } } } };
+""" + fn("zhour") + fn("cycleLabel") + fn("coverageNote") + """
 const f = (al) => Object.assign(new Float32Array(1), { aligned: al });
 const note = (H, R) => coverageNote({ kind: 'scalar', avail: { hrrr: true, rrfs: true }, H, R }, { kind: 'precip' });
 console.log(JSON.stringify({ aligned: note(f(false), f(true)), plain: note(f(false), f(false)) }));"""
     out = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
     assert "HRRR 12Z 12/2, RRFS 06Z 12/2" in out["aligned"] and "later run's start, 12Z 12/2" in out["aligned"]
     assert out["plain"] == ""                                                    # nothing extra when the windows were not changed
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-def test_viewer_resolves_stitched_frames_to_files_and_labels_the_filled_in_hours():
-    js = _js()
-    cn = lambda n: re.search(rf"const {n} = .*?;\n", js).group(0)
-    fn = lambda n: re.search(rf"function {n}\(.*?\n}}\n", js, re.S).group(0)
-    prog = """
-const MLABEL = { hrrr: 'HRRR', rrfs: 'RRFS' };
-const S = { pby: { t2m: { key: 't2m' }, terrain: { key: 'terrain', static: true } }, man: { chunk: 24, generated: 'G', models: { hrrr: { base: 'hrrr2026120212',
-  runs: { hrrr2026120206: { cycle: '2026-12-02T06:00:00Z', n: 49, planned: 48, created: 'C06', cv: ['a', 'b', 'c'] }, hrrr2026120212: { cycle: '2026-12-02T12:00:00Z', n: 3, planned: 48, created: 'C12', cv: ['d'] } },
-  frames: [{ fh: 0 }, { fh: 1 }, { fh: 2 }, { fh: 33, run: 'hrrr2026120206' }, { fh: 9, run: 'hrrr2026120212' }] } } } };
-const productSpec = (k) => S.pby[k];
-""" + cn("srcOf") + cn("runInfo") + cn("chunkOf") + cn("fileToken") + cn("stackKey") + fn("frameLabel") + cn("buildState") + """
-const spec = productSpec('t2m');
-const out = {
-  a: srcOf('hrrr', 1), b: srcOf('hrrr', 3), none: srcOf('hrrr', 9), noModel: srcOf('rrfs', 0),
-  chunkB: chunkOf(spec, srcOf('hrrr', 3).fh), keyB: stackKey('hrrr2026120206', 't2m', chunkOf(spec, 33)),
-  tokNew: fileToken('hrrr2026120212', 't2m', 0), tokOld: fileToken('hrrr2026120206', 't2m', 1), tokStatic: fileToken('hrrr2026120212', 'terrain', 0), tokSnd: fileToken('hrrr2026120206', 'snd', 0),
-  l0: frameLabel('hrrr', 1), l3: frameLabel('hrrr', 3), bs: buildState('hrrr'), staticChunk: chunkOf(productSpec('terrain'), 40),
-};
-console.log(JSON.stringify(out));"""
-    o = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
-    assert o["a"] == {"rid": "hrrr2026120212", "fh": 1} and o["b"] == {"rid": "hrrr2026120206", "fh": 33} and o["none"] is None and o["noModel"] is None
-    assert o["chunkB"] == 1 and o["keyB"] == "hrrr2026120206.t2m.1"                                  # a filled-in hour is read from the older run's own chunk
-    assert (o["tokNew"], o["tokOld"], o["tokStatic"], o["tokSnd"]) == ("d", "b", "C12", "C06")
-    assert o["l0"] == "HRRR f01" and o["l3"] == "HRRR 06Z f33" and o["staticChunk"] == 0
-    assert o["bs"] == {"n": 3, "last": 48, "done": False, "filler": True}
-
-
-# ---------------------------------------------------------------------------------------------------------------------------------- exceedance probabilities
-def _prob_js(body, extra=""):
-    """The neighborhood mean and the probability field of app.js, with the globals they use stubbed, followed by a test body that prints JSON."""
-    js = _js()
-    nep = re.search(r"function nepMean\(.*?\n}\n", js, re.S).group(0)
-    prob = re.search(r"async function probField\(.*?\n}\n", js, re.S).group(0)
-    return "const S = { pby: {}, nbr: 40 }; const G = { N: 0, nx: 0, ny: 0, dx: 3000 };\n" + nep + "const nbrCells = () => S.nbr * 1000 / G.dx;\n" + prob + extra + body
-
-
-def _run_prob(body, extra=""):
-    return json.loads(subprocess.run(["node", "-e", _prob_js(body, extra)], capture_output=True, text=True, check=True).stdout)
-
-
-def test_probability_products_cover_the_requested_thresholds_with_colorbrewer_ramps():
-    js = _js()
-    assert "const PROB_QPF = [0.01, 0.1, 0.25, 0.5, 1, 2, 4, 6, 8, 10, 12];" in js
-    assert "const PROB_SNOW = [0.1, 0.5, 1, 2, 4, 6, 8, 10, 12, 18, 24, 36, 48];" in js
-    assert "const PROB_BREAKS = [5, 10, 20, 30, 40, 50, 60, 70, 80, 90];" in js
-    assert "const NBR_KM = [0, 15, 25, 40, 60, 100];" in js
-    # the two ramps are ColorBrewer's 9-class YlGnBu and BuPu less the near-white first class
-    assert "RAMPS.ProbQPF = RAMPS.YlGnBu.slice(1);" in js and "RAMPS.ProbSnow = RAMPS.BuPu.slice(1);" in js
-    assert "YlGnBu: ['#ffffd9', '#edf8b1', '#c7e9b4', '#7fcdbb', '#41b6c4', '#1d91c0', '#225ea8', '#253494', '#081d58']" in js
-    assert "BuPu: ['#f7fcfd', '#e0ecf4', '#bfd3e6', '#9ebcda', '#8c96c6', '#8c6bb1', '#88419d', '#810f7c', '#4d004b']" in js
-    keys = [g[0] for g in products.GROUPS]
-    assert "qpfprob" in keys and "snowprob" in keys and keys.index("qpfprob") == keys.index("snoww") + 1
-    assert "const PROB_GROUPS = [['qpfprob'" in js                        # an older manifest without the groups still gets them in the menu
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-def test_probability_products_register_one_product_per_threshold():
-    js = _js()
-    start = js.index("const VIRTUAL = [")
-    prog = ("const clamp = (x, a, b) => Math.min(b, Math.max(a, x)); const snowBy = (m) => [{ key: 'snow_le', mult: m }]; const SNOW_METHODS = [1, 2, 3, 4, 5, 6];\n"
-            "const VIRTUAL = [];\n" + js[js.index("const PROB_QPF"):js.index("const PROB_GROUPS")] +
-            "console.log(JSON.stringify(VIRTUAL.map((v) => ({ key: v.key, label: v.label, group: v.group, first: !!v.first, after: v.after, thr: v.thr, n: v.members.length, ramp: v.ramp }))));")
-    out = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
-    q = [o for o in out if o["group"] == "qpfprob"]
-    s = [o for o in out if o["group"] == "snowprob"]
-    assert [o["thr"] for o in q] == [0.01, 0.1, 0.25, 0.5, 1, 2, 4, 6, 8, 10, 12]
-    assert [o["thr"] for o in s] == [0.1, 0.5, 1, 2, 4, 6, 8, 10, 12, 18, 24, 36, 48]
-    assert len({o["key"] for o in out}) == 24
-    assert all(o["n"] == 1 and o["ramp"] == "ProbQPF" for o in q) and all(o["n"] == 6 and o["ramp"] == "ProbSnow" for o in s)
-    assert [o["first"] for o in q].count(True) == 1 and q[0]["first"] and s[0]["first"]
-    assert q[3]["after"] == q[2]["key"] and s[5]["after"] == s[4]["key"]
-    assert q[0]["key"] == "v_pq_0p01" and s[0]["key"] == "v_ps_0p1"
-    assert "≥ 0.25 in" in q[2]["label"] and "≥ 48 in" in s[-1]["label"]
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-def test_neighborhood_mean_matches_a_brute_force_disk_average_including_the_edges():
-    out = _run_prob("""
-let seed = 7; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
-const nx = 23, ny = 17, f = new Float32Array(nx * ny).map(() => (rnd() < 0.3 ? Math.round(rnd() * 6) / 6 : 0));
-const brute = (r) => { const o = new Float32Array(nx * ny); for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { let s = 0, n = 0;
-  for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { if (dx * dx + dy * dy > r * r + 1e-9) continue; const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= nx || yy >= ny) continue; s += f[yy * nx + xx]; n++; }
-  o[y * nx + x] = 100 * s / n; } return o; };
-const maxd = (a, b) => a.reduce((m, v, i) => Math.max(m, Math.abs(v - b[i])), 0);
-const zero = nepMean(new Float32Array(nx * ny), nx, ny, 5), one = new Float32Array(nx * ny); one[5 * nx + 5] = 1;
-const spot = nepMean(one, nx, ny, 3);
-console.log(JSON.stringify({ d1: maxd(nepMean(f, nx, ny, 1), brute(1)), d3: maxd(nepMean(f, nx, ny, 3), brute(3)), d7: maxd(nepMean(f, nx, ny, 7), brute(7)),
-  point: maxd(nepMean(f, nx, ny, 0), f.map((v) => v * 100)), zero: Math.max(...zero), spotAt: spot[5 * nx + 5], spotFar: spot[5 * nx + 9], spotNear: spot[5 * nx + 7], count: Array.from(spot).filter((v) => v > 0).length }));
-""")
-    assert out["d1"] < 1e-3 and out["d3"] < 1e-3 and out["d7"] < 1e-3         # disks cut by the edge average over the cells they have
-    assert out["point"] == 0 and out["zero"] == 0                              # no neighborhood: the field itself, in percent
-    assert out["count"] == 29                                                   # a radius-3 disk is 29 cells
-    assert out["spotAt"] == pytest.approx(100 / 29, rel=1e-4) and out["spotNear"] == pytest.approx(100 / 29, rel=1e-4) and out["spotFar"] == 0
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-def test_probability_is_the_share_of_members_reaching_the_threshold_and_ignores_missing_ratio_products():
-    extra = """
-const nx = 6, ny = 4; G.N = nx * ny; G.nx = nx; G.ny = ny;
-const windowFrames = () => ({ frames: [1, 2], truncated: false, ended: true, aligned: false });
-const stacksOf = async () => {};
-// member k (its multiplier) gives k inches at cell 0 and cell 1, nothing elsewhere; the last member (mult 'asnow') gives 0.09995 at cell 1
-const accumulate = async (model, parts) => { const o = new Float32Array(G.N), m = parts[0].mult; o[0] = typeof m === 'number' ? m : 0; o[1] = typeof m === 'number' ? m : 0.09995; if (typeof m === 'string') o.ended = true; return o; };
-"""
-    out = _run_prob("""
-S.pby = { snow_le: 1, slr: 1, slr_cobb: 1, slr_kakq: 1, asnow: 1, qpf: 1 }; S.nbr = 0;
-const six = [1, 2, 3, 4, 5, 'slr'].map((m) => [{ key: 'snow_le', mult: m }]);
-const spec = (thr, members) => ({ thr, members });
-(async () => {
-  const a = await probField(spec(3, six), 'hrrr', 0);                    // 3, 4 and 5 reach 3 in: 3 of 6 members at cell 0
-  const b = await probField(spec(6, six), 'hrrr', 0);                    // nobody does
-  const c = await probField(spec(1, six), 'hrrr', 0);                    // all but the string-multiplier member (0) at cell 0; cell 1 has 0.09995 from it: not yet 1
-  const d = await probField(spec(0.1, [[{ key: 'snow_le', mult: 'slr' }]]), 'hrrr', 0);   // 0.09995 is within the 1e-4 tolerance of 0.1, so it counts
-  delete S.pby.slr_cobb; delete S.pby.slr;
-  const e = await probField(spec(3, [[{ key: 'snow_le', mult: 3 }], [{ key: 'snow_le', mult: 'slr_cobb' }], [{ key: 'snow_le', mult: 'slr' }]]), 'hrrr', 0);   // only the fixed ratio is usable: 1 of 1
-  const f = await probField(spec(1, [[{ key: 'snow_le', mult: 'slr' }]]), 'hrrr', 0);   // no usable member at all
-  S.nbr = 9;                                                              // 3 cell radius on a 6 x 4 grid
-  const g = await probField(spec(3, six), 'hrrr', 0);
-  console.log(JSON.stringify({ a: [a[0], a[1], a[2]], b: b[0], c: [c[0], c[1]], d: d[1], ended: a.ended, e: e[0], f, gmax: Math.max(...g), gcell: g[0] }));
-})();
-""", extra)
-    assert out["a"] == [pytest.approx(50), pytest.approx(50), 0]
-    assert out["b"] == 0
-    assert out["c"] == [pytest.approx(500 / 6), pytest.approx(500 / 6)]
-    assert out["d"] == pytest.approx(100)
-    assert out["ended"] is True
-    assert out["e"] == pytest.approx(100) and out["f"] is None
-    assert 0 < out["gcell"] <= out["gmax"] <= 100
