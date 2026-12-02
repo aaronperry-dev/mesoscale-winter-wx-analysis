@@ -15,8 +15,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import multiprocessing
 import os
-import re
 import sys
 import time
 import zlib
@@ -36,7 +36,10 @@ MARGIN = 30                                                      # extra cells r
 SHORT_FHR = 18                                                   # every cycle runs to 18 h
 LONG_FHR = dict(hrrr=48, rrfs=84)                                # 00/06/12/18Z cycles go on: HRRR to 48 h, deterministic RRFS to 84 h (the 60 h figure is the REFS ensemble)
 CHUNK = 24                                                       # frames per data file: the page downloads only the days it is showing
-FORMAT_VERSION = 2                                               # 2: every product is stored as {model}.{key}.{chunk}.bin, CHUNK frames a file
+FORMAT_VERSION = 3                                               # 3: files belong to a run ({run}.{key}.{chunk}.bin) and a model's timeline can be stitched from several runs (see compose_frames)
+ZLEVEL = 6                                                       # zlib level of every data file. Level 9 took ten times as long as 6 for files only 5 percent smaller (measured on real frames)
+MIN_LIVE_HOURS = 3                                               # a new run goes on the page once it has this many hours, and grows from there as hours are published
+MAX_RUNS = 3                                                     # runs one model's timeline may be stitched from (the newest, the run still being finished before it, the last complete one)
 SND_STEP = 4                                                     # model soundings are stored on every 4th grid point (12 km) to keep the files small
 RETRY_PASSES, RETRY_WAIT_S = 2, 20                               # forecast hours that fail to download or decode are tried again this many times, after this pause
 
@@ -376,40 +379,207 @@ def pick_cycle(model, now, short, long, override=None, back=14):
     return None, []
 
 
-def live_manifest(base_url: str, timeout: float = 30.0):
-    """The manifest of the site that is deployed now, or None if it cannot be read (first deploy, site down, not JSON)."""
+# ------------------------------------------------------------------------------------------------------ runs, and the live site as saved state
+# The files of the page belong to *runs*: {run}.{key}.{chunk}.bin, run = model + cycle (hrrr2026120212).  A model's timeline is composed by valid time from the newest
+# run that has each hour.  While a new run is still being published its hours replace the previous run's one by one, the previous complete run filling the later
+# hours until the new one catches up, so the page never loses hours when a new run starts, or stalls.  A finished chunk file never changes again, which makes the
+# deployed site a cache: the next poll downloads the manifest, builds only the hours NOAA has published since, and re-encodes only the chunk they fall in.
+class CarryError(RuntimeError):
+    """The live site's data could not be reused as it is; the caller rebuilds from NOAA instead."""
+
+
+def run_id(model: str, cycle: datetime) -> str:
+    return f"{model}{cycle:%Y%m%d%H}"
+
+
+def parse_time(s: str) -> datetime:
+    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def runs_from_manifest(man, model: str) -> dict:
+    """The runs a manifest holds for a model: {run id: {cycle (datetime), n (frames built), planned (last forecast hour), created, cv (version of each chunk file)}}."""
+    mi = ((man or {}).get("models") or {}).get(model)
+    if not mi or not mi.get("runs"):
+        return {}
+    return {rid: dict(r, cycle=parse_time(r["cycle"]), cv=list(r.get("cv", []))) for rid, r in mi["runs"].items()}
+
+
+def is_complete(run: dict) -> bool:
+    return run["n"] >= run["planned"] + 1
+
+
+def compose_frames(base_cycle: datetime, runs: dict) -> list:
+    """[(run id, forecast hour of that run, valid time)] for a model's timeline.  Frame i is valid base + i hours and comes from the newest run that has built it,
+    so index == hours since the newest run's start, and the timeline runs on until no run has the next hour."""
+    order = sorted(runs, key=lambda r: runs[r]["cycle"], reverse=True)
+    frames = []
+    while True:
+        valid = base_cycle + timedelta(hours=len(frames))
+        for rid in order:
+            fh = int((valid - runs[rid]["cycle"]).total_seconds() // 3600)
+            if 0 <= fh < runs[rid]["n"]:
+                frames.append((rid, fh, valid))
+                break
+        else:
+            return frames
+
+
+def trim_runs(base_rid: str, runs: dict):
+    """Drop runs the timeline does not use (a finished run covers everything the one before it did), and the oldest when more than MAX_RUNS remain.
+    Returns (runs, frames)."""
+    runs = dict(runs)
+    while True:
+        frames = compose_frames(runs[base_rid]["cycle"], runs)
+        used = {rid for rid, _, _ in frames}
+        for rid in [r for r in runs if r not in used and r != base_rid]:
+            del runs[rid]
+        if len(runs) <= MAX_RUNS:
+            return runs, frames
+        del runs[min(runs, key=lambda r: runs[r]["cycle"])]
+
+
+def data_names(base_rid: str, frames: list, has_snd: bool) -> set:
+    """Every data file the frames need: a file per product for each (run, chunk) they touch, a sounding per frame, and the static products of the base run."""
+    names = {f"{rid}.{p.key}.{fh // CHUNK}.bin" for rid, fh, _ in frames for p in PRODUCTS if not p.static}
+    names |= {f"{base_rid}.{p.key}.0.bin" for p in PRODUCTS if p.static}
+    if has_snd:
+        names |= {f"{rid}.snd.{fh:02d}.bin" for rid, fh, _ in frames}
+    return names
+
+
+def file_token(run: dict, name: str) -> str:
+    """The ?v= of a data file, as the page computes it: a chunk file's own version; a sounding's or a static field's, the run's (written once, never changed)."""
+    _, key, idx = name[:-4].split(".")
+    if key == "snd" or BY_KEY[key].static:
+        return run["created"]
+    return run["cv"][int(idx)]
+
+
+def live_get_json(base_url: str, name: str, timeout: float = 30.0):
+    """data/{name} of the deployed site, or None.  The query string defeats the CDN's 10-minute cache, which would otherwise show the build the previous deploy."""
     try:
-        r = session().get(base_url.rstrip("/") + "/data/manifest.json", timeout=timeout, headers={"Cache-Control": "no-cache"})
+        r = session().get(f"{base_url.rstrip('/')}/data/{name}?cb={int(time.time())}", timeout=timeout, headers={"Cache-Control": "no-cache"})
         return r.json() if r.status_code == 200 else None
-    except Exception:                                # noqa: BLE001 - any failure just means "build"
+    except Exception:                                # noqa: BLE001 - any failure just means "no live state"
         return None
 
 
-def live_is_current(man, cycles: dict, now: datetime, retry_after_min: int = 45):
-    """Does the deployed site already hold the cycles `cycles` ({model: (cycle, hours)}) would build?  Returns (current, reason).
-
-    A model counts as current when the live manifest has the same cycle, every planned hour is there and none was dropped.  A model whose
-    cycle matches but is short of hours (a failed download) is rebuilt only once the live data is `retry_after_min` old, so one hour that never
-    publishes cannot trigger a rebuild on every poll."""
+def live_manifest(base_url: str):
+    """The manifest of the site that is deployed now, if it is one this build can continue from (same format, has models); otherwise None."""
+    man = live_get_json(base_url, "manifest.json")
     if not man or man.get("version") != FORMAT_VERSION or not man.get("models"):
-        return False, "no readable live manifest"
-    try:
-        age_min = (now - datetime.strptime(man["generated"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)).total_seconds() / 60
-    except Exception:                                # noqa: BLE001
-        return False, "live manifest has no usable time"
-    for m, (c, hrs) in cycles.items():
-        mi = man["models"].get(m)
-        if not mi or mi.get("cycle") != _fmt_time(c):
-            return False, f"{m}: live site has {mi.get('cycle') if mi else 'no data'}, newest complete is {_fmt_time(c)}"
-        have = [f["fh"] for f in mi.get("frames", [])]          # a built run is contiguous from f00, so a full run equals the planned hours
-        if have != hrs:
-            if age_min >= retry_after_min:
-                return False, f"{m}: live {_fmt_time(c)} run has {len(have)} of {len(hrs)} hours; retrying"
-            return True, f"{m}: live {_fmt_time(c)} run is short ({len(have)} of {len(hrs)} hours) but only {age_min:.0f} min old; waiting"
-    gone = [m for m in man["models"] if m not in cycles]
-    if gone:
-        return False, f"live site has {gone} but no usable cycle was found for it now"
-    return True, "live site already has these cycles"
+        return None
+    return man
+
+
+def carry_over(base_url: str, man: dict, names: set, out_dir: str, workers: int = 16) -> dict:
+    """Download `names` from the deployed site into out_dir, checking each against the size and CRC that files.json recorded when it was written.
+    Returns {name: [size, crc32]}.  Anything missing or different raises CarryError: a mixed-up site is worse than a rebuild."""
+    sums = live_get_json(base_url, "files.json")
+    if not isinstance(sums, dict):
+        raise CarryError("the live site has no files.json")
+    runs = {m: runs_from_manifest(man, m) for m in man["models"]}
+    by_run = {rid: r for rs in runs.values() for rid, r in rs.items()}
+
+    def one(name):
+        want = sums.get(name)
+        run = by_run.get(name.split(".")[0])
+        if want is None or run is None:
+            raise CarryError(f"{name} is not on the live site")
+        r = http("GET", f"{base_url.rstrip('/')}/data/{name}?v={file_token(run, name)}")
+        if r.status_code != 200:
+            raise CarryError(f"{name}: HTTP {r.status_code}")
+        blob = r.content
+        if len(blob) != want[0] or zlib.crc32(blob) != want[1]:
+            raise CarryError(f"{name} does not match the checksum the live site recorded")
+        with open(os.path.join(out_dir, name), "wb") as fh_:
+            fh_.write(blob)
+        return name, want
+
+    with ThreadPoolExecutor(workers) as ex:
+        return dict(ex.map(one, sorted(names)))
+
+
+AVAIL_CAP = None                                     # testing: pretend no run has published more than this many hours
+
+
+def probe_hours(model: str, cycle: datetime, start: int, last: int, workers: int = 16) -> int:
+    """How many hours are published from forecast hour `start` on, counting up to `last` and stopping at the first one that is not: both of its files must exist."""
+    if AVAIL_CAP is not None:
+        last = min(last, AVAIL_CAP - 1)
+    got, fh = 0, start
+    with ThreadPoolExecutor(workers) as ex:
+        while fh <= last:
+            batch = list(range(fh, min(fh + workers, last + 1)))
+            for ok in ex.map(lambda h: have_hour(model, cycle, h), batch):
+                if not ok:
+                    return got
+                got += 1
+            fh = batch[-1] + 1
+    return got
+
+
+def long_cycles(now: datetime, n: int = 3) -> list:
+    """The newest long (00/06/12/18Z) cycles at or before `now`, newest first."""
+    base = floor_hour(now)
+    base -= timedelta(hours=base.hour % 6)
+    return [base - timedelta(hours=6 * k) for k in range(n)]
+
+
+def plan_classic(model, now, short, long, forced=None, hours=None):
+    """Start from nothing: the newest complete long run (or a forced one) built whole, as before runs could be stitched.  None if there is no usable cycle."""
+    c, hrs = pick_cycle(model, now, short, long, forced)
+    if c is None or not hrs:
+        return None
+    if hours:
+        want = {int(x) for x in hours.split(",")}
+        hrs = [h for h in hrs if h in want]
+        n = 0
+        while n in hrs:                              # a run is kept from f00 up to its first gap
+            n += 1
+        hrs = list(range(n))
+        if not hrs:
+            return None
+    rid = run_id(model, c)
+    planned = plan_hours(c.hour, short, long)[-1]
+    return dict(model=model, base=rid, classic=True, new_hours=hrs, runs={rid: dict(cycle=c, n=0, planned=planned, created=None, cv=[])})
+
+
+def plan_model(model, now, live_runs, short, long):
+    """What to do for one model given the runs the live site holds.  The newest long cycle with at least MIN_LIVE_HOURS published hours is the base run, and its
+    new hours are built; while it is unfinished the last complete run stays as the fallback.  With no such fallback (first deploy, or a format change) the model
+    starts over from the newest complete run.  Returns a plan dict, or None when the model has no usable cycle."""
+    for c in long_cycles(now):
+        rid = run_id(model, c)
+        have = live_runs[rid]["n"] if rid in live_runs else 0
+        total = have + probe_hours(model, c, have, long)
+        if total < MIN_LIVE_HOURS:
+            continue
+        runs = {r: dict(v) for r, v in live_runs.items() if v["cycle"] <= c}
+        fallback = [r for r in runs.values() if r["cycle"] < c and is_complete(r)]
+        if total >= long + 1 or fallback:
+            runs[rid] = runs.get(rid) or dict(cycle=c, n=0, planned=long, created=None, cv=[])
+            return dict(model=model, base=rid, classic=False, new_hours=list(range(runs[rid]["n"], total)), runs=runs)
+        break                                        # newest run is unfinished and nothing complete is saved to fall back on
+    plan = plan_classic(model, now, short, long)
+    if plan and plan["base"] in live_runs and is_complete(live_runs[plan["base"]]):        # that run is already on the site whole
+        runs = {r: dict(v) for r, v in live_runs.items() if v["cycle"] <= live_runs[plan["base"]]["cycle"]}
+        return dict(model=model, base=plan["base"], classic=False, new_hours=[], runs=runs)
+    return plan
+
+
+def describe_plan(plan: dict) -> str:
+    run = plan["runs"][plan["base"]]
+    new, n0 = plan["new_hours"], run["n"]
+    c = run["cycle"]
+    if not new:
+        what = f"nothing new (f00-f{n0 - 1:02d} of f{run['planned']:02d} already live)"
+    elif n0:
+        what = f"adding f{new[0]:02d}-f{new[-1]:02d} to the f00-f{n0 - 1:02d} already live (of f{run['planned']:02d})"
+    else:
+        what = f"building f{new[0]:02d}-f{new[-1]:02d} ({len(new)} frames, of f{run['planned']:02d})"
+    fill = sorted((r for r in plan["runs"].values() if r["cycle"] < c), key=lambda r: r["cycle"], reverse=True)
+    return f"cycle {c:%Y-%m-%d %HZ}: {what}" + (f"; later hours from the {fill[0]['cycle']:%HZ %d} run" if fill and run["n"] + len(new) < run["planned"] + 1 else "")
 
 
 def set_output(name: str, value: str):
@@ -437,7 +607,22 @@ def encode_codes(raw: np.ndarray) -> bytes:
         b = d.astype("<u2").view(np.uint8).reshape(-1, 2).T.copy()      # all low bytes, then all high bytes
     else:
         b = d
-    return zlib.compress(b.tobytes(), 9)
+    return zlib.compress(b.tobytes(), ZLEVEL)
+
+
+def decode_codes(blob: bytes, shape: tuple, dtype) -> np.ndarray:
+    """Inverse of encode_codes: deflated bytes -> (nframes, ny, nx) integer codes.  Raises ValueError if the file does not hold `shape`."""
+    raw = zlib.decompress(blob)
+    n = int(np.prod(shape))
+    if np.dtype(dtype) == np.uint16:
+        if len(raw) != 2 * n:
+            raise ValueError(f"expected {2 * n} bytes, found {len(raw)}")
+        b = np.frombuffer(raw, np.uint8).reshape(2, n)
+        d = (b[0].astype(np.uint16) | (b[1].astype(np.uint16) << 8)).reshape(shape)
+        return np.cumsum(d, axis=-1, dtype=np.uint16)          # unsigned sums wrap modulo 2**16, which undoes the wrapped differences
+    if len(raw) != n:
+        raise ValueError(f"expected {n} bytes, found {len(raw)}")
+    return np.cumsum(np.frombuffer(raw, np.uint8).reshape(shape), axis=-1, dtype=np.uint8)
 
 
 def encode_stack(stack: np.ndarray, prod) -> bytes:
@@ -470,62 +655,73 @@ def _fmt_time(dt):
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def write_dataset(out_dir, results, cycles, dom, now):
-    os.makedirs(out_dir, exist_ok=True)
-    for f in os.listdir(out_dir):
-        if f.endswith(".bin") or f == "manifest.json":
-            os.remove(os.path.join(out_dir, f))
+def _put(out_dir: str, name: str, blob: bytes, files: dict):
+    with open(os.path.join(out_dir, name), "wb") as fh_:
+        fh_.write(blob)
+    files[name] = [len(blob), zlib.crc32(blob)]
+
+
+def append_frames(out_dir: str, rid: str, run: dict, frames: dict, stamp: str, files: dict, workers: int = 4) -> bool:
+    """Add frames {forecast hour: quantized products}, contiguous from run['n'], to the run's files.  Only the chunk files that hold a new frame are written; the
+    first of them is read back first, since it already holds frames of the run (they are on disk from the live site).  A finished chunk is never touched again.
+    Updates run (n, created, cv) and `files`.  Returns whether soundings were written."""
+    fhs = sorted(frames)
+    n0, n1 = run["n"], run["n"] + len(fhs)
+    if fhs != list(range(n0, n1)):
+        raise ValueError(f"frames must continue the run: have {n0}, got {fhs[:3]}...")
+
+    def chunk(prod, c):
+        lo = c * CHUNK
+        new = np.stack([frames[fh][prod.key] for fh in range(max(lo, n0), min(n1, lo + CHUNK))])
+        name, keep = f"{rid}.{prod.key}.{c}.bin", max(0, n0 - lo)
+        if keep:
+            try:
+                with open(os.path.join(out_dir, name), "rb") as f:
+                    new = np.concatenate([decode_codes(f.read(), (keep,) + new.shape[1:], new.dtype), new])
+            except (OSError, ValueError, zlib.error) as e:
+                raise CarryError(f"{name}: the frames already in it cannot be read ({e})")
+        return name, encode_codes(new)
+
+    has_snd = all("snd_ps" in frames[fh] for fh in fhs)
+    jobs = [(lambda p=p, c=c: chunk(p, c)) for p in PRODUCTS if not p.static for c in range(n0 // CHUNK, (n1 - 1) // CHUNK + 1)]
+    if n0 == 0:
+        jobs += [(lambda p=p: (f"{rid}.{p.key}.0.bin", encode_codes(frames[0][p.key][None]))) for p in PRODUCTS if p.static]
+    if has_snd:
+        jobs += [(lambda fh=fh: (f"{rid}.snd.{fh:02d}.bin", encode_sounding(frames[fh]))) for fh in fhs]
+    with ThreadPoolExecutor(workers) as ex:                 # zlib and numpy release the GIL, so threads scale on the runner's cores
+        for name, blob in ex.map(lambda j: j(), jobs):
+            _put(out_dir, name, blob, files)
+    run["created"] = run.get("created") or stamp
+    run["cv"] = list(run.get("cv", [])) + [stamp] * (((n1 - 1) // CHUNK + 1) - len(run.get("cv", [])))
+    for c in range(n0 // CHUNK, (n1 - 1) // CHUNK + 1):
+        run["cv"][c] = stamp
+    run["n"] = n1
+    return has_snd
+
+
+def build_manifest(models: dict, dom, now, snd_meta):
+    """models: {model: (base run id, {run id: run}, frames)} with frames from compose_frames."""
     lam = Lambert()
     j0, j1, i0, i1 = dom
     manifest = dict(
-        version=FORMAT_VERSION, chunk=CHUNK,
-        generated=_fmt_time(now),
+        version=FORMAT_VERSION, chunk=CHUNK, generated=_fmt_time(now),
         grid=dict(nx=i1 - i0, ny=j1 - j0, dx=lam.DX, R=lam.R, lat1=lam.LAT1, lov=lam.LOV, x0=lam.x0 + i0 * lam.DX, y0=lam.y0 + j0 * lam.DX),
-        domain=DOMAIN,
-        models={}, groups=[dict(key=k, label=v) for k, v in GROUPS], products=catalog(),
+        domain=DOMAIN, models={}, groups=[dict(key=k, label=v) for k, v in GROUPS], products=catalog(),
     )
-    sizes = {}
-    for model, (cycle, hours) in cycles.items():
-        has_snd = all("snd_ps" in results[model][h] for h in results[model])
-        frames = results[model]
-        fhs = [fh for fh in hours if fh in frames]
-        # hourly accumulated snowfall from the run-total field
-        prev = None
-        asnow = BY_KEY["asnow"]
-        for fh in fhs:
-            cur = frames[fh].pop("asnow_cum")
-            frames[fh]["asnow"] = quantize(np.maximum(cur - prev, 0.0) if prev is not None else np.zeros_like(cur), asnow)
-            prev = cur
-        info = dict(label=MODELS[model]["label"], cycle=_fmt_time(cycle),
-                    frames=[dict(fh=fh, valid=_fmt_time(cycle + timedelta(hours=fh))) for fh in fhs],
-                    missing=[fh for fh in hours if fh not in frames])
-        manifest["models"][model] = info
-        for prod in PRODUCTS:
-            if not fhs:
-                continue
-            if prod.static:
-                stack = frames[fhs[0]][prod.key][None]
-            else:
-                stack = np.stack([frames[fh][prod.key] for fh in fhs])
-            for c, a in enumerate(range(0, len(stack), CHUNK)):
-                blob = encode_codes(stack[a:a + CHUNK])
-                name = f"{model}.{prod.key}.{c}.bin"
-                with open(os.path.join(out_dir, name), "wb") as fh_:
-                    fh_.write(blob)
-                sizes[name] = len(blob)
-        if fhs and has_snd:
-            for fh in fhs:
-                blob = encode_sounding(frames[fh])
-                name = f"{model}.snd.{fh:02d}.bin"
-                with open(os.path.join(out_dir, name), "wb") as fh_:
-                    fh_.write(blob)
-                sizes[name] = len(blob)
-            ny_d, nx_d = frames[fhs[0]]["snd_ps"].shape
-            manifest["sounding"] = dict(step=SND_STEP, nx=nx_d, ny=ny_d, levels=list(dv.LEVELS), wind_levels=list(dv.UV_LEVELS),
-                                        vars=[dict(n=n[4:], off=o, sc=s) for n, o, s in sounding_vars()])
-    with open(os.path.join(out_dir, "manifest.json"), "w") as fh_:
-        json.dump(manifest, fh_, separators=(",", ":"))
-    return manifest, sizes
+    for model, (base, runs, frames) in models.items():
+        manifest["models"][model] = dict(
+            label=MODELS[model]["label"], cycle=_fmt_time(runs[base]["cycle"]), base=base,
+            runs={rid: dict(cycle=_fmt_time(r["cycle"]), n=r["n"], planned=r["planned"], created=r["created"], cv=r["cv"]) for rid, r in runs.items()},
+            frames=[dict(fh=fh, valid=_fmt_time(v), **({} if rid == base else dict(run=rid))) for rid, fh, v in frames],
+            missing=[])
+    if snd_meta:
+        manifest["sounding"] = snd_meta
+    return manifest
+
+
+def sounding_meta(shape) -> dict:
+    ny_d, nx_d = shape
+    return dict(step=SND_STEP, nx=nx_d, ny=ny_d, levels=list(dv.LEVELS), wind_levels=list(dv.UV_LEVELS), vars=[dict(n=n[4:], off=o, sc=s) for n, o, s in sounding_vars()])
 
 
 # ------------------------------------------------------------------------------------------------------ vector basemap
@@ -575,65 +771,13 @@ def _simplify(line, tol=0.002):
 
 
 # ------------------------------------------------------------------------------------------------------ main
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--out", default="data", help="output folder (default data)")
-    ap.add_argument("--procs", type=int, default=max(1, min(4, os.cpu_count() or 1)), help="parallel forecast hours")
-    ap.add_argument("--hours", help="comma-separated forecast hours to build (testing)")
-    ap.add_argument("--short", type=int, default=SHORT_FHR, help="last forecast hour for off-synoptic cycles")
-    ap.add_argument("--long", type=int, help="last forecast hour for 00/06/12/18Z cycles, both models (default: HRRR 48, RRFS 84)")
-    ap.add_argument("--models", default="hrrr,rrfs")
-    ap.add_argument("--cycle", action="append", default=[], metavar="MODEL=YYYYMMDDHH", help="force a cycle")
-    ap.add_argument("--now", help="pretend it is this UTC time (YYYYMMDDHHMM)")
-    ap.add_argument("--check", action="store_true")
-    ap.add_argument("--skip-if-live", metavar="SITE_URL",
-                    help="scheduled polling: read SITE_URL/data/manifest.json and, if the deployed site already has the cycles that would be built, do nothing "
-                         "(exit 0, step output built=false); otherwise build as usual (step output built=true)")
-    ap.add_argument("--bounds", action="store_true", help="write basemap.json (Natural Earth vector basemap) and exit; needs internet")
-    args = ap.parse_args(argv)
-
-    if args.bounds:
-        import basemap
-        basemap.main("basemap.json")
-        return 0
-    now = datetime.strptime(args.now, "%Y%m%d%H%M").replace(tzinfo=timezone.utc) if args.now else datetime.now(timezone.utc)
-    forced = {}
-    for c in args.cycle:
-        m, v = c.split("=")
-        forced[m] = datetime.strptime(v, "%Y%m%d%H").replace(tzinfo=timezone.utc)
-    cycles = {}
-    for m in args.models.split(","):
-        c, hrs = pick_cycle(m, now, args.short, args.long or LONG_FHR[m], forced.get(m))
-        if c is None:
-            print(f"{m}: no usable cycle found", file=sys.stderr)
-            continue
-        if args.hours:
-            want = {int(x) for x in args.hours.split(",")}
-            hrs = [h for h in hrs if h in want]
-        cycles[m] = (c, hrs)
-        print(f"{m}: cycle {c:%Y-%m-%d %HZ}, forecast hours {hrs[0]}-{hrs[-1]} ({len(hrs)} frames)")
-    if len({c for c, _ in cycles.values()}) > 1:
-        print("the models are on different cycles; the page matches their frames by valid time, so they still blend where the hours overlap")
-    if args.skip_if_live and cycles and not args.hours and not forced:
-        current, why = live_is_current(live_manifest(args.skip_if_live), cycles, now)
-        print(("SKIP: " if current else "BUILD: ") + why)
-        if current:
-            set_output("built", "false")
-            return 0
-    if args.check or not cycles:
-        return 0 if cycles else 1
-
-    dom, big = windows()
-    print(f"grid window {dom[3] - dom[2]} x {dom[1] - dom[0]} cells (read {big[3] - big[2]} x {big[1] - big[0]})")
-    tasks = [(m, c, fh, big, dom) for m, (c, hrs) in cycles.items() for fh in hrs]
-    results = {m: {} for m in cycles}
+def process_hours(tasks, procs):
+    """Download, decode and derive every (model, cycle, hour, window, domain) task.  Hours that fail are tried again RETRY_PASSES times after a pause: a run is kept
+    only up to its first missing hour, so one hour lost to a passing network error would otherwise drop every hour after it.  Returns ({model: {hour: products}}, failed)."""
+    results, failed, todo = {}, [], tasks
     t0 = time.time()
-    failed = []
-    with ProcessPoolExecutor(args.procs) as ex:
-        todo = tasks
+    with ProcessPoolExecutor(procs, mp_context=multiprocessing.get_context("spawn")) as ex:        # not fork: the download thread may be mid-request
         for attempt in range(RETRY_PASSES + 1):
-            # A run is kept only up to its first missing hour, so one hour lost to a passing network error would drop every hour after it.
-            # Failed hours are therefore tried again (after a pause) before the run is cut there.
             if attempt:
                 print(f"retry pass {attempt}: {len(todo)} failed hour(s) again after {RETRY_WAIT_S} s", flush=True)
                 time.sleep(RETRY_WAIT_S)
@@ -645,37 +789,210 @@ def main(argv=None):
                     failed.append((m, fh))
                     print(f"[{n}/{len(futs)}] {m} f{fh:02d} FAILED: {msg}", flush=True)
                 else:
-                    results[m][fh] = out
+                    results.setdefault(m, {})[fh] = out
                     print(f"[{n}/{len(futs)}] {m} f{fh:02d} ok ({msg})", flush=True)
             todo = [t for t in tasks if (t[0], t[2]) in set(failed)]
             if not todo:
                 break
     print(f"processed in {time.time() - t0:.0f}s; {len(failed)} failed")
-    if not any(results.values()):
+    return results, failed
+
+
+def fetch_prev_cum(model, cycle, fh, win, dom):
+    """The run's accumulated snowfall at hour fh (inches), to difference against the first newly built hour; None if it cannot be read."""
+    if fh == 0:
+        return np.zeros((dom[1] - dom[0], dom[3] - dom[2]), np.float32)
+    try:
+        spec = MODELS[model]
+        url = spec["sfc"](cycle, fh)
+        row = pick(parse_idx(http("GET", url + ".idx").text), "ASNOW", "surface", "accN", fh)
+        if row is None:
+            return None
+        a = np.nan_to_num(decode(fetch_msg(url, row), win)) * dv.M_TO_IN
+        return _trim({"a": a}, dom, win)["a"]
+    except Exception:                                # noqa: BLE001
+        return None
+
+
+def hourly_snow(frames: dict, first_prev):
+    """Replace each frame's accumulated snowfall by the hour's (quantized), differencing against the previous hour; the first hour of a run is zero and a first hour
+    whose predecessor could not be read is missing, not the whole accumulation."""
+    asnow, prev = BY_KEY["asnow"], first_prev
+    for fh in sorted(frames):
+        cur = frames[fh].pop("asnow_cum")
+        if fh == 0:
+            d = np.zeros_like(cur)
+        elif prev is None:
+            d = np.full_like(cur, np.nan)
+        else:
+            d = np.maximum(cur - prev, 0.0)
+        frames[fh]["asnow"] = quantize(d, asnow)
+        prev = cur
+
+
+def run_build(plans, live_man, args, now):
+    """Carry what the live site already holds, build the new hours, write the files, the manifest and files.json.  Raises CarryError if the live data cannot be reused."""
+    dom, big = windows()
+    out = args.out
+    os.makedirs(out, exist_ok=True)
+    for f in os.listdir(out):
+        if f.endswith(".bin") or f in ("manifest.json", "files.json"):
+            os.remove(os.path.join(out, f))
+    stamp, files = _fmt_time(now), {}
+    has_snd_live = bool(live_man and live_man.get("sounding"))
+
+    # what the finished timelines will need, and which of it the live site has
+    final = {}
+    for m, p in plans.items():
+        runs = {r: dict(v) for r, v in p["runs"].items()}
+        runs[p["base"]]["n"] += len(p["new_hours"])
+        final[m] = trim_runs(p["base"], runs)
+    carry = set()
+    if live_man is not None:
+        for m, p in plans.items():
+            if p["classic"]:
+                continue
+            runs, frames = final[m]
+            built = {n for n in data_names(p["base"], frames, has_snd_live)}
+            live_runs = runs_from_manifest(live_man, m)
+            carry |= {n for n in built if n.split(".")[0] in live_runs and _in_live(n, live_runs[n.split(".")[0]])}
+    carried = {}
+    tasks = [(m, p["runs"][p["base"]]["cycle"], fh, big, dom) for m, p in plans.items() for fh in p["new_hours"]]
+    with ThreadPoolExecutor(1) as bg:                # the download overlaps the (longer) fetching and deriving of the new hours
+        carry_fut = bg.submit(carry_over, args.from_live, live_man, carry, out) if carry else None
+        results, _ = process_hours(tasks, args.procs) if tasks else ({}, [])
+        if carry_fut is not None:
+            carried = carry_fut.result()
+    files.update(carried)
+
+    snd_meta = None
+    models = {}
+    for m, p in plans.items():
+        rid, runs = p["base"], p["runs"]
+        run, got = runs[rid], results.get(m, {})
+        keep = []
+        for fh in p["new_hours"]:                    # a hole would make accumulated products wrong, so the new hours stop at the first one that failed
+            if fh not in got:
+                break
+            keep.append(fh)
+        if len(keep) < len(p["new_hours"]):
+            print(f"::warning::{m} {run['cycle']:%Y-%m-%d %HZ}: built f{keep[0]:02d}-f{keep[-1]:02d} of f{p['new_hours'][0]:02d}-f{p['new_hours'][-1]:02d}" if keep
+                  else f"::warning::{m} {run['cycle']:%Y-%m-%d %HZ}: none of the {len(p['new_hours'])} new hours could be built", flush=True)
+        frames = {fh: got[fh] for fh in keep}                  # already cropped and quantized by _worker
+        if frames:
+            first_prev = fetch_prev_cum(m, run["cycle"], run["n"] - 1, big, dom) if run["n"] else None
+            hourly_snow(frames, first_prev)
+            if append_frames(out, rid, run, frames, stamp, files, args.procs * 2):
+                snd_meta = snd_meta or sounding_meta(frames[keep[0]]["snd_ps"].shape)
+        if run["n"] == 0:                            # a model that gave nothing
+            print(f"{m}: no data produced", file=sys.stderr)
+            continue
+        runs, fr = trim_runs(rid, runs)
+        models[m] = (rid, runs, fr)
+    if not models:
         print("no data produced", file=sys.stderr)
         return 1
-    # a frame is kept only if the run is contiguous from its first hour: a hole would make accumulated products wrong
-    for m, (c, hrs) in cycles.items():
-        got = sorted(results[m])
-        keep = []
-        for fh in hrs:
-            if fh in results[m]:
-                keep.append(fh)
-            elif keep:
-                break
-        for fh in got:
-            if fh not in keep:
-                del results[m][fh]
-        if len(keep) < len(hrs):                      # shows as a yellow annotation on the run page in GitHub
-            print(f"::warning::{m} {c:%Y-%m-%d %HZ} is short: built f{keep[0]:02d}-f{keep[-1]:02d} of f{hrs[0]:02d}-f{hrs[-1]:02d}" if keep
-                  else f"::warning::{m} {c:%Y-%m-%d %HZ}: no hours could be built", flush=True)
-        cycles[m] = (c, hrs)
-    manifest, sizes = write_dataset(args.out, results, cycles, dom, now)
-    total = sum(sizes.values())
-    print(f"wrote {len(sizes)} files, {total / 1e6:.1f} MB to {args.out}/")
+    if snd_meta is None and live_man is not None:
+        snd_meta = live_man.get("sounding")
+    keepnames = set()
+    for m, (rid, runs, fr) in models.items():
+        keepnames |= data_names(rid, fr, bool(snd_meta))
+    for n in [n for n in files if n not in keepnames]:            # whatever the final timelines do not use
+        files.pop(n)
+        if os.path.exists(os.path.join(out, n)):
+            os.remove(os.path.join(out, n))
+    manifest = build_manifest(models, dom, now, snd_meta)
+    with open(os.path.join(out, "files.json"), "w") as fh_:
+        json.dump(files, fh_, separators=(",", ":"))
+    with open(os.path.join(out, "manifest.json"), "w") as fh_:
+        json.dump(manifest, fh_, separators=(",", ":"))
+    total = sum(v[0] for v in files.values())
+    for m, (rid, runs, fr) in models.items():
+        r = runs[rid]
+        print(f"{m}: {len(fr)} frames on the page: {r['cycle']:%HZ} run f00-f{r['n'] - 1:02d} of f{r['planned']:02d}" + "".join(
+            f", {x['cycle']:%HZ} run for the later hours" for x in sorted((x for k, x in runs.items() if k != rid), key=lambda x: x["cycle"], reverse=True)))
+    print(f"wrote {len(files)} files, {total / 1e6:.1f} MB to {out}/ ({len(carried)} reused from the live site)")
     set_output("built", "true")
     return 0
 
 
+def _in_live(name: str, run: dict) -> bool:
+    """Is this file one the live run record says exists?  (chunks up to its frame count, soundings of its frames, static fields once)"""
+    _, key, idx = name[:-4].split(".")
+    if key == "snd":
+        return int(idx) < run["n"]
+    if BY_KEY[key].static:
+        return bool(run.get("created"))
+    return int(idx) * CHUNK < run["n"]
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", default="data", help="output folder (default data)")
+    ap.add_argument("--procs", type=int, default=max(1, min(4, os.cpu_count() or 1)), help="parallel forecast hours")
+    ap.add_argument("--hours", help="comma-separated forecast hours to build (testing); a run is kept from f00 up to its first gap")
+    ap.add_argument("--short", type=int, default=SHORT_FHR, help="last forecast hour for off-synoptic cycles")
+    ap.add_argument("--long", type=int, help="last forecast hour for 00/06/12/18Z cycles, both models (default: HRRR 48, RRFS 84)")
+    ap.add_argument("--models", default="hrrr,rrfs")
+    ap.add_argument("--cycle", action="append", default=[], metavar="MODEL=YYYYMMDDHH", help="force a cycle")
+    ap.add_argument("--now", help="pretend it is this UTC time (YYYYMMDDHHMM)")
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--avail-cap", type=int, help="testing: act as if no run had published more than this many hours")
+    ap.add_argument("--from-live", "--skip-if-live", dest="from_live", metavar="SITE_URL",
+                    help="scheduled polling: use the deployed site at SITE_URL as saved state. Build only the hours NOAA has published since (reusing the site's files), "
+                         "and do nothing at all (exit 0, step output built=false) if there are none. Without it, or if the site's data cannot be reused, everything is built "
+                         "from NOAA. Step output built=true when a site was written")
+    ap.add_argument("--bounds", action="store_true", help="write basemap.json (Natural Earth vector basemap) and exit; needs internet")
+    args = ap.parse_args(argv)
+
+    if args.bounds:
+        import basemap
+        basemap.main("basemap.json")
+        return 0
+    global AVAIL_CAP
+    AVAIL_CAP = args.avail_cap
+    now = datetime.strptime(args.now, "%Y%m%d%H%M").replace(tzinfo=timezone.utc) if args.now else datetime.now(timezone.utc)
+    forced = {}
+    for c in args.cycle:
+        m, v = c.split("=")
+        forced[m] = datetime.strptime(v, "%Y%m%d%H").replace(tzinfo=timezone.utc)
+    models = args.models.split(",")
+    longs = {m: args.long or LONG_FHR[m] for m in models}
+    live = live_manifest(args.from_live) if args.from_live and not forced and not args.hours else None
+    if args.from_live and live is None and not forced and not args.hours:
+        print("no live site to continue from: building everything")
+
+    def make_plans(live_man):
+        plans = {}
+        for m in models:
+            if forced or args.hours or live_man is None:
+                p = plan_classic(m, now, args.short, longs[m], forced.get(m), args.hours)
+            else:
+                p = plan_model(m, now, runs_from_manifest(live_man, m), args.short, longs[m])
+            if p is None:
+                print(f"{m}: no usable cycle found", file=sys.stderr)
+                continue
+            plans[m] = p
+            print(f"{m}: {describe_plan(p)}")
+        return plans
+
+    plans = make_plans(live)
+    if len({p["runs"][p["base"]]["cycle"] for p in plans.values()}) > 1:
+        print("the models are on different cycles; the page matches their frames by valid time, so they still blend where the hours overlap")
+    if live is not None and plans and not any(p["new_hours"] for p in plans.values()) and all(
+            p["base"] == live["models"].get(m, {}).get("base") for m, p in plans.items()) and set(live["models"]) == set(plans):
+        print("SKIP: the live site already has everything NOAA has published")
+        set_output("built", "false")
+        return 0
+    if args.check or not plans:
+        return 0 if plans else 1
+    try:
+        return run_build(plans, live, args, now)
+    except CarryError as e:
+        print(f"::warning::the live site's data could not be reused ({e}); building everything from NOAA", flush=True)
+        return run_build(make_plans(None), None, args, now)
+
+
 if __name__ == "__main__":
     sys.exit(main())
+

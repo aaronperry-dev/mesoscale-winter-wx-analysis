@@ -492,17 +492,22 @@ async function inflate(buf) {
 }
 function productSpec(key) { return S.pby[key]; }
 
-// A product is stored as one file per CHUNK forecast hours ({model}.{key}.{c}.bin), so the page downloads only the days it is showing; a static product (terrain) is one file.
-const chunkOf = (spec, fi) => (spec.static ? 0 : Math.floor(fi / (S.man.chunk || 24)));
+// A product is stored as one file per CHUNK forecast hours of a run ({run}.{key}.{c}.bin, run = model + cycle, e.g. hrrr2026120212), so the page downloads only the days it is
+// showing; a static product (terrain) is one file of the model's newest run. A model's timeline (manifest frames) is stitched by valid time from up to a few runs: frame i is valid
+// i hours after the newest run's start and comes from that run once it has built the hour, else from the run before it (frame.run).  A finished file never changes; the file of a run
+// still being built grows and gets a new version token (?v=) each time, so the browser and the service worker keep every file for as long as it is the same one.
+const srcOf = (model, fi) => { const mi = S.man.models[model], f = mi && mi.frames[fi]; return f ? { rid: f.run || mi.base, fh: f.fh } : null; };
+const runInfo = (rid) => S.man.models[rid.replace(/\d+$/, '')].runs[rid];
+const chunkOf = (spec, fh) => (spec.static ? 0 : Math.floor(fh / (S.man.chunk || 24)));
+const fileToken = (rid, key, c) => { const r = runInfo(rid), sp = key === 'snd' ? null : productSpec(key); return (!sp || sp.static ? r.created : r.cv[c]) || S.man.generated; };
+const stackKey = (rid, key, c) => rid + '.' + key + '.' + c;
 // Download and decode one chunk file. getStack keeps the result in the LRU cache below; the hazard scan calls this directly so reading every hour of a dozen products does not push out what the map is showing.
-async function loadStack(model, key, c) {
-  const spec = productSpec(key), ck = model + '.' + key + '.' + c;
-  const mi = S.man.models[model], CH = S.man.chunk || 24;
-  if (!mi) throw new Error('no ' + model);
-  const r = await fetch(DATA + ck + '.bin?v=' + encodeURIComponent(S.man.generated));
-  if (!r.ok) throw new Error(ck + ' ' + r.status);
+async function loadStack(rid, key, c) {
+  const spec = productSpec(key), CH = S.man.chunk || 24, run = runInfo(rid);
+  const r = await fetch(DATA + stackKey(rid, key, c) + '.bin?v=' + encodeURIComponent(fileToken(rid, key, c)));
+  if (!r.ok) throw new Error(stackKey(rid, key, c) + ' ' + r.status);
   const bytes = await inflate(await r.arrayBuffer());
-  const nf = spec.static ? 1 : Math.min(CH, mi.frames.length - c * CH), n = G.N, nx = G.nx;
+  const nf = spec.static ? 1 : Math.min(CH, run.n - c * CH), n = G.N, nx = G.nx;
   let raw;
   if (spec.dtype === 'u8') {
     raw = bytes;
@@ -513,32 +518,37 @@ async function loadStack(model, key, c) {
     for (let i = 0; i < hi; i++) raw[i] = bytes[i] | (bytes[hi + i] << 8);
     for (let o = 0; o < hi; o += nx) for (let x = 1; x < nx; x++) raw[o + x] = (raw[o + x] + raw[o + x - 1]) & 65535;
   }
-  return { raw, nf, spec, mx: spec.dtype === 'u8' ? 255 : 65535, base: c * CH };
+  return { raw, nf, spec, mx: spec.dtype === 'u8' ? 255 : 65535, base: c * CH, tok: fileToken(rid, key, c) };
 }
+const stackTok = new Map();
 function getStack(model, key, fi = 0) {
-  const spec = productSpec(key), c = chunkOf(spec, fi), ck = model + '.' + key + '.' + c;
-  if (stackCache.has(ck)) return touch(stackCache, ck);
-  const pr = loadStack(model, key, c).then((st) => { stackBytes.set(ck, st.raw.byteLength); return st; });
-  stackCache.set(ck, pr);
-  pr.then(trimStacks, () => { stackCache.delete(ck); stackBytes.delete(ck); });
+  const spec = productSpec(key), mi = S.man.models[model];
+  if (!mi) return Promise.reject(new Error('no ' + model));
+  const src = spec.static ? { rid: mi.base, fh: 0 } : srcOf(model, fi);
+  if (!src) return Promise.reject(new Error('no frame ' + fi + ' of ' + model));
+  const c = chunkOf(spec, src.fh), ck = stackKey(src.rid, key, c), tok = fileToken(src.rid, key, c);
+  if (stackCache.has(ck) && stackTok.get(ck) === tok) return touch(stackCache, ck);
+  const pr = loadStack(src.rid, key, c).then((st) => { stackBytes.set(ck, st.raw.byteLength); return st; });          // a chunk that has grown since is read again
+  stackCache.set(ck, pr); stackTok.set(ck, tok); stackBytes.delete(ck);
+  pr.then(trimStacks, () => { if (stackCache.get(ck) === pr) { stackCache.delete(ck); stackBytes.delete(ck); stackTok.delete(ck); } });
   return pr;
 }
-const slot = (st, fi) => (st.spec.static ? 0 : fi - st.base);          // frame number within its chunk
-function decodeFrame(st, fi) {
-  const n = G.N, out = new Float32Array(n), base = slot(st, fi) * n, { raw, mx, spec } = st, sc = spec.scale, off = spec.offset;
+const slot = (st, fh) => (st.spec.static ? 0 : fh - st.base);          // frame number within its chunk
+function decodeFrame(st, fh) {
+  const n = G.N, out = new Float32Array(n), base = slot(st, fh) * n, { raw, mx, spec } = st, sc = spec.scale, off = spec.offset;
   for (let i = 0; i < n; i++) { const c = raw[base + i]; out[i] = c === mx ? NaN : c * sc + off; }
   return out;
 }
 async function getFrame(model, key, fi) {
-  const ck = model + '.' + key + '.' + fi;
+  const src = srcOf(model, fi), ck = src.rid + '.' + key + '.' + src.fh;          // an hour of a run never changes, so its decoded frame stays valid while the timeline is re-stitched
   if (frameCache.has(ck)) return touch(frameCache, ck);
-  const f = decodeFrame(await getStack(model, key, fi), fi);
+  const f = decodeFrame(await getStack(model, key, fi), src.fh);
   frameCache.set(ck, f);
   trim(frameCache, LIM.frame);
   return f;
 }
 async function cellValue(model, key, fi, idx) {
-  const st = await getStack(model, key, fi), c = st.raw[slot(st, fi) * G.N + idx];
+  const st = await getStack(model, key, fi), c = st.raw[slot(st, srcOf(model, fi).fh) * G.N + idx];
   return c === st.mx ? NaN : c * st.spec.scale + st.spec.offset;
 }
 const frameAt = (model, ti) => { const m = S.idx[model]; if (!m) return undefined; return m.get(S.times[ti]); };
@@ -605,7 +615,7 @@ function windowFrames(model, ti, hrs) {
 const stacksOf = (model, parts, frames) => {
   const keys = new Set(parts.flatMap((p) => [p.key].concat(typeof p.mult === 'string' ? [p.mult, 'slr'] : [])));
   const reqs = [];
-  for (const k of keys) for (const f of new Map(frames.map((x) => [chunkOf(productSpec(k), x), x])).values()) reqs.push(getStack(model, k, f));
+  for (const k of keys) for (const f of new Map(frames.map((x) => { const q = srcOf(model, x); return [q.rid + chunkOf(productSpec(k), q.fh), x]; })).values()) reqs.push(getStack(model, k, f));
   return Promise.all(reqs);
 };
 async function accumulate(model, parts, ti, hrs) {
@@ -1398,6 +1408,12 @@ function coverageNote(res, spec) {
   if (S.mode === 'diff' && !CAT_KINDS.has(res.kind)) notes.push('Positive: RRFS higher than HRRR');
   if ((S.mode === 'diff') && CAT_KINDS.has(res.kind)) notes.push('Difference not defined for type maps; showing the blend');
   const av = res.avail || {};
+  for (const m of MODELS) {
+    const b = buildState(m), i = frameAt(m, S.ti);
+    if (!b || (S.mode === 'hrrr' && m !== 'hrrr') || (S.mode === 'rrfs' && m !== 'rrfs')) continue;
+    if (i !== undefined && S.man.models[m].frames[i].run && S.man.models[m].frames[i].run !== S.man.models[m].base) notes.push(`${MLABEL[m]} at this time comes from its ${frameLabel(m, i).replace(MLABEL[m] + ' ', '').replace(/ f\d+$/, '')} run: the newer run has not published this hour yet`);
+    else if (!b.done && i === undefined) notes.push(`${MLABEL[m]} ${cycleLabel(m).split(' ')[1]} run has only reached f${String(b.n - 1).padStart(2, '0')} so far`);
+  }
   if (S.mode === 'blend' || S.mode === 'diff') {
     if (!av.hrrr && av.rrfs) notes.push('HRRR has no data at this time: showing RRFS only');
     if (!av.rrfs && av.hrrr) notes.push('RRFS has no data at this time: showing HRRR only');
@@ -1406,7 +1422,7 @@ function coverageNote(res, spec) {
     const tr = [];
     for (const m of MODELS) if (res[m === 'hrrr' ? 'H' : 'R'] && res[m === 'hrrr' ? 'H' : 'R'].truncated) tr.push(MLABEL[m]);
     const en = [];
-    for (const m of MODELS) { const f = res[m === 'hrrr' ? 'H' : 'R']; if (f && f.ended) en.push(MLABEL[m] + ' (f' + String(S.man.models[m].frames[S.man.models[m].frames.length - 1].fh).padStart(2, '0') + ')'); }
+    for (const m of MODELS) { const f = res[m === 'hrrr' ? 'H' : 'R']; if (f && f.ended) en.push(frameLabel(m, S.man.models[m].frames.length - 1).replace(MLABEL[m] + ' ', MLABEL[m] + ' (') + ')'); }
     if (en.length) notes.push(en.join(' and ') + (en.length > 1 ? ' forecasts end' : ' forecast ends') + ' before this time: ' + (spec.hrs || S.accum !== 'run' ? 'its total counts only the hours of the window it has' : 'its run total stays at the final value'));
     if (tr.length) notes.push(tr.join(' and ') + (tr.length > 1 ? ' have' : ' has') + (spec.hrs ? ` fewer than ${spec.hrs} h of forecast at this time` : ' fewer forecast hours than the window') + ': total covers the hours it has');
     if (MODELS.some((m) => { const f = res[m === 'hrrr' ? 'H' : 'R']; return f && f.aligned; })) {
@@ -1457,13 +1473,20 @@ function pickStartTime() {
   if (k < 0) k = S.times.length - 1;
   return Math.max(0, k);
 }
+// "HRRR f09" for an hour of the model's newest run, "HRRR 06Z f09" for one filled in from the run before it
+function frameLabel(m, i) {
+  const mi = S.man.models[m], f = mi.frames[i], pad = String(f.fh).padStart(2, '0');
+  return f.run && f.run !== mi.base ? `${MLABEL[m]} ${String(runInfo(f.run).cycle.slice(11, 13))}Z f${pad}` : `${MLABEL[m]} f${pad}`;
+}
+// the model's newest run has built `n` of its `planned + 1` hours; later hours of the page come from the run before it
+const buildState = (m) => { const mi = S.man.models[m], r = mi && mi.runs && mi.runs[mi.base]; return r ? { n: r.n, last: r.planned, done: r.n >= r.planned + 1, filler: mi.frames.some((f) => f.run && f.run !== mi.base) } : null; };
 function zhour(t) { return String(new Date(t).getUTCHours()).padStart(2, '0') + 'Z'; }
 function updateTimeLabel() {
   const t = S.times[S.ti];
   if (t == null) return;
   const d = new Date(t);
   const loc = d.toLocaleString(undefined, { weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', timeZoneName: 'short' });
-  const fh = (m) => { const mi = S.man.models[m], i = frameAt(m, S.ti); return i === undefined ? '' : `${MLABEL[m]} f${String(mi.frames[i].fh).padStart(2, '0')}`; };
+  const fh = (m) => { const i = frameAt(m, S.ti); return i === undefined ? '' : frameLabel(m, i); };
   $('#timelabel').innerHTML = `<b>${loc}</b> <span class="zt">(${d.toISOString().slice(5, 10)} ${zhour(t)})</span><small>${[fh('hrrr'), fh('rrfs')].filter(Boolean).join(' · ')}</small>`;
   $('#rngTime').value = S.ti;
   hzMarkTime();
@@ -1602,13 +1625,13 @@ async function pointSeries(spec, idx) {
 }
 // ================================================================================== model sounding (Skew-T at the clicked point)
 const sndCache = new Map();
-function getSounding(model, fh) {
-  const ck = model + '.' + fh;
+function getSounding(rid, fh) {
+  const ck = rid + '.' + fh;
   if (sndCache.has(ck)) return sndCache.get(ck);
   const pr = (async () => {
     const sm = S.man.sounding;
     if (!sm) throw new Error('no sounding data');
-    const r = await fetch(DATA + model + '.snd.' + String(fh).padStart(2, '0') + '.bin?v=' + encodeURIComponent(S.man.generated));
+    const r = await fetch(DATA + rid + '.snd.' + String(fh).padStart(2, '0') + '.bin?v=' + encodeURIComponent(fileToken(rid, 'snd', 0)));
     if (!r.ok) throw new Error('sounding ' + r.status);
     const bytes = await inflate(await r.arrayBuffer());
     const n = sm.nx * sm.ny, hi = sm.vars.length * n, raw = new Uint16Array(hi);
@@ -1730,7 +1753,7 @@ async function drawSounding() {
   for (const m of models) {
     const i = frameAt(m, S.ti);
     if (i === undefined) continue;
-    try { const pr = sndProfile(await getSounding(m, S.man.models[m].frames[i].fh), pt.idx); if (pr) profs.push({ m, pr }); } catch (e) { /* model has no sounding at this time */ }
+    try { const q = srcOf(m, i), pr = sndProfile(await getSounding(q.rid, q.fh), pt.idx); if (pr) profs.push({ m, pr }); } catch (e) { /* model has no sounding at this time */ }
   }
   if (S.point !== pt) return;
   if (!profs.length) { msg('No model sounding at this point and time.'); return; }
@@ -1897,9 +1920,11 @@ async function drawPoint() {
 // ================================================================================== winter hazard flags
 // <hazard-block>
 // Flags impactful winter weather that shows up at any hour of the forecast. The page reads every forecast hour of a dozen stored fields once, in the background, and keeps for each hour and each
-// 8 x 8 cell block (24 km) the worst value of every hazard metric (highest, or lowest for wind chill and visibility). Nothing is kept per cell, so the flags follow the map view, the model menu and
+// 8 x 8 cell block (24 km) the worst value of every hazard metric (highest, or lowest for wind chill and visibility), except the amounts that add up over hours (snowfall, freezing rain, ice),
+// where a block's value is the 95th percentile of its cells so that a one-cell spike does not set the flag. Nothing is kept per cell, so the flags follow the map view, the model menu and
 // the blend weight with no further downloads. The levels are rules of thumb loosely based on criteria the National Weather Service uses in the Northeast: "worth a look" in a model hour, not a warning.
 const HZ_B = 8;
+const HZ_PCT = 0.95;         // a block's snowfall, freezing rain and ice is this percentile of its cells: at most (1 - HZ_PCT) of them are higher (the 4th highest of 64), so a narrow band of 4 or more cells still counts but one to three cells do not
 const HZ_LEVELS = ['', 'Notable', 'Significant', 'Major', 'Extreme'];
 const HZ_GROUPS = [
   { key: 'snow', name: 'Snowfall' }, { key: 'blizz', name: 'Blizzard' }, { key: 'squall', name: 'Snow squall' }, { key: 'ice', name: 'Freezing rain' }, { key: 'flash', name: 'Flash freeze' },
@@ -1937,11 +1962,16 @@ const hzLevel = (m, v) => {
 function hzMakeGeo(nx, ny, B, toLL) {
   const NBX = Math.ceil(nx / B), NBY = Math.ceil(ny / B), NB = NBX * NBY, N = nx * ny, blk = new Uint16Array(N), lat = new Float32Array(NB), lon = new Float32Array(NB);
   for (let j = 0; j < ny; j++) { const bj = Math.floor(j / B) * NBX, o = j * nx; for (let i = 0; i < nx; i++) blk[o + i] = bj + Math.floor(i / B); }
+  const start = new Uint32Array(NB + 1), order = new Uint32Array(N);          // the cells of block b are order[start[b] .. start[b + 1]): what a percentile reads
+  for (let c = 0; c < N; c++) start[blk[c] + 1]++;
+  for (let b = 0; b < NB; b++) start[b + 1] += start[b];
+  const fill = start.slice(0, NB);
+  for (let c = 0; c < N; c++) order[fill[blk[c]]++] = c;
   for (let by = 0; by < NBY; by++) for (let bx = 0; bx < NBX; bx++) {
     const ci = bx * B + (Math.min(B, nx - bx * B) - 1) / 2, cj = by * B + (Math.min(B, ny - by * B) - 1) / 2, ll = toLL(ci, cj);
     lat[by * NBX + bx] = ll[0]; lon[by * NBX + bx] = ll[1];
   }
-  return { nx, ny, B, NBX, NBY, NB, N, blk, lat, lon };
+  return { nx, ny, B, NBX, NBY, NB, N, blk, lat, lon, order, start };
 }
 // the blocks in the view (bounds = {s, w, n, e}), padded by half a block so a block that only touches the view still counts; no bounds = the whole domain
 function hzRegion(geo, bounds) {
@@ -2013,11 +2043,21 @@ function hzRollRaw(ring, sum, W, f, N, fi) {          // sum of the last W hours
   const raw = f.raw, base = f.base, so = (fi % W) * N;
   for (let i = 0; i < N; i++) { let v = raw[base + i]; if (v === 255) v = 0; const old = ring[so + i]; ring[so + i] = v; sum[i] += v - old; }
 }
-function hzMaxI32(row, arr, blk, N, NB, scale) {
-  const tmp = hzScratch('i32a', Int32Array, NB);
-  tmp.fill(0, 0, NB);
-  for (let i = 0; i < N; i++) { const v = arr[i], b = blk[i]; if (v > tmp[b]) tmp[b] = v; }
-  for (let b = 0; b < NB; b++) row[b] = tmp[b] * scale;
+// each block's HZ_PCT percentile of a per-cell integer field, times mul / div: the (k + 1)th highest cell, k = the cells that may be higher (none in a block of fewer than 20 cells)
+function hzBlockPct(out, vals, geo, mul, div) {
+  const { order, start, NB } = geo, top = hzScratch('pctTop', Int32Array, geo.B * geo.B + 1);
+  for (let b = 0; b < NB; b++) {
+    const s0 = start[b], s1 = start[b + 1], k = Math.floor((1 - HZ_PCT) * (s1 - s0) + 1e-9);
+    let m = 0;
+    for (let p = s0; p < s1; p++) {          // keep the k + 1 highest values, highest first
+      const v = vals[order[p]];
+      if (m === k + 1 && v <= top[k]) continue;
+      let q = m < k + 1 ? m++ : k;
+      while (q > 0 && top[q - 1] < v) { top[q] = top[q - 1]; q--; }
+      top[q] = v;
+    }
+    out[b] = div ? top[k] / div : top[k] * (mul || 1);
+  }
 }
 // F maps a product key to {raw, base, sc, off} for this hour (base = where the hour starts in raw). M[key] holds the block values of every hour; a metric is scanned only if M has it.
 // Frames must come in order, one model at a time: the rolling sums depend on it. snsqFn is the snow squall parameter of the map (rh %, theta-e change K, wind mph, 2 m wet-bulb F).
@@ -2029,25 +2069,20 @@ function hzProcessFrame(st, fi, F, M, geo, snsqFn) {
   // snow: liquid that fell as snow times the Kuchera ratio, like the Snowfall map, as hundredths of an inch
   if (M.snow12 && F.snow_le && F.slr) {
     const a = F.snow_le, r = F.slr, ring = st.snowRing, sum = st.snowSum, cum = st.snowCum, so = (fi % 12) * N, ka = a.sc * 100;
-    const tq = hzScratch('i32a', Int32Array, NB), ts = hzScratch('i32b', Int32Array, NB), tc = hzScratch('i32c', Int32Array, NB);
-    tq.fill(0, 0, NB); ts.fill(0, 0, NB); tc.fill(0, 0, NB);
     for (let i = 0; i < N; i++) {
       let q = 0;
       const sa = a.raw[a.base + i];
       if (sa !== 255 && sa > 0) { const rv = r.raw[r.base + i]; if (rv !== 255) { q = Math.round(sa * ka * (rv * r.sc + r.off)); if (q > 65535) q = 65535; } }
       const old = ring[so + i]; ring[so + i] = q;
-      const s = (sum[i] += q - old);
-      let c = cum[i]; if (q) { c += q; cum[i] = c; }
-      const b = blk[i];
-      if (q > tq[b]) tq[b] = q;
-      if (s > ts[b]) ts[b] = s;
-      if (c > tc[b]) tc[b] = c;
+      sum[i] += q - old;
+      if (q) cum[i] += q;
     }
-    const rate = row('snowrate'), s12 = row('snow12'), tot = row('snowtot');
-    for (let b = 0; b < NB; b++) { rate[b] = tq[b] / 100; s12[b] = ts[b] / 100; tot[b] = tc[b] / 100; }
+    hzBlockPct(row('snowrate'), ring.subarray(so, so + N), geo, 0, 100);
+    hzBlockPct(row('snow12'), sum, geo, 0, 100);
+    hzBlockPct(row('snowtot'), cum, geo, 0, 100);
   }
-  if (M.zrl && F.zr_le) { hzRollRaw(st.zlRing, st.zlSum, 24, F.zr_le, N, fi); hzMaxI32(row('zrl'), st.zlSum, blk, N, NB, F.zr_le.sc); }
-  if (M.ice && F.zr_ice) { hzRollRaw(st.iceRing, st.iceSum, 24, F.zr_ice, N, fi); hzMaxI32(row('ice'), st.iceSum, blk, N, NB, F.zr_ice.sc); }
+  if (M.zrl && F.zr_le) { hzRollRaw(st.zlRing, st.zlSum, 24, F.zr_le, N, fi); hzBlockPct(row('zrl'), st.zlSum, geo, F.zr_le.sc); }
+  if (M.ice && F.zr_ice) { hzRollRaw(st.iceRing, st.iceSum, 24, F.zr_ice, N, fi); hzBlockPct(row('ice'), st.iceSum, geo, F.zr_ice.sc); }
   // flash freeze: 2 m temperature 33 F or warmer three hours ago, 30 F or colder now, a fall of at least 10 F, and 0.01 in of liquid in the last six hours to leave the roads wet
   if (M.flash && F.t2m && F.qpf) {
     const t = F.t2m, q = F.qpf, tr = st.tRing, qr = st.qRing, qs = st.qSum, t0 = (fi % 4) * N, tOld = ((fi + 1) % 4) * N, qo = (fi % 6) * N;
@@ -2238,19 +2273,29 @@ async function hzStart() {
       HZ.D[m] = { nF: nF[m], M };
       st[m] = hzNewState(N);
     }
-    const keys = HZ_NEEDS.filter((k) => S.pby[k] && S.pby[k].dtype === 'u8'), nChunks = Math.max(...mods.map((m) => Math.ceil(nF[m] / CH)));
-    for (let c = 0; c < nChunks; c++) {
+    const keys = HZ_NEEDS.filter((k) => S.pby[k] && S.pby[k].dtype === 'u8');
+    // a model's hours come from one or more runs; they are read in timeline order, one file (run, chunk) at a time, the models taking turns so both show up early
+    const segs = {};
+    for (const m of mods) {
+      const mi = S.man.models[m]; segs[m] = [];
+      mi.frames.forEach((f, i) => {
+        const rid = f.run || mi.base, c = Math.floor(f.fh / CH), last = segs[m][segs[m].length - 1];
+        if (last && last.rid === rid && last.c === c) last.f.push([i, f.fh]); else segs[m].push({ rid, c, f: [[i, f.fh]] });
+      });
+    }
+    const nSeg = Math.max(...mods.map((m) => segs[m].length));
+    for (let q = 0; q < nSeg; q++) {
       for (const m of mods) {
-        if (c * CH >= nF[m]) continue;
-        const stacks = await Promise.all(keys.map((k) => hzLoad(m, k, c)));
+        const seg = segs[m][q];
+        if (!seg) continue;
+        const stacks = await Promise.all(keys.map((k) => hzLoad(seg.rid, k, seg.c)));
         if (token !== HZ.token) return;
         const have = {};
         keys.forEach((k, n) => { if (stacks[n]) have[k] = stacks[n]; else HZ.failed++; });
-        const nf = Math.min(CH, nF[m] - c * CH);
-        for (let s = 0; s < nf; s++) {
+        for (const [fi, fh] of seg.f) {
           const F = {};
-          for (const k of Object.keys(have)) { const sp = have[k].spec; F[k] = { raw: have[k].raw, base: s * N, sc: sp.scale, off: sp.offset }; }
-          hzProcessFrame(st[m], c * CH + s, F, HZ.D[m].M, geo, snsqValue);
+          for (const k of Object.keys(have)) { const sp = have[k].spec; F[k] = { raw: have[k].raw, base: (fh - seg.c * CH) * N, sc: sp.scale, off: sp.offset }; }
+          hzProcessFrame(st[m], fi, F, HZ.D[m].M, geo, snsqValue);
           HZ.done++;
           await hzTick();          // let the map and the controls breathe between hours
           if (token !== HZ.token) return;
@@ -2266,9 +2311,9 @@ async function hzStart() {
   }
 }
 // a chunk another part of the page has already decoded is reused; otherwise it is read without entering the page's cache
-async function hzLoad(model, key, c) {
-  const ck = model + '.' + key + '.' + c;
-  try { return stackCache.has(ck) ? await stackCache.get(ck) : await loadStack(model, key, c); } catch (e) { return null; }
+async function hzLoad(rid, key, c) {
+  const ck = stackKey(rid, key, c);
+  try { return stackCache.has(ck) && stackTok.get(ck) === fileToken(rid, key, c) ? await stackCache.get(ck) : await loadStack(rid, key, c); } catch (e) { return null; }
 }
 
 let hzTimer = 0;
@@ -2366,7 +2411,7 @@ function hzNotesHtml(metrics) {
     return `<tr><th>${m.label}</th>${cell(1)}${cell(2)}${cell(3)}${cell(4)}</tr>`;
   }).join('');
   return `<table class="hztab"><tr><th></th><th>Notable</th><th>Significant</th><th>Major</th><th>Extreme</th></tr>${rows}</table>
-    <p>Levels are rules of thumb loosely modeled on criteria the National Weather Service uses in the Northeast. They mark model hours worth a look; they are not warnings and not calibrated to observed impacts. Each value is the highest (lowest for wind chill and visibility) found in any 24 km block of the area, from the model chosen in the Model menu. Mountain summits can flag wind and cold in nearly every storm: zoom in and the flags follow the view.</p>
+    <p>Levels are rules of thumb loosely modeled on criteria the National Weather Service uses in the Northeast. They mark model hours worth a look; they are not warnings and not calibrated to observed impacts. Each value is the highest (lowest for wind chill and visibility) found in any 24 km block of the area, from the model chosen in the Model menu. Snowfall, freezing rain and ice are the exception: a block's value is the 95th percentile of its 64 cells (the 4th highest), so one to three spiky cells in the model do not set the flag, while a band a few cells wide still does. Mountain summits can flag wind and cold in nearly every storm: zoom in and the flags follow the view.</p>
     <p><b>Wind scale</b> (Beaufort / NWS marine wording) tags the wind and gust hazards: ${HZ_WIND_SCALE.map((t, i) => `${t.name.toLowerCase()} ${t.kt}${HZ_WIND_SCALE[i + 1] ? '&ndash;' + (HZ_WIND_SCALE[i + 1].kt - 1) : '+'} kt (${t.mph}${HZ_WIND_SCALE[i + 1] ? '&ndash;' + (HZ_WIND_SCALE[i + 1].mph - 1) : '+'} mph)`).join(', ')}. The tag follows the peak value of the hazard; it is separate from the flag's level, and a gust is tagged by its speed like a sustained wind.</p>
     <p><b>CONUS only:</b> the flags count only 24 km blocks that hold land of the contiguous United States (the Great Lakes on the US side included). Hazards in Canada or over the open ocean are never flagged, but <b>Show on map</b> still outlines them with dashed lines.</p>
     <p><b>Snowfall</b> uses the Kuchera ratio and ignores the Snow ratio menu. <b>Flash freeze</b>: 2 m temperature 33&deg;F or warmer three hours earlier and 30&deg;F or colder now, a fall of 10&deg;F or more, and at least 0.01 in of liquid precipitation in the previous six hours. <b>Snow squall</b>: the SNSQ parameter, only where the model has precipitation. <b>Blizzard</b>: visibility of a quarter mile or less with gusts of 35 mph or more, counted in consecutive hours (the NWS asks for 3). <b>Freezing rain</b>: model freezing-rain liquid and the flat-surface ice estimate over 24 h. <b>Freezing drizzle</b>: the cloud-top rule of the Freezing drizzle potential map, at its strongest setting.</p>`;
@@ -2674,7 +2719,7 @@ function gifFrameText(ti) {
   const fh = [];
   for (const m of MODELS) {
     const mi = S.man.models[m], i = mi ? frameAt(m, ti) : undefined;
-    if (i !== undefined && !(S.mode === 'hrrr' && m !== 'hrrr') && !(S.mode === 'rrfs' && m !== 'rrfs')) fh.push(`${MLABEL[m]} f${String(mi.frames[i].fh).padStart(2, '0')}`);
+    if (i !== undefined && !(S.mode === 'hrrr' && m !== 'hrrr') && !(S.mode === 'rrfs' && m !== 'rrfs')) fh.push(frameLabel(m, i));
   }
   const loc = d.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', timeZoneName: 'short' });
   return {
@@ -3209,7 +3254,8 @@ function updateRunInfo() {
   const man = S.man, parts = [];
   for (const m of MODELS) {
     if (!man.models[m]) continue;
-    parts.push(cycleLabel(m));
+    const b = buildState(m);
+    parts.push(cycleLabel(m) + (b && !b.done ? ` <span class="flag live" title="This run is still coming in from NOAA; the hours it has not reached yet are filled in from the run before it">f${String(b.n - 1).padStart(2, '0')}/f${String(b.last).padStart(2, '0')}${b.filler ? ' + earlier run' : ''}</span>` : ''));
   }
   const age = Math.max(0, Math.round((Date.now() - Date.parse(man.generated)) / 60e3));
   const ageTxt = age < 90 ? `${age} min ago` : `${Math.round(age / 60)} h ago`;
@@ -3301,15 +3347,47 @@ function toast(msg, action) {
   if (action) $('#toastBtn').onclick = action.fn;
   else setTimeout(() => { t.style.display = 'none'; }, 5000);
 }
+// A new manifest of the same format is taken in place, so hours appear on the map as the build publishes them; anything else (a new format or grid) asks for a reload.
+// The decoded frames of an hour never change, so what is on screen stays; only the files that grew are read again.
+function sameShape(a, b) { return a.version === b.version && a.grid.nx === b.grid.nx && a.grid.ny === b.grid.ny && a.products.length === b.products.length; }
+function manifestNews(oldMan, man) {
+  const out = [];
+  for (const m of MODELS) {
+    const a = oldMan.models[m], b = man.models[m];
+    if (!b) continue;
+    if (!a || a.base !== b.base) out.push(`${MLABEL[m]} ${b.cycle.slice(11, 13)}Z run`);
+    else if (b.runs[b.base].n > a.runs[a.base].n) out.push(`${MLABEL[m]} f${String(b.runs[b.base].n - 1).padStart(2, '0')}`);
+  }
+  return out;
+}
+function applyManifest(man) {
+  const oldMan = S.man, tNow = S.times[S.ti];
+  S.man = man;
+  buildTimeline();
+  S.ti = Math.max(0, S.times.indexOf(tNow) >= 0 ? S.times.indexOf(tNow) : S.times.findIndex((t) => t >= tNow));
+  if (S.ti < 0 || S.times[S.ti] === undefined) S.ti = S.times.length - 1;
+  $('#rngTime').value = S.ti;
+  updateRunInfo();
+  const news = manifestNews(oldMan, man);
+  toast(news.length ? 'New model data: ' + news.join(', ') + '.' : 'Model data updated.');
+  HZ.state = 'idle'; HZ.token++;
+  if (HZ.ok) setTimeout(hzStart, 400);
+  render();
+}
+let pollTimer = 0;
+const anyBuilding = () => MODELS.some((m) => { const b = S.man && S.man.models[m] && buildState(m); return b && !b.done; });
 async function pollManifest() {
-  if (document.hidden) return;
+  clearTimeout(pollTimer);
   try {
+    if (document.hidden) return;
     const r = await fetch(DATA + 'manifest.json?_=' + Date.now(), { cache: 'no-store' });
     if (!r.ok) return;
     const m = await r.json();
-    if (m.generated !== S.man.generated) toast('New model data is available.', { label: 'Reload', fn: () => location.reload() });
-    else updateRunInfo();
+    if (m.generated === S.man.generated) updateRunInfo();
+    else if (sameShape(S.man, m)) applyManifest(m);
+    else toast('New model data is available.', { label: 'Reload', fn: () => location.reload() });
   } catch (e) { /* offline */ }
+  finally { pollTimer = setTimeout(pollManifest, anyBuilding() ? 2 * 60e3 : 5 * 60e3); }          // a run still coming in is looked at more often
 }
 
 // ================================================================================== startup
@@ -3399,7 +3477,7 @@ async function boot() {
   getStack('hrrr', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); refreshTip(); if (S.relief) buildShade(); }).catch(() => getStack('rrfs', 'terrain').then((st) => { S.terrain = decodeFrame(st, 0); }).catch(() => {}));
   await render();
   hzInit();
-  setInterval(pollManifest, 5 * 60e3);
+  pollTimer = setTimeout(pollManifest, anyBuilding() ? 2 * 60e3 : 5 * 60e3);
   setInterval(() => { if (!document.hidden) updateRunInfo(); }, 60e3);
   document.addEventListener('visibilitychange', () => {          // a hidden tab neither animates nor polls; coming back checks for a new run at once
     if (document.hidden) { if (S.playing) stopPlay(); } else { pollManifest(); updateRunInfo(); }
@@ -3498,5 +3576,5 @@ function wire() {
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 // exposed for tests and for poking around in the console
-window.WX = { niceTicks, tickLabel, drawTimeAxis, lgTicks, gifExport, gifPalette, gifDrawLegend, gifCompose, gifGeom, drawCrystalLegend, GF, getMap: () => map, S, HZ, hzUpdate, hzWhere, hzCtx, hzGo, hzClearFocus, hzLayer: () => hzLayer, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
+window.WX = { niceTicks, tickLabel, drawTimeAxis, lgTicks, gifExport, gifPalette, gifDrawLegend, gifCompose, gifGeom, drawCrystalLegend, GF, getMap: () => map, S, HZ, pollManifest, frameLabel, hzUpdate, hzWhere, hzCtx, hzGo, hzClearFocus, hzLayer: () => hzLayer, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
 })();
