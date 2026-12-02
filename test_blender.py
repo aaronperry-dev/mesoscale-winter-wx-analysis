@@ -2329,12 +2329,12 @@ def _place(name, lat, lon, pop, **kw):
 def test_place_selection_keeps_labels_apart_at_every_zoom_and_gives_each_its_lowest_zoom():
     import numpy as np
     import basemap
-    cands = [_place("Big", 44.0, -70.0, 900000), _place("Near", 44.2, -70.0, 800000), _place("Far", 45.5, -68.0, 800000), _place("Tiny", 43.0, -72.0, 1500)]
+    cands = [_place("Big", 44.0, -70.0, 900000), _place("Near", 44.2, -70.0, 800000), _place("Far", 45.5, -68.0, 800000), _place("Tiny", 43.0, -72.0, 1500), _place("Mid", 43.1, -72.0, 40000)]          # Tiny is beside a bigger place, so only its size sets its zoom
     out = basemap.select_places(cands)
     by = {p[0]: p for p in out}
     assert by["Big"][3] == 5 and by["Far"][3] == 5            # big places show from the start
     assert by["Near"][3] > 5                                  # too close to Big to share its zoom
-    assert by["Tiny"][3] == 10                                # a small place waits for the closest zoom
+    assert by["Tiny"][3] == 9                                 # a place of a thousand or so waits for the close zooms
     for z in basemap.ZOOMS:                                   # nothing showing at z sits closer than SEP[z] to anything else showing at z
         shown = [p for p in out if p[3] <= z]
         x, y = basemap._px([p[2] for p in shown], [p[1] for p in shown], z)
@@ -2385,3 +2385,26 @@ def test_shipped_places_are_ordered_unique_and_credit_geonames():
     assert [p[3] for p in d] == sorted(p[3] for p in d)       # the viewer relies on lowest zoom first
     assert {"Fryeburg", "Augusta", "Concord", "Montpelier"} <= {p[0] for p in d}
     assert "GeoNames" in (HERE / "app.js").read_text() and "GeoNames" in (HERE / "README.md").read_text()
+
+
+def test_census_places_and_new_england_towns_are_read_and_matched_by_name():
+    import basemap
+    head = "GEOID,GNIS ID,Name,Short Name,State,County GEOID,Urban Area GEOID,FIPS Class,Population,Housing Units,Land Area,Water Area,Latitude,Longitude\n"
+    places = head + "1,1,Conway Census Designated Place,Conway,NH,33003,,U6,3833,1,1,1,43.979,-71.12\n2,2,Jackman,Jackman,ME,23025,,U6,,,,,45.624,-70.255\n3,3,Sunny Mobile Home Park,Sunny Mobile Home Park,ME,23025,,U6,,,,,45.0,-70.0\n"
+    got = basemap.census_places(places)
+    assert [(p["name"], p["pop"], p["reg"]) for p in got] == [("Conway", 3833, "USNH"), ("Jackman", 0, "USME")]        # a hamlet with no count is kept, a mobile home park is not
+    thead = "GEOID,GNIS ID,Name,County GEOID,FIPS Class,Population,Housing Units,Land Area,Water Area,Latitude,Longitude\n"
+    towns = thead + "1,1,Town of Conway,33003,T1,9822,1,1,1,43.96,-71.09\n2,2,Town of Jackman,23025,T1,756,1,1,1,45.63,-70.25\n3,3,Town of Allagash,23003,T1,213,1,1,1,47.09,-69.09\n4,4,Township 12 R4,23003,T1,0,1,1,1,47.5,-69.0\n5,5,Autaugaville Division,01001,Z5,4481,1,1,1,32.4,-86.7\n"
+    t = basemap.census_towns(towns)
+    assert [x["name"] for x in t] == ["Conway", "Jackman", "Allagash"]                                          # prefixes dropped; unorganized townships and county divisions left out
+    rest = basemap.lift_pops(got, t)
+    assert [x["name"] for x in rest] == ["Allagash"]                                                          # Conway and Jackman matched their villages
+    assert {p["name"]: p["pop"] for p in got} == {"Conway": 9822, "Jackman": 756}                             # which take the town's larger count
+
+
+def test_a_small_place_far_from_anything_bigger_shows_from_zoom_8():
+    import basemap
+    lone = basemap.select_places([_place("Hub", 45.0, -69.0, 30000), _place("Remote", 47.1, -69.1, 213), _place("Near", 45.05, -69.0, 400)])
+    by = {p[0]: p for p in lone}
+    assert by["Remote"][3] == 8                               # nothing within twice the zoom 8 spacing, so it is the only name for miles
+    assert by["Near"][3] > 8                                  # next to a bigger place, it waits for room

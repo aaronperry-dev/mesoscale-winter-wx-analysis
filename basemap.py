@@ -1,8 +1,8 @@
 """Build basemap.json: the vector basemap the viewer draws itself (no map tiles, so nothing can start asking for an API key).
 
 Sources: Natural Earth 1:10m, public domain (land, lakes, rivers, coastline, state/province lines, national boundary lines, populated places, admin-1 and
-admin-2 polygons; the US county lines in it come from the Census Bureau), and GeoNames (CC BY 4.0, geonames.org) for the smaller towns, from its list of
-places with 1,000 or more people.  Run:  python basemap.py   (needs network, numpy);  python basemap.py basemap.json --places-only  redoes only the place names.
+admin-2 polygons; the US county lines in it come from the Census Bureau), GeoNames (CC BY 4.0, geonames.org) for the smaller towns, from its list of
+places with 1,000 or more people, and the Census Bureau's places and New England towns (public domain, via github.com/bdurand/us_geo) for the smallest.  Run:  python basemap.py   (needs network, numpy);  python basemap.py basemap.json --places-only  redoes only the place names.
 
 The file is committed to the repo and only rebuilt when you change the area.  Layout of basemap.json (all coordinates [lon, lat], rounded to 3 decimals):
   land      list of rings (filled, draws under everything)
@@ -27,6 +27,10 @@ from build import _simplify, _clip_line
 BOX = (-85.0, -58.0, 34.5, 52.0)         # lon0, lon1, lat0, lat1: must stay wider than the viewer's pan limits (app.js setMaxBounds: 36 to 50.5 N, 83 to 60 W), or clipped polygon edges show up as false shoreline
 NE = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/"
 GEONAMES = "https://raw.githubusercontent.com/nabilashraf/cities1000/master/cities1000.txt"          # GeoNames cities1000 (CC BY 4.0), tab separated, one place a line
+US_GEO = "https://raw.githubusercontent.com/bdurand/us_geo/main/data/2020_dist/"                 # the 2020 Census places and county subdivisions (public domain), plus GNIS populated places with no count
+CENSUS_PLACES = US_GEO + "places.csv"
+CENSUS_TOWNS = US_GEO + "county_subdivisions.csv"
+TOWN_STATES = {"23": "ME", "33": "NH", "50": "VT", "25": "MA", "09": "CT", "44": "RI"}     # New England: the town, not a village inside it, is the unit people name
 OUT = "basemap.json"
 
 # water body names Natural Earth does not label at this scale: name, lat, lon, lowest zoom, size (0 large .. 2 small)
@@ -111,8 +115,10 @@ def in_box(lon, lat):
 ZOOMS = (5, 6, 7, 8, 9, 10)                                      # the viewer's zoom range (app.js: minZoom 5, maxZoom 10)
 # Names are spaced by map distance so every part of the map gets labels at every zoom, not just where the big cities are: a place is given the lowest zoom at which no bigger
 # place that is already showing is closer than SEP pixels (the viewer's map is 256 * 2^zoom pixels around), and a place is never shown before its size allows (POP_FLOOR).
-SEP = {5: 30, 6: 42, 7: 46, 8: 46, 9: 42, 10: 36}
-POP_FLOOR = ((700000, 5), (100000, 6), (35000, 7), (12000, 8), (4000, 9))      # (at least this many people, lowest zoom); smaller places start at 10
+SEP = {5: 30, 6: 42, 7: 46, 8: 46, 9: 42, 10: 18}
+POP_FLOOR = ((700000, 5), (100000, 6), (25000, 7), (2500, 8), (1000, 9))      # (at least this many people, lowest zoom); smaller places, and ones with no count, start at 10
+ISOLATED_POP = 100                                               # a place this size or bigger, with nothing showing within ISOLATED_SEP x SEP at zoom 8, shows from zoom 8: the north woods get names
+ISOLATED_SEP = 2.0
 CAPITAL_FLOOR = 6                                                # a state or provincial capital shows from here whatever its size
 QUOTA = ((3, 6), (6, 7), (12, 8), (24, 9))                       # (a state's or province's nth biggest place or fewer, lowest zoom): sparse states still get names, not only crowded ones
 CAPITAL_BONUS = 200000                                           # and ranks as if it had this many more people, so it keeps its spot over a similar-sized neighbor
@@ -135,6 +141,69 @@ def _px(lon, lat, z):
     k = 256.0 * 2.0 ** z
     lat = np.clip(np.asarray(lat, dtype=float), -85.0, 85.0)
     return (np.asarray(lon, dtype=float) + 180.0) / 360.0 * k, (0.5 - np.log(np.tan(np.pi / 4 + np.radians(lat) / 2)) / (2 * np.pi)) * k
+
+
+_TOWN_PREFIX = ("town of ", "plantation of ", "city of ", "village of ", "borough of ")
+_TOWN_SKIP = ("township", "unorganized", " gore", " grant", " purchase", " surplus", " location", " academy", " wels", " twp", "island")
+_HAMLET_SKIP = ("mobile home", "trailer", "estates", "subdivision", "condominium", "apartments", "acres")
+
+
+def census_places(text):
+    """US places inside BOX from the Census places file: [{name, lat, lon, pop, reg}].  pop is 0 for the GNIS populated places that have no count."""
+    import csv
+    out = []
+    for r in csv.DictReader(text.splitlines()):
+        try:
+            lat, lon = float(r["Latitude"]), float(r["Longitude"])
+        except ValueError:
+            continue
+        if not in_box(lon, lat):
+            continue
+        pop = int(r["Population"]) if r["Population"].isdigit() else 0
+        name = (r["Short Name"] or r["Name"]).strip()
+        if not name or (pop == 0 and any(w in name.lower() for w in _HAMLET_SKIP)):
+            continue
+        out.append({"name": name, "lat": lat, "lon": lon, "pop": pop, "reg": "US" + r["State"]})
+    return out
+
+
+def census_towns(text):
+    """New England towns and plantations from the county subdivision file: [{name, lat, lon, pop, reg}]."""
+    import csv
+    out = []
+    for r in csv.DictReader(text.splitlines()):
+        st = TOWN_STATES.get(r["County GEOID"][:2])
+        if not st or r["FIPS Class"] != "T1":
+            continue
+        name = r["Name"].strip()
+        for pre in _TOWN_PREFIX:
+            if name.lower().startswith(pre):
+                name = name[len(pre):]
+                break
+        if not name or any(w in name.lower() for w in _TOWN_SKIP) or name[0].isdigit():
+            continue
+        lat, lon = float(r["Latitude"]), float(r["Longitude"])
+        if in_box(lon, lat):
+            out.append({"name": name, "lat": lat, "lon": lon, "pop": int(r["Population"] or 0), "reg": "US" + st})
+    return out
+
+
+def lift_pops(places, towns):
+    """Where a town has the name of a place within 0.3 degrees (its village), the place takes the town's larger count; returns the towns that matched nothing."""
+    if not places:
+        return list(towns)
+    plat = np.array([b["lat"] for b in places]); plon = np.array([b["lon"] for b in places]); pn = [_norm(b["name"]) for b in places]
+    rest = []
+    for t in towns:
+        d = np.hypot(plat - t["lat"], (plon - t["lon"]) * np.cos(np.radians(t["lat"])))
+        tn = _norm(t["name"])
+        hit = [i for i in np.flatnonzero(d < 0.3) if pn[i] == tn]
+        if not hit:
+            rest.append(t)
+            continue
+        for i in hit:
+            places[i]["pop"] = max(places[i]["pop"], t["pop"])
+    return rest
 
 
 def geonames_places(text):
@@ -178,6 +247,11 @@ def select_places(cands):
     seen = {}                                                    # places of each state or province so far: the ones that come first are its biggest
     for i, c in enumerate(order):
         floor = min(CAPITAL_FLOOR, zoom_for_pop(c["pop"])) if c.get("cap") else zoom_for_pop(c["pop"])
+        if floor > 8 and c["pop"] >= ISOLATED_POP:                 # nothing near it at zoom 8: it is the only name for miles
+            shown = np.flatnonzero(zs[:i] <= 8)
+            x, y = xy[8]
+            if not len(shown) or (np.hypot(x[shown] - x[i], y[shown] - y[i]) >= ISOLATED_SEP * SEP[8]).all():
+                floor = 8
         n = 0
         if c.get("reg"):
             n = seen[c["reg"]] = seen.get(c["reg"], 0) + 1
@@ -219,8 +293,17 @@ def build_places():
         j = int(d.argmin())
         e["reg"] = allgn[j]["reg"] if d[j] < 0.6 else None
     gn = merge_places(ne, allgn)
-    print(f"  Natural Earth {len(ne)}, GeoNames added {len(gn)}", flush=True)
-    return select_places(ne + gn)
+    allp = ne + gn
+    rc = requests.get(CENSUS_PLACES, timeout=300)
+    rc.raise_for_status()
+    cp = merge_places(allp, census_places(rc.content.decode("utf8")))
+    allp += cp
+    rt = requests.get(CENSUS_TOWNS, timeout=300)
+    rt.raise_for_status()
+    towns = lift_pops(allp, census_towns(rt.content.decode("utf8")))                 # not merge_places: a town sits next to unrelated hamlets, and is kept unless its village is already there
+    allp += towns
+    print(f"  Natural Earth {len(ne)}, GeoNames added {len(gn)}, Census places added {len(cp)}, New England towns added {len(towns)}", flush=True)
+    return select_places(allp)
 
 
 def main(path=OUT):

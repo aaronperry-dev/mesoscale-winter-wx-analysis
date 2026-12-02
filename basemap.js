@@ -1,4 +1,4 @@
-/* Vector basemap drawn on two canvases from basemap.json (Natural Earth, public domain; place names also from GeoNames, CC BY 4.0; US county lines are Census Bureau data republished by Natural Earth).
+/* Vector basemap drawn on two canvases from basemap.json (Natural Earth, public domain; place names also from GeoNames, CC BY 4.0, and the Census Bureau; US county lines are Census Bureau data republished by Natural Earth).
  *
  * Why not tiles: free tile servers now ask for API keys. This draws the map itself, so nothing can expire.
  *
