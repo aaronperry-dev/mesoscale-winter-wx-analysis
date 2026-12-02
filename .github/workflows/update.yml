@@ -2,8 +2,11 @@ name: Update model data and deploy
 
 on:
   schedule:
-    - cron: "17 * * * *"      # hourly; HRRR and RRFS files are normally up by about 50 min after the cycle
-  workflow_dispatch:
+    # Only around the 00/06/12/18Z cycles. Each cycle's hours come out from about 1 h after the cycle time (f00) to about 3.4 h (RRFS f84; HRRR f48 is out at about 2 h),
+    # so the build looks every 30 min from 1 to 4 h after the cycle (:05 and :35, off the congested top of the hour) and adds whatever hours are new. There is no
+    # polling outside those windows. Most polls find nothing new and end in seconds (see "Build model data").
+    - cron: "5,35 1-4,7-10,13-16,19-22 * * *"
+  workflow_dispatch:           # always builds
   push:
     branches: [main]
     paths-ignore: ["README.md", "test_blender.py", ".github/workflows/tests.yml"]
@@ -13,15 +16,18 @@ permissions:
   pages: write
   id-token: write
 
-# One build at a time. A new trigger (a push, the hourly schedule, or a manual run) cancels a build that is still running, so a stale run can
-# never finish after, or deploy over, a newer one. The deploy job has its own group and is never cancelled part way through.
+# One build at a time. A push or a manual run cancels a build that is still running, so a stale run can never finish after, or deploy over, a newer one.
+# A scheduled poll never cancels anything: it waits its turn (and a newer poll replaces an older waiting one), so frequent polling cannot starve a build that is
+# still running. The deploy job has its own group and is never cancelled part way through.
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     concurrency:
       group: winterwx-build
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name != 'schedule' }}
+    outputs:
+      built: ${{ steps.build.outputs.built }}
     steps:
       - uses: actions/checkout@v4
 
@@ -33,10 +39,33 @@ jobs:
       - name: Install requirements
         run: pip install -r requirements.txt
 
+      # Scheduled runs only: where the deployed site is, so the build can see which cycles it already holds.
+      - name: Find the deployed site
+        id: site
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .html_url 2>/dev/null || true)
+          if [ -z "$url" ]; then
+            owner="${GITHUB_REPOSITORY_OWNER,,}"; repo="${GITHUB_REPOSITORY#*/}"
+            if [ "${repo,,}" = "$owner.github.io" ]; then url="https://$owner.github.io"; else url="https://$owner.github.io/$repo"; fi
+          fi
+          echo "deployed site: $url"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      # Picks the newest 00/06/12/18Z run of each model on its own (the two may differ). A scheduled poll takes the deployed site as its starting point: it reuses the
+      # files that site already has, builds only the hours NOAA has published since, and keeps the last complete run of each model as the fallback for the hours the
+      # new run has not reached. If there is nothing new, nothing is built and `built` is false, so the assemble, upload and deploy steps are skipped. A push or a
+      # manual run builds everything from NOAA; so does a poll that cannot use the deployed site's data.
       - name: Build model data
-        run: python build.py --out site/data --procs 4
+        id: build
+        env:
+          SITE_URL: ${{ steps.site.outputs.url }}
+        run: python build.py --out site/data --procs 4 ${SITE_URL:+--from-live "$SITE_URL"}
 
       - name: Assemble site
+        if: steps.build.outputs.built == 'true'
         run: |
           cp index.html style.css app.js leaflet.js leaflet.css LEAFLET-LICENSE basemap.json basemap.js sw.js site/
           python stamp.py site
@@ -45,11 +74,13 @@ jobs:
           ls site/data | head -5
 
       - uses: actions/upload-pages-artifact@v3
+        if: steps.build.outputs.built == 'true'
         with:
           path: site
 
   deploy:
     needs: build
+    if: needs.build.outputs.built == 'true'
     runs-on: ubuntu-latest
     concurrency:
       group: pages-deploy
