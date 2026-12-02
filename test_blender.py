@@ -1426,7 +1426,11 @@ def test_snow_squall_companion_lines_are_real_contoured_products_and_travel_in_t
     keys = re.findall(r"\{ key: '(\w+)', short: ", js.split("const SQUALL_LINES = [", 1)[1].split("];", 1)[0])
     assert keys[0] == "sq_conv" and keys[-2:] == ["fgen925", "fgen"] and len(keys) == len(set(keys)) >= 5          # convergence first (on by default), the frontogenesis lines last
     for k in keys:                                   # each companion is a catalogued field with contour levels, or the line could never be drawn (sq_conv is derived in derive.py)
+        if k == "v_dmslp":                           # the one browser-made companion: this hour's pressure minus the one 3 h earlier
+            assert "kind: 'tchange', src: 'mslp', hrs: 3" in js and "contours: [[-4, '-4']" in js and "if (v.aux) continue;" in js
+            continue
         assert getattr(products.BY_KEY[k], "contours", None), k
+    assert "mslp" in keys and "v_dmslp" in keys
     # every companion has its own dash pattern (solid for the first), so several can be told apart in black
     dashes = re.findall(r"dash: (\[[^\]]*\])", js.split("const SQUALL_LINES = [", 1)[1].split("];", 1)[0])
     assert len(set(dashes)) == len(dashes) == len(keys)
@@ -1559,3 +1563,17 @@ def test_frontogenesis_smoothing_cuts_the_extremes_but_keeps_the_pattern():
 def test_deploy_workflow_ships_service_worker_and_stamps():
     y = (HERE / ".github" / "workflows" / "update.yml").read_text()
     assert " sw.js site/" in y and "python stamp.py site" in y
+
+
+def test_cobb_weights_the_strongest_ascent_layer_most():
+    """Eq. 7 of the published algorithm: weight = w * (w / wmax)**2 * depth, so a layer with twice the ascent counts eight times as much, not twice."""
+    L, ny, nx = 4, 1, 1
+    t = np.array([-2.0, -8.0, -15.0, -25.0], np.float32).reshape(L, 1, 1)
+    rh = np.full((L, 1, 1), 100.0, np.float32)
+    dz = np.array([0.0, 500.0, 500.0, 500.0], np.float32).reshape(L, 1, 1)
+    om = np.array([0.0, -5.0, -10.0, 0.0], np.float32).reshape(L, 1, 1)             # layer-mean ascent 2.5, 7.5, 5 (microbar/s), strongest in the middle layer
+    got = float(th.cobb_slr(t, rh, om, dz, lo=0.0, hi=99.0)[0, 0])
+    tm = np.array([-5.0, -11.5, -20.0]); lsr = np.interp(tm, th.COBB_T_C, th.COBB_LSR); w = np.array([2.5, 7.5, 5.0]); wf = w * (w / w.max()) ** 2 * 500.0
+    assert got == pytest.approx(float((wf * lsr).sum() / wf.sum()), rel=1e-4)
+    assert th.kakq_slr(np.float32(1500.0)) == pytest.approx(-0.1621 * 1500.0 + 257.98, abs=1e-3)
+    assert float(th.kuchera_slr(np.array([[[-10.0]]], np.float32))[0, 0]) == pytest.approx(12.0 + (271.16 - 263.15), abs=1e-3)

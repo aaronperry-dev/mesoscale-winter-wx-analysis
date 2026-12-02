@@ -195,8 +195,8 @@ const VIRTUAL = [
   mSnow('v_s12', 'Snowfall at 12:1', snowBy(12), 'Liquid that fell as snow times a fixed 12:1.'),
   mSnow('v_s13', 'Snowfall at 13:1', snowBy(13), 'Liquid that fell as snow times a fixed 13:1.', 'v_s12'),
   mSnow('v_skuch', 'Snowfall, Kuchera ratio', snowBy('slr'), 'Hourly Kuchera ratio (warmest temperature from the surface to 500 hPa) times the snow liquid equivalent, summed.', 'v_s13'),
-  mSnow('v_scobb', 'Snowfall, Cobb ratio', snowBy('slr_cobb'), 'Hourly Cobb-style ratio (saturated, rising layers weighted by omega and depth) times the snow liquid equivalent, summed. Uses 25 hPa model levels, so it approximates the operational Cobb algorithm.', 'v_skuch'),
-  mSnow('v_skakq', 'Snowfall, KAKQ thickness ratio', snowBy('slr_kakq'), 'Hourly ratio from the 850-700 hPa thickness (linear fit from the NWS Wakefield study) times the snow liquid equivalent. Where 850 hPa is below ground the Kuchera ratio is used.', 'v_scobb'),
+  mSnow('v_scobb', 'Snowfall, Cobb ratio', snowBy('slr_cobb'), 'Hourly Cobb-style ratio (ice-saturated layers weighted by ascent cubed over the strongest ascent, times depth, as in the published algorithm) times the snow liquid equivalent, summed. In a 2026 study of Northeast storms it had one of the larger errors of ten methods, so treat it as one view, not the best. Uses 25 hPa model levels, so it approximates the operational Cobb algorithm.', 'v_skuch'),
+  mSnow('v_skakq', 'Snowfall, KAKQ thickness ratio', snowBy('slr_kakq'), 'Hourly ratio from the 850-700 hPa thickness (linear fit from the NWS Wakefield study) times the snow liquid equivalent. It had the lowest error of ten ratio methods in a 2026 study of Northeast storms, though it tended to underestimate totals over about 20 in. Where 850 hPa is below ground the Kuchera ratio is used.', 'v_scobb'),
   mSnow('v_sasnow', 'Snowfall, model ASNOW', [{ key: 'asnow', mult: 1 }], 'The model\'s own variable-density snowfall (grib ASNOW), differenced to hourly and summed. Its ratio comes from the temperature of the lowest model level only (the LLT method, which started in the HRRR). The WPC-HMT experiment found LLT tends to overforecast when a surface inversion sits under near-freezing air in the snow-growth layer, and in marginal, near-freezing events.', 'v_skakq'),
   { key: 'v_smax', label: 'Snowfall, highest method', group: 'snowm', after: 'v_sasnow', kind: 'spread', stat: 'max', unit: 'in', ramp: 'Snow', breaks: SNOW_BREAKS, decimals: 1, contours: SNOW_LINES, methods: SNOW_METHODS,
     why: 'The largest snowfall among 12:1, 13:1, Kuchera, Cobb, KAKQ and ASNOW at each point: a worst-case style scenario for impact messaging. Not a probability. Forecasters in the WPC-HMT experiment found such high-end guidance useful for decision support, with the caution that it can overstate the area of heavy snow.' + NOTE_SETTLE },
@@ -221,6 +221,9 @@ const VIRTUAL = [
   { key: 'v_lpidx', label: 'Lightning production index (0-100)', group: 'thunder', first: true, kind: 'ltgidx', unit: '', ramp: 'Thunder', breaks: [10, 25, 40, 60, 75, 90], decimals: 0, mask_precip: true,
     legendNote: 'Under 25 unlikely · 25-60 some charging ingredients · 60+ ingredients together',
     why: 'Screening index for lightning in any precipitation, built from what the literature says mixed-phase charging needs. Weighted ingredients: charging-layer potential (eps times updraft squared between -10 and -20°C, 22%), upward graupel flux (12%), supercooled cloud water (8%), depth of ice and liquid together (8%), hourly maximum updraft (14%), hourly maximum reflectivity at the -10°C level (14%), elevated CAPE (12%), theta-e falling with height (6%) and a cold cloud top (4%). Ingredients are averaged over those the model provides, then multiplied by a gate that needs an echo at -10°C (10 to 20 dBZ). If the model itself makes lightning (0.1 to 1 on its threat scale) the index is at least 90% of that. Weights and cutoffs are my judgment from published studies. One check against satellite lightning (HRRR, the January 29, 2022 nor\'easter, 19 lightning blocks, all offshore convection, none in snow) gave AUC about 0.9 after I removed a depth gate and cut the cloud-top weight, so those two choices are fitted to that case. It has not been verified on thundersnow. Needs the -10 to -20°C layer to lie between 900 and 500 hPa, so it suits the cool season.' },
+  // pressure change over the last 3 hours (hPa), for the isallobar lines on the snow squall map: the rise/fall couplet that marks the leading edge of a squall line
+  { key: 'v_dmslp', label: '3 h sea-level pressure change', group: 'sfc', aux: true, kind: 'tchange', src: 'mslp', hrs: 3, unit: 'hPa', ramp: 'Diff', center: 0, vmin: -6, vmax: 6, decimals: 1,
+    contours: [[-4, '-4'], [-2, '-2'], [-1, '-1'], [1, '+1'], [2, '+2'], [4, '+4']] },
   { key: 'v_snsq', label: 'Snow squall parameter (SNSQ)', group: 'squall', first: true, kind: 'snsq', unit: '', ramp: 'Squall', breaks: [0.1, 0.5, 1, 2, 3, 4], decimals: 1, clear_below: 0.1,
     legendNote: 'Under 0.1 unlikely · about 1 a typical squall day · 2+ strong signal. Needs lift (a front or trough) to act on it',
     why: 'The NWS Burlington snow squall parameter (Banacos, Loconto and DeVoir 2014): (0-2 km mean RH - 60%) / 15%, times (4 - theta-e change from the surface to 2 km AGL) / 4, times (0-2 km mean wind / 9 m/s). Moist air, low-level potential instability and strong low-level wind together. Zero where either of the first two terms is negative or the 2 m wet-bulb is above 1°C (33.8°F). In their 36-case study nearly every squall had a value of 0.1 or more, but many non-squall days do too: false alarms ran 40-50% for values under 1, so treat it as where squalls are possible, not where they are. It does not measure lift; check the 925 hPa frontogenesis and the wind gust and visibility products for a boundary. Not drawn where the parameter is under 0.1. Computed here with 3 km HRRR or RRFS fields; the authors note that finer-resolution input gives larger values, so do not compare with NWS Burlington maps value-for-value, and it has not been checked here against observed squalls.' },
@@ -719,6 +722,15 @@ async function modelField(spec, model, ti) {
     }
     return o;
   }
+  if (spec.kind === 'tchange') {          // this hour's field minus the one spec.hrs hours earlier; nothing where the earlier hour is not in the run
+    const t0 = S.times[ti] - spec.hrs * 3600e3, tj = S.times.indexOf(t0), fj = tj < 0 ? undefined : frameAt(model, tj);
+    if (fj === undefined) return null;
+    const [a, c] = await Promise.all([getFrame(model, spec.src, fi), getFrame(model, spec.src, fj)]), o = new Float32Array(G.N);
+    for (let i = 0; i < G.N; i++) o[i] = a[i] - c[i];
+    let sm = o;
+    for (let k = 0; k < 4; k++) sm = smooth3(sm);          // the stored pressure steps by 0.5 hPa, so the raw difference is stair-stepped: about 4 cells (12 km) of smoothing makes clean isallobars
+    return sm;
+  }
   if (spec.kind === 'snsq') {
     const F = await Promise.all(SNSQ_KEYS.map((k) => getFrame(model, k, fi))), o = new Float32Array(G.N);
     for (let i = 0; i < G.N; i++) o[i] = snsqValue(F[0][i], F[1][i], F[2][i], F[3][i]);
@@ -1137,6 +1149,8 @@ const SQUALL_LINES = [
   { key: 'sbcape', short: 'Surface CAPE', name: 'Surface CAPE', width: 1.9, dash: [2, 3] },
   { key: 'sq_dthe', short: '\u03b8e drop', name: '\u03b8e change, surface to 2 km', width: 1.9, dash: [4, 4] },
   { key: 'lr_s7', short: 'Steep lapse', name: 'Surface\u2013700 hPa lapse rate', width: 1.9, dash: [9, 3, 2, 3] },
+  { key: 'mslp', short: 'Pressure', name: 'Sea-level pressure', width: 1.4, dash: [8, 3] },
+  { key: 'v_dmslp', short: '3 h pressure change', name: '3 h pressure change (isallobars)', width: 1.6, dash: [3, 3] },
   { key: 'fgen925', short: '925 fgen', name: '925 hPa frontogenesis', width: 1.9, dash: [10, 3, 3, 3] },
   { key: 'fgen', short: '850\u2013700 fgen', name: '850\u2013700 hPa frontogenesis', width: 1.9, dash: [12, 5] },
 ];
@@ -1386,7 +1400,7 @@ function crystalTable() {
 function updateAbout(spec) {
   const kindNote = {
     precip: spec.hrs ? `Sum of the hourly model output for the ${spec.hrs} hours ending at the valid time. The Window menu does not apply to this product.` : 'Totals are the sum of hourly model output over the period set in the Window menu.',
-    snsq: 'Computed for each model at the valid time from its 0-2 km humidity, theta-e and wind, then blended. Not limited to precipitation, as in the NWS Burlington maps, and hidden below 0.1. It has no lift term in it: it says where the air is moist, unstable and fast, not where something is lifting it. The black lines (switch them under the legend) add that: the low-level convergence line, where the wind near the ground piles together, is the one to read first (on by default; contours at 4, 8 and 12); 700 hPa lift and the hourly maximum updraft show how much of it reaches up, and surface CAPE, the theta-e fall and the surface-700 hPa lapse rate show the instability. The frontogenesis lines are at the end of the list: the model\'s frontogenesis is a broader, mid-level signal, and on the test hours it did not line up with the high-SNSQ areas.',
+    snsq: 'Computed for each model at the valid time from its 0-2 km humidity, theta-e and wind, then blended. Not limited to precipitation, as in the NWS Burlington maps, and hidden below 0.1. It has no lift term in it: it says where the air is moist, unstable and fast, not where something is lifting it. The black lines (switch them under the legend) add that: the low-level convergence line, where the wind near the ground piles together, is the one to read first (on by default; contours at 4, 8 and 12); 700 hPa lift and the hourly maximum updraft show how much of it reaches up, and surface CAPE, the theta-e fall and the surface-700 hPa lapse rate show the instability. Sea-level pressure and its 3 h change (isallobars, off by default) show the pressure rise/fall couplet that NWS Burlington looks for along a squall line. The original index was calibrated on a coarser reanalysis, and high-resolution models give higher values. The frontogenesis lines are at the end of the list: the model\'s frontogenesis is a broader, mid-level signal, and on the test hours it did not line up with the high-SNSQ areas.',
     ltgidx: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the minimum precip rate (Display menu). An uncalibrated screening index: it ranks where lightning is more or less plausible and is not a probability or a flash rate.',
     tsnow: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the minimum precip rate (Display menu) and the type is snow. An uncalibrated screening index: it ranks where thundersnow is more or less plausible and is not a probability.',
     snowlik: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the minimum precip rate (Display menu).',
@@ -3050,6 +3064,7 @@ const POPULAR = ['v_rb', 'v_snow', 'v_crystal', 'v_snowlik', 'v_q6', 't2m', 'v_p
 function buildProductMenu() {
   const items = S.man.products.filter((p) => !p.hidden).map((p) => Object.assign({}, p));
   for (const v of VIRTUAL) {
+    if (v.aux) continue;
     if (v.parts && !v.parts.every((q) => S.pby[q.key])) continue;
     if (v.kind === 'snsq' && !SNSQ_KEYS.every((k) => S.pby[k])) continue;
     if (v.kind === 'crystal' && !['cry', 'rb_sn', 'rb_pl', 'qpf'].every((k) => S.pby[k])) continue;          // data from before the crystal product: leave it out

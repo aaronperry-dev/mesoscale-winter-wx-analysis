@@ -262,8 +262,8 @@ def dgz_stats(t, rh, om, dz, pw_in, lo=-18.0, hi=-12.0, sat_rh=90.0):
 def kuchera_slr(t, lo=3.0, hi=35.0):
     """Kuchera snow-to-liquid ratio from the warmest temperature (degC) between the surface and 500 hPa.
 
-    Commonly cited coefficients: 12 + 2*(271.16 - Tmax) when Tmax > 271.16 K, otherwise 12 + (271.16 - Tmax).  The method is unpublished in the
-    peer-reviewed literature; the clamp to [3, 35] is this tool's choice.
+    12 + 2*(271.16 - Tmax) when Tmax > 271.16 K, otherwise 12 + (271.16 - Tmax) (Kuchera 2004; written out as Eq. 5 of Filipiak et al., submitted to JGR Atmospheres,
+    which matches these coefficients).  Tmax is the warmest temperature in the lowest 500 hPa; the clamp to [3, 35] is this tool's choice.
     """
     tmax = np.max(t, axis=0) + T0
     slr = np.where(tmax > 271.16, 12.0 + 2.0 * (271.16 - tmax), 12.0 + (271.16 - tmax))
@@ -352,36 +352,49 @@ def lapse_rate(t_lo, t_hi, z_lo, z_hi):
 # project of yours; re-check the numbers against the paper before relying on them).
 COBB_T_C = np.array([-300, -30, -28, -26, -24, -22, -20, -18, -16, -14, -12, -10, -8, -6, -4, -2, 0, 1, 300], np.float32)
 COBB_LSR = np.array([7.2, 7.2, 6.8, 7, 8.8, 12, 18, 23, 26, 22.5, 17.5, 12, 9.5, 9, 8.5, 7, 3, 0, 0], np.float32)
-# NWS Wakefield (KAKQ) local study: a linear fit of snow-to-water ratio to the 850-700 hPa thickness (m).  These coefficients are the ones used in an
-# earlier project of yours; I could not re-confirm them from a primary source this session, so treat them as provisional.
+# NWS Wakefield (KAKQ) local study: a linear fit of snow-to-water ratio to the 850-700 hPa thickness (m), SLR = -0.1621 * dz + 257.98 (Eq. 4 of Filipiak et al.,
+# submitted to JGR Atmospheres, which says it is the version in NBM 4.1): confirmed.
 KAKQ_A, KAKQ_B = -0.1621, 257.98
 
 
 def cobb_slr(t, rh, om, dz, lo=3.0, hi=30.0, rhi_min=90.0):
     """Cobb and Waldstreicher style snow-to-liquid ratio from a padded profile (L, ny, nx), surface at index 0.
 
-    Each layer gets a ratio from its mean temperature (COBB_LSR).  Layers that are saturated with respect to ice (RHi >= 90 %) count, weighted by
-    upward motion times depth, so the answer is the ratio of the layers that are actually making snow.  Where nothing is rising the saturated layers are
-    averaged by depth, and where nothing is saturated the surface temperature sets the ratio.  Approximation: 25 hPa levels and the model's omega, not
-    the operational algorithm's own sounding processing.  Clamped to [lo, hi].
+    Each layer gets a ratio from its mean temperature (COBB_LSR).  Only layers saturated with respect to ice (RHi >= 90 %) count.  They are weighted as in the published
+    algorithm (Cobb and Waldstreicher 2005; written out as Eqs. 7 and 8 of Filipiak et al., submitted to JGR Atmospheres, for the NBM 4.1 version):
+
+        WF  = w * (w / wmax)**2 * depth        w = layer-mean upward motion, wmax = the strongest ascent among the saturated layers of the column
+        SLR = sum(SLR(T) * WF) / sum(WF)
+
+    so the layer with the strongest ascent dominates (the weight grows as the cube of the ascent).  Where nothing is rising the saturated layers are averaged by depth,
+    and where nothing is saturated the surface temperature sets the ratio.  Approximation: 25 hPa levels and the model's omega, not the operational algorithm's own
+    sounding processing.  Clamped to [lo, hi].
     """
     shape = t.shape[1:]
-    num = np.zeros(shape, np.float32)
-    den = np.zeros(shape, np.float32)
-    num_s = np.zeros(shape, np.float32)
-    den_s = np.zeros(shape, np.float32)
+    lsr_l, w_l, d_l = [], [], []
+    wmax = np.zeros(shape, np.float32)
     for i in range(1, t.shape[0]):
         d = dz[i]
         tm = 0.5 * (t[i - 1] + t[i])
         rm = 0.5 * (rh[i - 1] + rh[i])
         rhi = np.where(tm < 0, rm * es_water(tm) / es_ice(np.minimum(tm, 0.0)), rm)
         sat = (rhi >= rhi_min) & (d > 1.0)
-        lsr = np.interp(tm, COBB_T_C, COBB_LSR)
-        w = np.maximum(-0.5 * (om[i - 1] + om[i]), 0.0) * d * sat
-        num += w * lsr
-        den += w
-        num_s += np.where(sat, d, 0.0) * lsr
-        den_s += np.where(sat, d, 0.0)
+        w = np.maximum(-0.5 * (om[i - 1] + om[i]), 0.0) * sat
+        wmax = np.maximum(wmax, w)
+        lsr_l.append(np.interp(tm, COBB_T_C, COBB_LSR).astype(np.float32))
+        w_l.append(w.astype(np.float32))
+        d_l.append(np.where(sat, d, 0.0).astype(np.float32))
+    num = np.zeros(shape, np.float32)
+    den = np.zeros(shape, np.float32)
+    num_s = np.zeros(shape, np.float32)
+    den_s = np.zeros(shape, np.float32)
+    inv = np.where(wmax > 0, 1.0 / np.where(wmax > 0, wmax, 1.0), 0.0)
+    for lsr, w, d in zip(lsr_l, w_l, d_l):
+        wf = w * (w * inv) ** 2 * d
+        num += wf * lsr
+        den += wf
+        num_s += d * lsr
+        den_s += d
     surf = np.interp(t[0], COBB_T_C, COBB_LSR)
     slr = np.where(den > 0, num / np.where(den > 0, den, 1.0), np.where(den_s > 0, num_s / np.where(den_s > 0, den_s, 1.0), surf))
     return np.clip(slr, lo, hi).astype(np.float32)
