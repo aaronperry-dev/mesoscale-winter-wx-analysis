@@ -20,7 +20,7 @@ if (!window.BM) {
 
 const S = {
   man: null, product: 't2m', mode: 'blend', method: 'mean', w: 0.5, ti: 0, times: [], idx: { hrrr: null, rrfs: null },
-  opacity: 0.85, smooth: true, accum: '6', ratio: 'kuchera', thr: 0.003,
+  opacity: 0.85, smooth: true, accum: '6', ratio: 'kuchera', thr: 0.003, nbr: 40,
   base: 'light', theme: 'light', states: true, counties: false, labels: true, relief: false, grat: false, scale: true, shore: true, self: true, lines: {},
   playing: false, cur: null, view: null, point: null,
   sqLines: { sq_conv: true },          // snow squall map: the companion lines that are on (low-level convergence to begin with)
@@ -259,13 +259,14 @@ PERIODS.forEach((h, n) => {
 const PROB_QPF = [0.01, 0.1, 0.25, 0.5, 1, 2, 4, 6, 8, 10, 12];
 const PROB_SNOW = [0.1, 0.5, 1, 2, 4, 6, 8, 10, 12, 18, 24, 36, 48];
 const PROB_BREAKS = [5, 10, 20, 30, 40, 50, 60, 70, 80, 90];
+const NBR_KM = [0, 15, 25, 40, 60, 100];          // neighborhood radius choices; 0 = the grid cell alone
 const PROB_NOTE = ' This is not a calibrated forecast: it counts agreement among a handful of model-derived members, so it says how widely the guidance agrees and not how often an event of that size really happens.';
 PROB_QPF.forEach((t, n) => VIRTUAL.push({ key: 'v_pq_' + String(t).replace('.', 'p'), label: `Probability of QPF \u2265 ${t} in`, group: 'qpfprob', first: n === 0, after: n ? 'v_pq_' + String(PROB_QPF[n - 1]).replace('.', 'p') : null,
   kind: 'prob', thr: t, members: [[{ key: 'qpf', mult: 1 }]], need: ['qpf'], unit: '%', ramp: 'ProbQPF', breaks: PROB_BREAKS, decimals: 0,
-  why: `Chance that the liquid precipitation (QPF) over the Window period reaches ${t} in or more at a grid cell. Each model supplies one member, its own QPF, so each says 0 or 100% and the blend weights decide the rest.` + PROB_NOTE }));
+  why: `Chance that the liquid precipitation (QPF) over the Window period reaches ${t} in or more within the neighborhood set in the Neighborhood menu. Each model supplies one member, its own QPF; the blend weights the two models' probabilities like any other product.` + PROB_NOTE }));
 PROB_SNOW.forEach((t, n) => VIRTUAL.push({ key: 'v_ps_' + String(t).replace('.', 'p'), label: `Probability of snowfall \u2265 ${t} in`, group: 'snowprob', first: n === 0, after: n ? 'v_ps_' + String(PROB_SNOW[n - 1]).replace('.', 'p') : null,
   kind: 'prob', thr: t, members: SNOW_METHODS, need: ['snow_le', 'slr'], unit: '%', ramp: 'ProbSnow', breaks: PROB_BREAKS, decimals: 0,
-  why: `Chance that snowfall over the Window period reaches ${t} in or more at a grid cell. Each model supplies six members: its snow liquid equivalent times 12:1, 13:1, Kuchera, Cobb, KAKQ and its own ASNOW ratio, so the spread is the ratio uncertainty only; QPF and precipitation type are the same in all six. The Snow ratio menu does not apply.` + PROB_NOTE }));
+  why: `Chance that snowfall over the Window period reaches ${t} in or more within the neighborhood set in the Neighborhood menu. Each model supplies six members: its snow liquid equivalent times 12:1, 13:1, Kuchera, Cobb, KAKQ and its own ASNOW ratio, so the spread is the ratio uncertainty only; QPF and precipitation type are the same in all six. The Snow ratio menu does not apply.` + PROB_NOTE }));
 const PROB_GROUPS = [['qpfprob', 'Probability: QPF at or above', 'snoww'], ['snowprob', 'Probability: snowfall at or above', 'qpfprob']];          // added to the menu when an older manifest does not list them
 const CAT_KINDS = new Set(['type', 'cat', 'ptrefl', 'crystal']);          // maps that are not a single number per cell
 
@@ -506,21 +507,6 @@ async function inflate(buf) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 function productSpec(key) { return S.pby[key]; }
-// Product and group names are shown in title case: every word capitalized except the short joining words (of, and, at ...) in the middle; acronyms and names that already carry a capital
-// (QPF, hPa, dBZ, KAKQ) and anything starting with a digit (12:1, 3 h) are left as they are, and a lone h, m or ft is a unit and stays lowercase.
-const TC_SMALL = new Set(['a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'in', 'of', 'on', 'or', 'per', 'the', 'to', 'vs', 'via']);
-const TC_UNIT = new Set(['h', 'hr', 'hrs', 'm', 'km', 'ft', 'kt', 'mph', 'mb']);
-function titleCase(str) {
-  let first = true;
-  return String(str).replace(/[A-Za-z][A-Za-z0-9']*/g, (w, at, all) => {
-    const start = first; first = false;
-    if (/[A-Z]/.test(w.slice(1)) || /^[A-Z]/.test(w) || /[0-9]/.test(all[at - 1] || '') || (/[0-9]/.test(w))) return w;
-    const lw = w.toLowerCase();
-    if (TC_UNIT.has(lw) && /[0-9)]\s*$/.test(all.slice(0, at))) return w;
-    if (!start && TC_SMALL.has(lw)) return lw;
-    return lw[0].toUpperCase() + lw.slice(1);
-  });
-}
 
 // A product is stored as one file per CHUNK forecast hours of a run ({run}.{key}.{c}.bin, run = model + cycle, e.g. hrrr2026120212), so the page downloads only the days it is
 // showing; a static product (terrain) is one file of the model's newest run. A model's timeline (manifest frames) is stitched by valid time from up to a few runs: frame i is valid
@@ -739,20 +725,52 @@ async function precipMask(model, fi) {
   for (let i = 0; i < G.N; i++) m[i] = q[i] >= t ? 1 : 0;
   return m;
 }
-// Probability that a model's total over the Window period reaches spec.thr, at each grid cell: each member (one QPF total, or the snowfall by one ratio method) votes yes or no, and
-// the share of yes votes is the probability.  The two models' fields are then blended like any other product.
+// Neighborhood probability: the mean of an exceedance field (0 to 1 per cell) over a disk of r grid cells around each cell, in percent.  A disk is a stack of row segments, so each
+// row of the field gets one running-sum table and every segment costs two lookups; a disk cut by the edge of the grid averages over the cells it has.  Nothing exceeding anywhere
+// (the usual case for a high threshold) skips the work.
+function nepMean(f, nx, ny, r) {
+  const N = nx * ny, out = new Float32Array(N);
+  let any = false;
+  for (let i = 0; i < N; i++) if (f[i] > 0) { any = true; break; }
+  if (!any) return out;
+  if (!(r >= 1)) { for (let i = 0; i < N; i++) out[i] = f[i] * 100; return out; }
+  r = Math.round(r);
+  const W = nx + 1, P = new Float64Array(W * ny), hw = [];
+  for (let y = 0; y < ny; y++) { let s = 0; const a = y * W, b = y * nx; for (let x = 0; x < nx; x++) { s += f[b + x]; P[a + x + 1] = s; } }
+  for (let d = 0; d <= r; d++) hw.push(Math.floor(Math.sqrt(r * r - d * d + 1e-9)));
+  const acc = new Float64Array(nx), cnt = new Float64Array(nx);
+  for (let y = 0; y < ny; y++) {
+    acc.fill(0); cnt.fill(0);
+    for (let dy = -r; dy <= r; dy++) {
+      const yy = y + dy;
+      if (yy < 0 || yy >= ny) continue;
+      const h = hw[dy < 0 ? -dy : dy], a = yy * W;
+      for (let x = 0; x < nx; x++) {
+        const x0 = x < h ? 0 : x - h, x1 = x + h >= nx ? nx - 1 : x + h;
+        acc[x] += P[a + x1 + 1] - P[a + x0]; cnt[x] += x1 - x0 + 1;
+      }
+    }
+    const b = y * nx;
+    for (let x = 0; x < nx; x++) out[b + x] = 100 * acc[x] / cnt[x];
+  }
+  return out;
+}
+const nbrCells = () => S.nbr * 1000 / G.dx;
+// Probability that a model's total over the Window period reaches spec.thr: each member (one QPF total, or the snowfall by one ratio method) votes yes or no per cell, the votes are
+// averaged, and that fraction is averaged again over the neighborhood.  The two models' fields are then blended like any other product.
 async function probField(spec, model, ti) {
   const members = spec.members.filter((m) => m.every((p) => S.pby[p.key] && (typeof p.mult !== 'string' || S.pby[p.mult])));
   const win = windowFrames(model, ti);
   if (!win || !members.length) return null;
   await stacksOf(model, members.flat(), win.frames);
-  const o = new Float32Array(G.N), t = spec.thr - 1e-4, vote = 100 / members.length;          // 1e-4 in is below the stored precision, so a total of exactly the threshold counts
+  const ex = new Float32Array(G.N), t = spec.thr - 1e-4, vote = 1 / members.length;          // 1e-4 in is below the stored precision, so a total of exactly the threshold counts
   let trunc = false, ended = false, aligned = false;
   for (const parts of members) {
     const a = await accumulate(model, parts, ti);
     trunc = trunc || !!a.truncated; ended = ended || !!a.ended; aligned = aligned || !!a.aligned;
-    for (let i = 0; i < G.N; i++) if (a[i] >= t) o[i] += vote;
+    for (let i = 0; i < G.N; i++) if (a[i] >= t) ex[i] += vote;
   }
+  const o = nepMean(ex, G.nx, G.ny, nbrCells());
   o.truncated = trunc; o.ended = ended; o.aligned = aligned;
   return o;
 }
@@ -893,7 +911,7 @@ async function composeCrystal(spec, ti) {
 const _composeCache = new Map();
 async function compose(key, ti, opts = {}) {
   const spec = productSpec(key), mode = opts.mode || S.mode;
-  const ck = [key, ti, mode, S.method, S.w, S.accum, S.ratio, S.thr, S.cryP, S.cryMix, S.man.generated].join('|');
+  const ck = [key, ti, mode, S.method, S.w, S.accum, S.ratio, S.thr, S.cryP, S.cryMix, S.nbr, S.man.generated].join('|');
   if (_composeCache.has(ck)) return _composeCache.get(ck);
   let res;
   if (spec.kind === 'type' || spec.kind === 'cat') {
@@ -1450,7 +1468,7 @@ function legendExtras(spec) {
   }
   return h;
 }
-const legendNote = (spec) => spec.kind === 'prob' ? `<div class="lnote">Grid cell · ${spec.members.length > 1 ? spec.members.length + ' ratio methods per model' : 'one QPF member per model'} · not calibrated</div>` : spec.legendNote ? `<div class="lnote">${spec.legendNote}</div>` : '';
+const legendNote = (spec) => spec.kind === 'prob' ? `<div class="lnote">${S.nbr ? S.nbr + ' km neighborhood' : 'Grid cell only'} · ${spec.members.length > 1 ? spec.members.length + ' ratio methods per model' : 'one QPF member per model'} · not calibrated</div>` : spec.legendNote ? `<div class="lnote">${spec.legendNote}</div>` : '';
 function coverageNote(res, spec) {
   const notes = [];
   if (S.mode === 'diff' && !CAT_KINDS.has(res.kind)) notes.push('Positive: RRFS higher than HRRR');
@@ -1494,7 +1512,7 @@ function updateAbout(spec) {
     cat: 'Each model votes with its own precipitation flags; the blend weights the votes. Drawn only where a model has precipitation.',
     ratio: 'Computed over the period set in the Window menu, then blended. Blank where less than 0.01 in fell as snow.',
     spread: 'Computed over the period set in the Window menu, from each method separately, then blended.',
-    prob: 'Computed for each model over the period set in the Window menu: each member says yes or no at each grid cell, the share of yes votes is the probability, and the two models are blended. Drawn from 5%. Difference mode shows RRFS minus HRRR in percentage points.',
+    prob: 'Computed for each model over the period set in the Window menu: each member says yes or no per cell, the votes are averaged, then averaged again over the disk set in the Neighborhood menu ("Grid cell" skips that step), and the two models are blended. Drawn from 5%. Difference mode shows RRFS minus HRRR in percentage points.',
     crystal: 'Each model classifies its own column; where they differ the model with the larger blend weight names the class (a tie goes to the newer run). Difference mode shows the blend. Shares in the legend count the cells with snow over the whole model domain.',
     ptrefl: 'Reflectivity is blended like any scalar; the type is the blended Revised Bourgouin vote. Drawn at 9 dBZ and above, with the WeatherBELL-style color tables.',
   }[spec.kind] || '';
@@ -3193,7 +3211,7 @@ function buildProductMenu() {
   }
   S.items = [];
   const groups = S.man.groups.slice();
-  for (const [key, label, after] of PROB_GROUPS) if (!groups.some((g) => g.key === key)) groups.splice(groups.findIndex((g) => g.key === after) + 1 || groups.length, 0, { key, label: titleCase(label) });
+  for (const [key, label, after] of PROB_GROUPS) if (!groups.some((g) => g.key === key)) groups.splice(groups.findIndex((g) => g.key === after) + 1 || groups.length, 0, { key, label });
   for (const g of groups) for (const p of items.filter((q) => q.group === g.key)) S.items.push({ key: p.key, label: p.label, group: g.label, unit: p.unit });
   if (!S.items.some((i) => i.key === S.product)) S.product = 't2m';
   $('#productName').textContent = productSpec(S.product).label;
@@ -3260,6 +3278,7 @@ function syncControls() {
   const k = spec.kind, thr = ['type', 'cat', 'ptrefl', 'crystal', 'snowlik', 'ltgidx', 'tsnow'].includes(k) || spec.mask_precip || spec.mask_snow;
   $('#ctlCry').hidden = !(k === 'crystal' || spec.mask_snow);
   $('#ctlAccum').hidden = !((k === 'precip' && !spec.hrs) || k === 'ratio' || k === 'spread' || k === 'prob');
+  $('#ctlNbr').hidden = k !== 'prob';
   $('#ctlRatio').hidden = !spec.chosen;
   $('#ctlW').hidden = $('#rowMethod').hidden = S.mode !== 'blend';
   $('#rowThr').hidden = !thr;
@@ -3281,7 +3300,7 @@ function syncValues() {          // put the state into the dropdowns (at startup
   const r = Math.round(S.w * 100);
   setSelect($('#selMode'), S.mode); setSelect($('#selW'), r, wText(r));
   $('#selCry').value = S.cryMix ? 'mix' : String(S.cryP);
-  setSelect($('#selAccum'), S.accum); setSelect($('#selRatio'), S.ratio); setSelect($('#selMethod'), S.method);
+  setSelect($('#selAccum'), S.accum); setSelect($('#selNbr'), S.nbr, S.nbr + ' km'); setSelect($('#selRatio'), S.ratio); setSelect($('#selMethod'), S.method);
   setSelect($('#selOpacity'), Math.round(S.opacity * 100), Math.round(S.opacity * 100) + '%'); setSelect($('#selThr'), S.thr, S.thr.toFixed(3) + ' in/h');
 }
 function buildLineList() {
@@ -3346,6 +3365,7 @@ function hashEncode(o) {
   if (o.theme === 'dark') add('theme', 'dark');
   if (o.cryP !== 50) add('crystal_snow_chance', o.cryP);
   if (o.cryMix) add('crystal_mix', 'yes');
+  if (o.nbr != null && o.nbr !== 40) add('neighborhood_km', o.nbr);
   if (o.product === 'v_snsq' && o.sqLines) add('squall_lines', o.sqLines.length ? o.sqLines.join(',') : 'none');          // 'none' so that switching every line off is remembered
   add('layers', HASH_LAYERS.filter((x) => o.layers[x[0]]).map((x) => x[1]).join(','));
   return q.join('&');
@@ -3354,7 +3374,7 @@ function hashDecode(str) {
   const p = new URLSearchParams(String(str).replace(/^#/, '')), h = {};
   const get = (n, old) => { const v = p.get(n); return v != null && v !== '' ? v : p.get(old); };
   const product = get('product', 'p'), mode = get('model', 'm'), w = get('rrfs_weight', 'w'), base = get('basemap', 'b'), op = get('opacity', 'o'), t = get('time', 't');
-  const acc = (get('window', 'a') || '').replace(/h$/, ''), ratio = get('snow_ratio', 'r'), lines = get('contours', 'l'), cp = get('crystal_snow_chance', 'cp');
+  const acc = (get('window', 'a') || '').replace(/h$/, ''), ratio = get('snow_ratio', 'r'), lines = get('contours', 'l'), cp = get('crystal_snow_chance', 'cp'), nb = p.get('neighborhood_km');
   if (product) h.product = product;
   if (['hrrr', 'rrfs', 'blend', 'diff'].includes(mode)) h.mode = mode;
   if (w != null && w !== '' && isFinite(+w)) h.w = clamp(+w / 100, 0, 1);
@@ -3370,6 +3390,7 @@ function hashDecode(str) {
   else if (p.get('ll')) { const a = p.get('ll').split(',').map(Number); if (a.length === 3 && a.every((x) => isFinite(x))) h.view = a; }
   if (p.get('theme') === 'dark' || p.get('d')) h.dark = true;
   if (['30', '50', '70'].includes(cp)) h.cryP = +cp;
+  if (nb != null && NBR_KM.includes(+nb)) h.nbr = +nb;
   if (p.get('crystal_mix') === 'yes' || p.get('cm') === '1') h.cryMix = true;
   if (p.has('squall_lines')) h.sq = p.get('squall_lines').split(',').filter((k) => k && k !== 'none');
   if (p.has('layers')) {          // kept in the older one-letter form the page applies: s c n r g k, x = no shoreline, - = explicit
@@ -3386,7 +3407,7 @@ function saveHash() {
     const c = map.getCenter();
     try {
       history.replaceState(null, '', '#' + hashEncode({ product: S.product, mode: S.mode, w: S.w, base: S.base, accum: S.accum, ratio: S.ratio, opacity: S.opacity, lat: c.lat, lon: c.lng, zoom: map.getZoom(),
-        lines: Object.keys(S.lines).filter((k) => S.lines[k]), time: S.times[S.ti], theme: S.theme, cryP: S.cryP, cryMix: S.cryMix, sqLines: Object.keys(S.sqLines).filter((k) => S.sqLines[k]), layers: S }));
+        lines: Object.keys(S.lines).filter((k) => S.lines[k]), time: S.times[S.ti], theme: S.theme, cryP: S.cryP, cryMix: S.cryMix, nbr: S.nbr, sqLines: Object.keys(S.sqLines).filter((k) => S.sqLines[k]), layers: S }));
     } catch (e) { /* ignore */ }
   }, 500);
 }
@@ -3491,6 +3512,7 @@ async function boot() {
   if (h.sq) { S.sqLines = {}; h.sq.forEach((k) => { if (SQUALL_BY[k]) S.sqLines[k] = true; }); }
   if (h.ov) { const o = h.ov; S.states = o.includes('s'); S.counties = o.includes('c'); S.labels = o.includes('n'); S.relief = o.includes('r'); S.grat = o.includes('g'); S.scale = o.includes('k'); S.shore = !o.includes('x'); }
   if (h.product) S.product = h.product;
+  if (h.nbr != null) S.nbr = h.nbr;
   if (h.cryP) S.cryP = h.cryP; if (h.cryMix) { S.cryMix = true; S.cryP = 50; }          // "Snow or snow/sleet mix" is one choice in the menu: the 50% snow level plus the mix
   // selects that do not depend on data
   const sb = $('#selBase');
@@ -3515,8 +3537,6 @@ async function boot() {
   S.pby = {};
   for (const p of man.products) S.pby[p.key] = p;
   for (const v of VIRTUAL) S.pby[v.key] = v;
-  for (const p of Object.values(S.pby)) if (p.label) p.label = titleCase(p.label);
-  for (const g of man.groups) g.label = titleCase(g.label);
   if (!S.pby[S.product]) S.product = 't2m';
   buildTimeline();
   if (!S.times.length) { $('#nodata').style.display = 'flex'; wire(); return; }
@@ -3547,6 +3567,7 @@ function wire() {
   pick('#selW', (v) => { S.w = +v / 100; render(); saveHash(); hzUpdateSoon(); });
   pick('#selCry', (v) => { S.cryMix = v === 'mix'; S.cryP = v === 'mix' ? 50 : +v; render(); saveHash(); });
   pick('#selAccum', (v) => { S.accum = v; render(); saveHash(); });
+  pick('#selNbr', (v) => { S.nbr = +v; render(); saveHash(); });
   pick('#selRatio', (v) => { S.ratio = v; render(); saveHash(); });
   pick('#selBase', (v) => { setBase(v); render(); saveHash(); });
   pick('#selOpacity', (v) => { S.opacity = +v / 100; if (wx) wx.raster.style.opacity = S.opacity; saveHash(); });

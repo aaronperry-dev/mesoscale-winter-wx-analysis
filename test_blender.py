@@ -2188,10 +2188,11 @@ console.log(JSON.stringify(out));"""
 
 # ---------------------------------------------------------------------------------------------------------------------------------- exceedance probabilities
 def _prob_js(body, extra=""):
-    """The probability field of app.js, with the globals it uses stubbed, followed by a test body that prints JSON."""
+    """The neighborhood mean and the probability field of app.js, with the globals they use stubbed, followed by a test body that prints JSON."""
     js = _js()
+    nep = re.search(r"function nepMean\(.*?\n}\n", js, re.S).group(0)
     prob = re.search(r"async function probField\(.*?\n}\n", js, re.S).group(0)
-    return "const S = { pby: {} }; const G = { N: 0 };\n" + prob + extra + body
+    return "const S = { pby: {}, nbr: 40 }; const G = { N: 0, nx: 0, ny: 0, dx: 3000 };\n" + nep + "const nbrCells = () => S.nbr * 1000 / G.dx;\n" + prob + extra + body
 
 
 def _run_prob(body, extra=""):
@@ -2203,20 +2204,21 @@ def test_probability_products_cover_the_requested_thresholds_with_colorbrewer_ra
     assert "const PROB_QPF = [0.01, 0.1, 0.25, 0.5, 1, 2, 4, 6, 8, 10, 12];" in js
     assert "const PROB_SNOW = [0.1, 0.5, 1, 2, 4, 6, 8, 10, 12, 18, 24, 36, 48];" in js
     assert "const PROB_BREAKS = [5, 10, 20, 30, 40, 50, 60, 70, 80, 90];" in js
+    assert "const NBR_KM = [0, 15, 25, 40, 60, 100];" in js
+    # the two ramps are ColorBrewer's 9-class YlGnBu and BuPu less the near-white first class
     assert "RAMPS.ProbQPF = RAMPS.YlGnBu.slice(1);" in js and "RAMPS.ProbSnow = RAMPS.BuPu.slice(1);" in js
     assert "YlGnBu: ['#ffffd9', '#edf8b1', '#c7e9b4', '#7fcdbb', '#41b6c4', '#1d91c0', '#225ea8', '#253494', '#081d58']" in js
     assert "BuPu: ['#f7fcfd', '#e0ecf4', '#bfd3e6', '#9ebcda', '#8c96c6', '#8c6bb1', '#88419d', '#810f7c', '#4d004b']" in js
     keys = [g[0] for g in products.GROUPS]
     assert "qpfprob" in keys and "snowprob" in keys and keys.index("qpfprob") == keys.index("snoww") + 1
     assert "const PROB_GROUPS = [['qpfprob'" in js                        # an older manifest without the groups still gets them in the menu
-    assert "nbr" not in js.lower().replace("snbr", "") or "neighborhood" not in js.lower()        # grid-cell probabilities only: no neighborhood anywhere
-    assert "selNbr" not in (HERE / "index.html").read_text()
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_probability_products_register_one_product_per_threshold():
     js = _js()
-    prog = ("const snowBy = (m) => [{ key: 'snow_le', mult: m }]; const SNOW_METHODS = [1, 2, 3, 4, 5, 6];\n"
+    start = js.index("const VIRTUAL = [")
+    prog = ("const clamp = (x, a, b) => Math.min(b, Math.max(a, x)); const snowBy = (m) => [{ key: 'snow_le', mult: m }]; const SNOW_METHODS = [1, 2, 3, 4, 5, 6];\n"
             "const VIRTUAL = [];\n" + js[js.index("const PROB_QPF"):js.index("const PROB_GROUPS")] +
             "console.log(JSON.stringify(VIRTUAL.map((v) => ({ key: v.key, label: v.label, group: v.group, first: !!v.first, after: v.after, thr: v.thr, n: v.members.length, ramp: v.ramp }))));")
     out = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
@@ -2229,51 +2231,59 @@ def test_probability_products_register_one_product_per_threshold():
     assert [o["first"] for o in q].count(True) == 1 and q[0]["first"] and s[0]["first"]
     assert q[3]["after"] == q[2]["key"] and s[5]["after"] == s[4]["key"]
     assert q[0]["key"] == "v_pq_0p01" and s[0]["key"] == "v_ps_0p1"
-    assert "\u2265 0.25 in" in q[2]["label"] and "\u2265 48 in" in s[-1]["label"]
+    assert "≥ 0.25 in" in q[2]["label"] and "≥ 48 in" in s[-1]["label"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_neighborhood_mean_matches_a_brute_force_disk_average_including_the_edges():
+    out = _run_prob("""
+let seed = 7; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+const nx = 23, ny = 17, f = new Float32Array(nx * ny).map(() => (rnd() < 0.3 ? Math.round(rnd() * 6) / 6 : 0));
+const brute = (r) => { const o = new Float32Array(nx * ny); for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { let s = 0, n = 0;
+  for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { if (dx * dx + dy * dy > r * r + 1e-9) continue; const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= nx || yy >= ny) continue; s += f[yy * nx + xx]; n++; }
+  o[y * nx + x] = 100 * s / n; } return o; };
+const maxd = (a, b) => a.reduce((m, v, i) => Math.max(m, Math.abs(v - b[i])), 0);
+const zero = nepMean(new Float32Array(nx * ny), nx, ny, 5), one = new Float32Array(nx * ny); one[5 * nx + 5] = 1;
+const spot = nepMean(one, nx, ny, 3);
+console.log(JSON.stringify({ d1: maxd(nepMean(f, nx, ny, 1), brute(1)), d3: maxd(nepMean(f, nx, ny, 3), brute(3)), d7: maxd(nepMean(f, nx, ny, 7), brute(7)),
+  point: maxd(nepMean(f, nx, ny, 0), f.map((v) => v * 100)), zero: Math.max(...zero), spotAt: spot[5 * nx + 5], spotFar: spot[5 * nx + 9], spotNear: spot[5 * nx + 7], count: Array.from(spot).filter((v) => v > 0).length }));
+""")
+    assert out["d1"] < 1e-3 and out["d3"] < 1e-3 and out["d7"] < 1e-3         # disks cut by the edge average over the cells they have
+    assert out["point"] == 0 and out["zero"] == 0                              # no neighborhood: the field itself, in percent
+    assert out["count"] == 29                                                   # a radius-3 disk is 29 cells
+    assert out["spotAt"] == pytest.approx(100 / 29, rel=1e-4) and out["spotNear"] == pytest.approx(100 / 29, rel=1e-4) and out["spotFar"] == 0
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_probability_is_the_share_of_members_reaching_the_threshold_and_ignores_missing_ratio_products():
     extra = """
-G.N = 4;
+const nx = 6, ny = 4; G.N = nx * ny; G.nx = nx; G.ny = ny;
 const windowFrames = () => ({ frames: [1, 2], truncated: false, ended: true, aligned: false });
 const stacksOf = async () => {};
-// member k (its multiplier) gives k inches at cells 0 and 1, nothing at 2; the string-multiplier members give 0 at cell 0, 0.09995 at cell 1 and 7 at cell 3
-const accumulate = async (model, parts) => { const o = new Float32Array(G.N), m = parts[0].mult; o[0] = typeof m === 'number' ? m : 0; o[1] = typeof m === 'number' ? m : 0.09995; o[3] = typeof m === 'number' ? 0 : 7; if (typeof m === 'string') o.ended = true; return o; };
+// member k (its multiplier) gives k inches at cell 0 and cell 1, nothing elsewhere; the last member (mult 'asnow') gives 0.09995 at cell 1
+const accumulate = async (model, parts) => { const o = new Float32Array(G.N), m = parts[0].mult; o[0] = typeof m === 'number' ? m : 0; o[1] = typeof m === 'number' ? m : 0.09995; if (typeof m === 'string') o.ended = true; return o; };
 """
     out = _run_prob("""
-S.pby = { snow_le: 1, slr: 1, slr_cobb: 1, slr_kakq: 1, asnow: 1, qpf: 1 };
+S.pby = { snow_le: 1, slr: 1, slr_cobb: 1, slr_kakq: 1, asnow: 1, qpf: 1 }; S.nbr = 0;
 const six = [1, 2, 3, 4, 5, 'slr'].map((m) => [{ key: 'snow_le', mult: m }]);
 const spec = (thr, members) => ({ thr, members });
 (async () => {
   const a = await probField(spec(3, six), 'hrrr', 0);                    // 3, 4 and 5 reach 3 in: 3 of 6 members at cell 0
-  const b = await probField(spec(6, six), 'hrrr', 0);                    // nobody does at cells 0 to 2
-  const c = await probField(spec(1, six), 'hrrr', 0);                    // 1 to 5 reach it at cell 0; the string member (0 there) does not
+  const b = await probField(spec(6, six), 'hrrr', 0);                    // nobody does
+  const c = await probField(spec(1, six), 'hrrr', 0);                    // all but the string-multiplier member (0) at cell 0; cell 1 has 0.09995 from it: not yet 1
   const d = await probField(spec(0.1, [[{ key: 'snow_le', mult: 'slr' }]]), 'hrrr', 0);   // 0.09995 is within the 1e-4 tolerance of 0.1, so it counts
   delete S.pby.slr_cobb; delete S.pby.slr;
   const e = await probField(spec(3, [[{ key: 'snow_le', mult: 3 }], [{ key: 'snow_le', mult: 'slr_cobb' }], [{ key: 'snow_le', mult: 'slr' }]]), 'hrrr', 0);   // only the fixed ratio is usable: 1 of 1
   const f = await probField(spec(1, [[{ key: 'snow_le', mult: 'slr' }]]), 'hrrr', 0);   // no usable member at all
-  console.log(JSON.stringify({ a: Array.from(a), b: Array.from(b), c: Array.from(c), d: Array.from(d), ended: a.ended, e: Array.from(e), f }));
+  S.nbr = 9;                                                              // 3 cell radius on a 6 x 4 grid
+  const g = await probField(spec(3, six), 'hrrr', 0);
+  console.log(JSON.stringify({ a: [a[0], a[1], a[2]], b: b[0], c: [c[0], c[1]], d: d[1], ended: a.ended, e: e[0], f, gmax: Math.max(...g), gcell: g[0] }));
 })();
 """, extra)
-    assert out["a"] == [pytest.approx(50), pytest.approx(50), 0, pytest.approx(100 / 6)]       # cell 3: only the string-multiplier member (7 in) reaches 3
-    assert out["b"] == [0, 0, 0, pytest.approx(100 / 6)]
-    assert out["c"] == [pytest.approx(500 / 6), pytest.approx(500 / 6), 0, pytest.approx(100 / 6)]
-    assert out["d"] == [0, pytest.approx(100), 0, pytest.approx(100)]
+    assert out["a"] == [pytest.approx(50), pytest.approx(50), 0]
+    assert out["b"] == 0
+    assert out["c"] == [pytest.approx(500 / 6), pytest.approx(500 / 6)]
+    assert out["d"] == pytest.approx(100)
     assert out["ended"] is True
-    assert out["e"] == [pytest.approx(100), pytest.approx(100), 0, 0] and out["f"] is None
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-def test_product_names_are_title_case_with_acronyms_units_and_small_words_kept():
-    js = _js()
-    small = re.search(r"const TC_SMALL = .*?;\n", js).group(0)
-    unit = re.search(r"const TC_UNIT = .*?;\n", js).group(0)
-    fn = re.search(r"function titleCase\(.*?\n}\n", js, re.S).group(0)
-    cases = ["Probability of snowfall \u2265 6 in", "snow-to-liquid ratio", "3 h sea-level pressure change", "Totals: QPF (1-48 h)", "850-700 hPa frontogenesis",
-             "totals: snowfall (1-48 h)", "Freezing rain (liquid)", "Snowfall at 12:1", "KAKQ thickness ratio", "Radar by precipitation type", "2 m dew point", "Probability: QPF at or above",
-             "Saturated DGZ depth (RH 90% or more)", "Lightning and thundersnow", "6-hour total QPF", "Theta-e change, surface to 2 km AGL", "Precipitation type (Bourgouin)"]
-    out = json.loads(subprocess.run(["node", "-e", small + unit + fn + "console.log(JSON.stringify(" + json.dumps(cases) + ".map(titleCase)));"], capture_output=True, text=True, check=True).stdout)
-    assert out == ["Probability of Snowfall \u2265 6 in", "Snow-to-Liquid Ratio", "3 h Sea-Level Pressure Change", "Totals: QPF (1-48 h)", "850-700 hPa Frontogenesis",
-                   "Totals: Snowfall (1-48 h)", "Freezing Rain (Liquid)", "Snowfall at 12:1", "KAKQ Thickness Ratio", "Radar by Precipitation Type", "2 m Dew Point", "Probability: QPF at or Above",
-                   "Saturated DGZ Depth (RH 90% or More)", "Lightning and Thundersnow", "6-Hour Total QPF", "Theta-E Change, Surface to 2 km AGL", "Precipitation Type (Bourgouin)"]
+    assert out["e"] == pytest.approx(100) and out["f"] is None
+    assert 0 < out["gcell"] <= out["gmax"] <= 100
