@@ -280,7 +280,8 @@ def test_workflow_runs_only_one_build_and_never_cancels_the_deploy():
     import yaml
     wf = yaml.safe_load((HERE / ".github/workflows/update.yml").read_text())
     assert "concurrency" not in wf                                         # a workflow-level group would also cancel the deploy part way
-    assert wf["jobs"]["build"]["concurrency"]["cancel-in-progress"] is True
+    cip = wf["jobs"]["build"]["concurrency"]["cancel-in-progress"]
+    assert "github.event_name != 'schedule'" in cip                       # a push or manual run cancels a stale build; a scheduled poll never does, so 15-minute polling cannot starve a build
     assert wf["jobs"]["deploy"]["concurrency"]["cancel-in-progress"] is False
     assert wf["jobs"]["build"]["concurrency"]["group"] != wf["jobs"]["deploy"]["concurrency"]["group"]
     cp = [s["run"] for s in wf["jobs"]["build"]["steps"] if "run" in s and "cp " in s["run"]][0]
@@ -1000,7 +1001,7 @@ def test_totals_keep_a_model_after_its_forecast_ends():
     js = _js()
     assert "function endFrame(" in js and "lag > 0 ? { fe: last, lag }" in js
     assert "if (!run && n - lag < 1) return null;" in js                     # a fixed window with no hours left is blank for that model only
-    assert "const start = run ? 1 :" in js                                   # the run total stays whole
+    assert "const want = run ? 1 :" in js and "Math.max(want, firstTotalHour(model, ti))" in js        # the run total stays whole unless the models are on different cycles
     assert "spec.kind === 'precip' || spec.kind === 'ratio' || spec.kind === 'spread'" in js
 
 
@@ -1577,3 +1578,291 @@ def test_cobb_weights_the_strongest_ascent_layer_most():
     assert got == pytest.approx(float((wf * lsr).sum() / wf.sum()), rel=1e-4)
     assert th.kakq_slr(np.float32(1500.0)) == pytest.approx(-0.1621 * 1500.0 + 257.98, abs=1e-3)
     assert float(th.kuchera_slr(np.array([[[-10.0]]], np.float32))[0, 0]) == pytest.approx(12.0 + (271.16 - 263.15), abs=1e-3)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------- different cycles per model, polling, retries
+from datetime import datetime, timedelta, timezone
+
+UTC = timezone.utc
+
+
+def _utc(*a):
+    return datetime(*a, tzinfo=UTC)
+
+
+def _window_prog(setup, body):
+    """endFrame, frameAt, firstTotalHour and windowFrames from app.js, with S built from `setup` and a test body that prints JSON.
+    setup: {model: (cycle ISO string, last forecast hour)}; mode and accumulation are set by the body."""
+    js = _js()
+    fns = "".join(re.search(rf"function {n}\(.*?\n}}\n", js, re.S).group(0) for n in ("endFrame", "firstTotalHour", "windowFrames"))
+    fa = re.search(r"const frameAt = .*?\n", js).group(0)
+    return f"""
+const MODELS = ['hrrr', 'rrfs'];
+const man = {{ models: {{}} }}, S = {{ man, mode: 'blend', accum: 'run', idx: {{}}, times: [] }};
+const setup = {json.dumps(setup)};
+const set = new Set();
+for (const [m, [cyc, last]] of Object.entries(setup)) {{
+  const c = Date.parse(cyc), frames = [];
+  for (let fh = 0; fh <= last; fh++) frames.push({{ fh, valid: new Date(c + fh * 3600e3).toISOString() }});
+  man.models[m] = {{ cycle: cyc, frames }};
+  S.idx[m] = new Map(frames.map((f, i) => [Date.parse(f.valid), i]));
+  frames.forEach((f) => set.add(Date.parse(f.valid)));
+}}
+S.times = [...set].sort((a, b) => a - b);
+const T = (iso) => S.times.indexOf(Date.parse(iso));
+const span = (w) => w && {{ n: w.frames.length, first: w.frames[0], last: w.frames[w.frames.length - 1], aligned: w.aligned, truncated: w.truncated, ended: w.ended }};
+{fa}{fns}
+{body}"""
+
+
+def _run_window(setup, body):
+    return json.loads(subprocess.run(["node", "-e", _window_prog(setup, body)], capture_output=True, text=True, check=True).stdout)
+
+
+# HRRR is still on the 06Z run when RRFS is already on 12Z (or the other way round: whichever model published first); frames meet by valid time
+MIXED = {"hrrr": ("2026-12-02T06:00:00Z", 48), "rrfs": ("2026-12-02T12:00:00Z", 84)}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_run_totals_of_models_on_different_cycles_cover_the_same_valid_hours():
+    out = _run_window(MIXED, """
+const at = T('2026-12-02T18:00:00Z');
+const w = (m) => span(windowFrames(m, at));
+const hr = w('hrrr'), rr = w('rrfs');
+S.mode = 'hrrr'; const alone = w('hrrr');
+S.mode = 'blend'; const early = T('2026-12-02T09:00:00Z');
+console.log(JSON.stringify({ hr, rr, alone, hEarly: span(windowFrames('hrrr', early)), rEarly: span(windowFrames('rrfs', early)),
+  hAtLater: span(windowFrames('hrrr', T('2026-12-02T12:00:00Z'))), rAtLater: span(windowFrames('rrfs', T('2026-12-02T12:00:00Z'))) }));""")
+    # 18Z valid: HRRR f12, RRFS f06.  Both totals are the hours ending 13Z..18Z: HRRR f07-f12 and RRFS f01-f06
+    assert (out["hr"]["first"], out["hr"]["last"], out["hr"]["aligned"]) == (7, 12, True)
+    assert (out["rr"]["first"], out["rr"]["last"], out["rr"]["aligned"]) == (1, 6, False)
+    assert out["hr"]["n"] == out["rr"]["n"] == 6
+    assert (out["alone"]["first"], out["alone"]["last"], out["alone"]["aligned"]) == (1, 12, False)   # HRRR on its own keeps its whole run
+    assert (out["hEarly"]["first"], out["hEarly"]["last"]) == (1, 3) and out["rEarly"] is None          # before the later run starts, the earlier one shows its own total
+    assert out["hAtLater"]["n"] == 0 and out["rAtLater"]["n"] == 0                                      # at 12Z both have accumulated nothing since the common start
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_fixed_windows_of_models_on_different_cycles_are_clipped_to_the_common_start():
+    out = _run_window(MIXED, """
+S.accum = '24';
+const at = T('2026-12-02T18:00:00Z');
+const h24 = span(windowFrames('hrrr', at)), r24 = span(windowFrames('rrfs', at));
+S.accum = '3';
+const h3 = span(windowFrames('hrrr', at)), r3 = span(windowFrames('rrfs', at));
+// a 6 h total from a QPF-by-period product (hrs given) at 20Z
+const h6 = span(windowFrames('hrrr', T('2026-12-02T20:00:00Z'), 6)), r6 = span(windowFrames('rrfs', T('2026-12-02T20:00:00Z'), 6));
+console.log(JSON.stringify({ h24, r24, h3, r3, h6, r6 }));""")
+    assert out["h24"]["first"] == 7 and out["h24"]["last"] == 12 and out["h24"]["aligned"] is True           # 24 h back from 18Z would reach HRRR's own f01; the common start cuts it to f07
+    assert out["r24"]["first"] == 1 and out["r24"]["last"] == 6 and out["r24"]["aligned"] is False
+    assert out["r24"]["truncated"] is True and out["h24"]["truncated"] is True                               # both runs are younger than 24 h at 18Z, so the existing "fewer hours than the window" note still applies to each
+    assert (out["h3"]["first"], out["h3"]["last"], out["h3"]["aligned"]) == (10, 12, False)                  # a window that already starts after the common start is untouched
+    assert (out["r3"]["first"], out["r3"]["last"]) == (4, 6)
+    assert (out["h6"]["first"], out["h6"]["last"], out["h6"]["aligned"]) == (9, 14, False)                   # both 6 h totals ending 20Z are 15Z-20Z
+    assert (out["r6"]["first"], out["r6"]["last"]) == (3, 8)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_same_cycle_and_single_model_views_are_not_changed_by_the_alignment():
+    same = _run_window({"hrrr": ("2026-12-02T12:00:00Z", 48), "rrfs": ("2026-12-02T12:00:00Z", 84)}, """
+const at = T('2026-12-02T18:00:00Z');
+console.log(JSON.stringify({ h: span(windowFrames('hrrr', at)), r: span(windowFrames('rrfs', at)) }));""")
+    assert (same["h"]["first"], same["h"]["last"], same["h"]["aligned"]) == (1, 6, False)
+    assert (same["r"]["first"], same["r"]["last"], same["r"]["aligned"]) == (1, 6, False)
+    for mode in ("hrrr", "rrfs"):
+        o = _run_window(MIXED, f"S.mode = '{mode}'; console.log(JSON.stringify(span(windowFrames('{mode}', T('2026-12-02T18:00:00Z')))));")
+        assert o["first"] == 1 and o["aligned"] is False, mode                                               # a single model always keeps its own whole run
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_totals_after_the_earlier_run_ends_start_at_the_common_start_and_hold():
+    out = _run_window(MIXED, """
+// HRRR 06Z ends at f48 = 12/4 06Z; RRFS 12Z goes on to 12/5 00Z and beyond
+const at = T('2026-12-04T12:00:00Z');
+const run = span(windowFrames('hrrr', at)), r = span(windowFrames('rrfs', at));
+S.accum = '6'; const h6 = span(windowFrames('hrrr', at)), r6 = span(windowFrames('rrfs', at));
+console.log(JSON.stringify({ run, r, h6, r6 }));""")
+    assert (out["run"]["first"], out["run"]["last"], out["run"]["ended"], out["run"]["aligned"]) == (7, 48, True, True)   # held at its final value, counted from 12Z
+    assert (out["r"]["first"], out["r"]["last"]) == (1, 48)
+    assert out["h6"] is None and out["r6"]["n"] == 6                                                                       # HRRR has none of those 6 hours left
+    # an earlier run that is over before the later one starts has nothing in the window at all
+    gap = _run_window({"hrrr": ("2026-12-02T00:00:00Z", 10), "rrfs": ("2026-12-02T12:00:00Z", 30)}, """
+console.log(JSON.stringify({ h: span(windowFrames('hrrr', T('2026-12-02T14:00:00Z'))), r: span(windowFrames('rrfs', T('2026-12-02T14:00:00Z'))) }));""")
+    assert gap["h"] is None and gap["r"]["n"] == 2
+
+
+def test_viewer_explains_when_totals_were_aligned():
+    js = _js()
+    assert "function cycleLabel(m)" in js and "Different runs (" in js and "so they cover the same hours" in js
+    assert js.count("aligned") >= 8                                                                           # carried through totals, ratios and the spread products
+
+
+# ---- build.py: each model on its own newest complete long cycle; polling; retries
+def _fake_have(complete):
+    """have_hour for a made-up archive: complete = {(model, day, hour): last forecast hour published}."""
+    return lambda model, c, fh: fh <= complete.get((model, c.day, c.hour), -1)
+
+
+def test_each_model_takes_its_own_newest_complete_long_cycle(monkeypatch, capsys):
+    # 14:30Z on the 2nd: HRRR has finished 12Z, RRFS has not (it is still on 06Z)
+    monkeypatch.setattr(build, "have_hour", _fake_have({("hrrr", 2, 12): 48, ("hrrr", 2, 6): 48, ("rrfs", 2, 6): 84, ("rrfs", 2, 12): 40}))
+    assert build.main(["--check", "--now", "202612021430"]) == 0
+    out = capsys.readouterr().out
+    assert "hrrr: cycle 2026-12-02 12Z, forecast hours 0-48" in out and "rrfs: cycle 2026-12-02 06Z, forecast hours 0-84" in out
+    assert "different cycles" in out
+    # an hour later RRFS has finished too, and both are on 12Z
+    monkeypatch.setattr(build, "have_hour", _fake_have({("hrrr", 2, 12): 48, ("rrfs", 2, 12): 84, ("rrfs", 2, 6): 84, ("hrrr", 2, 6): 48}))
+    build.main(["--check", "--now", "202612021530"])
+    out = capsys.readouterr().out
+    assert "hrrr: cycle 2026-12-02 12Z" in out and "rrfs: cycle 2026-12-02 12Z" in out and "different cycles" not in out
+
+
+def _manifest(hrrr, rrfs, generated, hrrr_last=48, rrfs_last=84, version=None):
+    fr = lambda c, last: [dict(fh=h, valid=(c + timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")) for h in range(last + 1)]
+    return dict(version=version or build.FORMAT_VERSION, generated=generated.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                models={"hrrr": dict(cycle=hrrr.strftime("%Y-%m-%dT%H:%M:%SZ"), frames=fr(hrrr, hrrr_last)),
+                        "rrfs": dict(cycle=rrfs.strftime("%Y-%m-%dT%H:%M:%SZ"), frames=fr(rrfs, rrfs_last))})
+
+
+def test_live_site_check_decides_between_skip_and_build():
+    now = _utc(2026, 12, 2, 16, 0)
+    want = {"hrrr": (_utc(2026, 12, 2, 12), list(range(49))), "rrfs": (_utc(2026, 12, 2, 12), list(range(85)))}
+    fresh = now - timedelta(minutes=20)
+    ok, why = build.live_is_current(_manifest(_utc(2026, 12, 2, 12), _utc(2026, 12, 2, 12), fresh), want, now)
+    assert ok, why                                                                                       # same cycles, every hour there: nothing to do
+    ok, why = build.live_is_current(_manifest(_utc(2026, 12, 2, 12), _utc(2026, 12, 2, 6), fresh), want, now)
+    assert not ok and "rrfs" in why                                                                      # RRFS 12Z has finished since: build
+    ok, _ = build.live_is_current(_manifest(_utc(2026, 12, 2, 6), _utc(2026, 12, 2, 12), fresh), want, now)
+    assert not ok                                                                                        # HRRR 12Z has finished since: build
+    assert not build.live_is_current(None, want, now)[0]                                                 # no site yet, or unreadable
+    assert not build.live_is_current(_manifest(_utc(2026, 12, 2, 12), _utc(2026, 12, 2, 12), fresh, version=1), want, now)[0]
+    only_h = {"hrrr": want["hrrr"]}
+    assert not build.live_is_current(_manifest(_utc(2026, 12, 2, 12), _utc(2026, 12, 2, 12), fresh), only_h, now)[0]    # the live site has a model that has no usable cycle now
+
+
+def test_a_short_live_run_is_retried_but_not_on_every_poll():
+    now = _utc(2026, 12, 2, 16, 0)
+    want = {"hrrr": (_utc(2026, 12, 2, 12), list(range(49))), "rrfs": (_utc(2026, 12, 2, 12), list(range(85)))}
+    short = lambda age: _manifest(_utc(2026, 12, 2, 12), _utc(2026, 12, 2, 12), now - timedelta(minutes=age), rrfs_last=40)
+    ok, why = build.live_is_current(short(10), want, now)
+    assert ok and "short" in why                                                                         # a build 10 min ago lost hours: do not rebuild on every 15-minute poll
+    ok, why = build.live_is_current(short(50), want, now)
+    assert not ok and "retrying" in why                                                                  # but after 45 min try again
+
+
+def test_skip_if_live_does_nothing_when_the_site_is_current(monkeypatch, tmp_path, capsys):
+    now = _utc(2026, 12, 2, 16, 0)
+    monkeypatch.setattr(build, "have_hour", _fake_have({("hrrr", 2, 12): 48, ("rrfs", 2, 12): 84}))
+    monkeypatch.setattr(build, "live_manifest", lambda url: _manifest(_utc(2026, 12, 2, 12), _utc(2026, 12, 2, 12), now - timedelta(minutes=5)))
+    monkeypatch.setattr(build, "ProcessPoolExecutor", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not build")))
+    gh = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh))
+    assert build.main(["--now", "202612021600", "--skip-if-live", "https://example.invalid/site", "--out", str(tmp_path / "d")]) == 0
+    assert "SKIP" in capsys.readouterr().out and gh.read_text() == "built=false\n"
+    assert not (tmp_path / "d").exists()
+
+
+def test_skip_if_live_still_builds_for_a_newer_cycle(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(build, "have_hour", _fake_have({("hrrr", 2, 12): 48, ("rrfs", 2, 12): 84, ("rrfs", 2, 6): 84, ("hrrr", 2, 6): 48}))
+    monkeypatch.setattr(build, "live_manifest", lambda url: _manifest(_utc(2026, 12, 2, 6), _utc(2026, 12, 2, 6), _utc(2026, 12, 2, 10)))
+    assert build.main(["--check", "--now", "202612021600", "--skip-if-live", "https://example.invalid/site"]) == 0
+    assert "BUILD" in capsys.readouterr().out
+    # forcing a cycle by hand (a replay) or limiting hours (a test) never skips
+    monkeypatch.setattr(build, "live_manifest", lambda url: _manifest(_utc(2026, 12, 2, 12), _utc(2026, 12, 2, 12), _utc(2026, 12, 2, 15)))
+    build.main(["--check", "--now", "202612021600", "--skip-if-live", "https://x", "--hours", "0,1"])
+    assert "SKIP" not in capsys.readouterr().out
+
+
+class _Inline:
+    """A stand-in for ProcessPoolExecutor that runs each task in this process, so a test can fail chosen hours."""
+    def __init__(self, *a, **k):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def submit(self, fn, arg):
+        from concurrent.futures import Future
+        f = Future()
+        f.set_result(fn(arg))
+        return f
+
+
+def _run_build_with(monkeypatch, tmp_path, fail_until):
+    """Run main() for a 12-hour HRRR run in which hour 5 fails `fail_until` times.  Returns (exit code, hours that reached write_dataset)."""
+    calls, written = {}, {}
+
+    def worker(t):
+        m, c, fh = t[0], t[1], t[2]
+        calls[fh] = calls.get(fh, 0) + 1
+        if fh == 5 and calls[fh] <= fail_until:
+            return m, fh, None, "ConnectionError: reset"
+        return m, fh, {"asnow_cum": np.zeros((1, 1), np.float32)}, "0.0s"
+
+    monkeypatch.setattr(build, "ProcessPoolExecutor", _Inline)
+    monkeypatch.setattr(build, "_worker", worker)
+    monkeypatch.setattr(build.time, "sleep", lambda s: None)
+    monkeypatch.setattr(build, "pick_cycle", lambda m, now, short, long, override=None, back=14: (_utc(2026, 12, 2, 12), list(range(13))))
+    monkeypatch.setattr(build, "write_dataset", lambda out, results, cycles, dom, now: written.update(hours=sorted(results["hrrr"])) or ({}, {}))
+    rc = build.main(["--models", "hrrr", "--out", str(tmp_path / "d"), "--now", "202612021600"])
+    return rc, written.get("hours"), calls
+
+
+def test_an_hour_that_fails_once_is_retried_instead_of_cutting_the_run(monkeypatch, tmp_path, capsys):
+    rc, hours, calls = _run_build_with(monkeypatch, tmp_path, fail_until=1)
+    assert rc == 0 and hours == list(range(13))                                  # f05 came back on the retry, so f06-f12 are not dropped
+    assert calls[5] == 2 and "retry pass 1" in capsys.readouterr().out
+
+
+def test_an_hour_that_never_comes_cuts_the_run_there_with_a_warning(monkeypatch, tmp_path, capsys):
+    rc, hours, calls = _run_build_with(monkeypatch, tmp_path, fail_until=99)
+    out = capsys.readouterr().out
+    assert rc == 0 and hours == [0, 1, 2, 3, 4]                                  # a hole would make accumulated products wrong, so the run stops before it
+    assert calls[5] == build.RETRY_PASSES + 1 and "::warning::hrrr 2026-12-02 12Z is short: built f00-f04 of f00-f12" in out
+
+
+def test_schedule_polls_the_windows_when_long_runs_finish_and_every_hour():
+    import yaml
+    wf = yaml.safe_load((HERE / ".github/workflows/update.yml").read_text())
+    crons = [c["cron"] for c in wf[True]["schedule"]]                            # PyYAML reads the key `on` as True
+    assert "17 * * * *" in crons                                                 # the hourly safety net stays
+    poll = [c for c in crons if c != "17 * * * *"][0].split()
+    minutes, hours = [int(x) for x in poll[0].split(",")], set()
+    for part in poll[1].split(","):
+        a, _, b = part.partition("-")
+        hours |= set(range(int(a), int(b or a) + 1))
+    assert max(b - a for a, b in zip(minutes, minutes[1:])) <= 15 and 0 not in minutes     # every 15 min or better, never on the congested :00
+    for cyc in (0, 6, 12, 18):                                                   # HRRR f48 is out about 2 h after the cycle, RRFS f84 about 3.4 h; both must fall in a polled hour
+        assert {(cyc + 2) % 24, (cyc + 3) % 24, (cyc + 4) % 24} <= hours
+
+
+def test_deploy_runs_only_when_something_was_built():
+    import yaml
+    wf = yaml.safe_load((HERE / ".github/workflows/update.yml").read_text())
+    assert wf["jobs"]["build"]["outputs"]["built"] == "${{ steps.build.outputs.built }}"
+    assert wf["jobs"]["deploy"]["if"] == "needs.build.outputs.built == 'true'"
+    steps = {s.get("id") or s.get("name"): s for s in wf["jobs"]["build"]["steps"]}
+    assert steps["Assemble site"]["if"] == "steps.build.outputs.built == 'true'"
+    assert "--skip-if-live" in steps["build"]["run"] and "SITE_URL:+" in steps["build"]["run"]       # only scheduled runs have a site URL, so a push or manual run always builds
+    assert steps["site"]["if"] == "github.event_name == 'schedule'"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_legend_names_the_two_runs_only_when_totals_were_aligned():
+    js = _js()
+    fn = lambda n: re.search(rf"function {n}\(.*?\n}}\n", js, re.S).group(0)
+    prog = """
+const MODELS = ['hrrr', 'rrfs'], MLABEL = { hrrr: 'HRRR', rrfs: 'RRFS' }, CAT_KINDS = new Set(['type']);
+const S = { mode: 'blend', accum: 'run', man: { models: {
+  hrrr: { cycle: '2026-12-02T12:00:00Z', frames: [{ fh: 0 }, { fh: 48 }] },
+  rrfs: { cycle: '2026-12-02T06:00:00Z', frames: [{ fh: 0 }, { fh: 84 }] } } } };
+""" + fn("zhour") + fn("cycleLabel") + fn("coverageNote") + """
+const f = (al) => Object.assign(new Float32Array(1), { aligned: al });
+const note = (H, R) => coverageNote({ kind: 'scalar', avail: { hrrr: true, rrfs: true }, H, R }, { kind: 'precip' });
+console.log(JSON.stringify({ aligned: note(f(false), f(true)), plain: note(f(false), f(false)) }));"""
+    out = json.loads(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
+    assert "HRRR 12Z 12/2, RRFS 06Z 12/2" in out["aligned"] and "later run's start, 12Z 12/2" in out["aligned"]
+    assert out["plain"] == ""                                                    # nothing extra when the windows were not changed

@@ -38,6 +38,7 @@ LONG_FHR = dict(hrrr=48, rrfs=84)                                # 00/06/12/18Z 
 CHUNK = 24                                                       # frames per data file: the page downloads only the days it is showing
 FORMAT_VERSION = 2                                               # 2: every product is stored as {model}.{key}.{chunk}.bin, CHUNK frames a file
 SND_STEP = 4                                                     # model soundings are stored on every 4th grid point (12 km) to keep the files small
+RETRY_PASSES, RETRY_WAIT_S = 2, 20                               # forecast hours that fail to download or decode are tried again this many times, after this pause
 
 
 # ------------------------------------------------------------------------------------------------------ grid
@@ -375,6 +376,50 @@ def pick_cycle(model, now, short, long, override=None, back=14):
     return None, []
 
 
+def live_manifest(base_url: str, timeout: float = 30.0):
+    """The manifest of the site that is deployed now, or None if it cannot be read (first deploy, site down, not JSON)."""
+    try:
+        r = session().get(base_url.rstrip("/") + "/data/manifest.json", timeout=timeout, headers={"Cache-Control": "no-cache"})
+        return r.json() if r.status_code == 200 else None
+    except Exception:                                # noqa: BLE001 - any failure just means "build"
+        return None
+
+
+def live_is_current(man, cycles: dict, now: datetime, retry_after_min: int = 45):
+    """Does the deployed site already hold the cycles `cycles` ({model: (cycle, hours)}) would build?  Returns (current, reason).
+
+    A model counts as current when the live manifest has the same cycle, every planned hour is there and none was dropped.  A model whose
+    cycle matches but is short of hours (a failed download) is rebuilt only once the live data is `retry_after_min` old, so one hour that never
+    publishes cannot trigger a rebuild on every poll."""
+    if not man or man.get("version") != FORMAT_VERSION or not man.get("models"):
+        return False, "no readable live manifest"
+    try:
+        age_min = (now - datetime.strptime(man["generated"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)).total_seconds() / 60
+    except Exception:                                # noqa: BLE001
+        return False, "live manifest has no usable time"
+    for m, (c, hrs) in cycles.items():
+        mi = man["models"].get(m)
+        if not mi or mi.get("cycle") != _fmt_time(c):
+            return False, f"{m}: live site has {mi.get('cycle') if mi else 'no data'}, newest complete is {_fmt_time(c)}"
+        have = [f["fh"] for f in mi.get("frames", [])]          # a built run is contiguous from f00, so a full run equals the planned hours
+        if have != hrs:
+            if age_min >= retry_after_min:
+                return False, f"{m}: live {_fmt_time(c)} run has {len(have)} of {len(hrs)} hours; retrying"
+            return True, f"{m}: live {_fmt_time(c)} run is short ({len(have)} of {len(hrs)} hours) but only {age_min:.0f} min old; waiting"
+    gone = [m for m in man["models"] if m not in cycles]
+    if gone:
+        return False, f"live site has {gone} but no usable cycle was found for it now"
+    return True, "live site already has these cycles"
+
+
+def set_output(name: str, value: str):
+    """Write a step output for GitHub Actions ($GITHUB_OUTPUT); a no-op anywhere else."""
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a") as fh_:
+            fh_.write(f"{name}={value}\n")
+
+
 # ------------------------------------------------------------------------------------------------------ encoding
 def quantize(stack: np.ndarray, prod) -> np.ndarray:
     """Float array -> the product's integer codes (the top code means missing)."""
@@ -541,6 +586,9 @@ def main(argv=None):
     ap.add_argument("--cycle", action="append", default=[], metavar="MODEL=YYYYMMDDHH", help="force a cycle")
     ap.add_argument("--now", help="pretend it is this UTC time (YYYYMMDDHHMM)")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--skip-if-live", metavar="SITE_URL",
+                    help="scheduled polling: read SITE_URL/data/manifest.json and, if the deployed site already has the cycles that would be built, do nothing "
+                         "(exit 0, step output built=false); otherwise build as usual (step output built=true)")
     ap.add_argument("--bounds", action="store_true", help="write basemap.json (Natural Earth vector basemap) and exit; needs internet")
     args = ap.parse_args(argv)
 
@@ -564,6 +612,14 @@ def main(argv=None):
             hrs = [h for h in hrs if h in want]
         cycles[m] = (c, hrs)
         print(f"{m}: cycle {c:%Y-%m-%d %HZ}, forecast hours {hrs[0]}-{hrs[-1]} ({len(hrs)} frames)")
+    if len({c for c, _ in cycles.values()}) > 1:
+        print("the models are on different cycles; the page matches their frames by valid time, so they still blend where the hours overlap")
+    if args.skip_if_live and cycles and not args.hours and not forced:
+        current, why = live_is_current(live_manifest(args.skip_if_live), cycles, now)
+        print(("SKIP: " if current else "BUILD: ") + why)
+        if current:
+            set_output("built", "false")
+            return 0
     if args.check or not cycles:
         return 0 if cycles else 1
 
@@ -574,15 +630,26 @@ def main(argv=None):
     t0 = time.time()
     failed = []
     with ProcessPoolExecutor(args.procs) as ex:
-        futs = [ex.submit(_worker, t) for t in tasks]
-        for n, fu in enumerate(as_completed(futs), 1):
-            m, fh, out, msg = fu.result()
-            if out is None:
-                failed.append((m, fh))
-                print(f"[{n}/{len(tasks)}] {m} f{fh:02d} FAILED: {msg}", flush=True)
-            else:
-                results[m][fh] = out
-                print(f"[{n}/{len(tasks)}] {m} f{fh:02d} ok ({msg})", flush=True)
+        todo = tasks
+        for attempt in range(RETRY_PASSES + 1):
+            # A run is kept only up to its first missing hour, so one hour lost to a passing network error would drop every hour after it.
+            # Failed hours are therefore tried again (after a pause) before the run is cut there.
+            if attempt:
+                print(f"retry pass {attempt}: {len(todo)} failed hour(s) again after {RETRY_WAIT_S} s", flush=True)
+                time.sleep(RETRY_WAIT_S)
+            futs = [ex.submit(_worker, t) for t in todo]
+            failed = []
+            for n, fu in enumerate(as_completed(futs), 1):
+                m, fh, out, msg = fu.result()
+                if out is None:
+                    failed.append((m, fh))
+                    print(f"[{n}/{len(futs)}] {m} f{fh:02d} FAILED: {msg}", flush=True)
+                else:
+                    results[m][fh] = out
+                    print(f"[{n}/{len(futs)}] {m} f{fh:02d} ok ({msg})", flush=True)
+            todo = [t for t in tasks if (t[0], t[2]) in set(failed)]
+            if not todo:
+                break
     print(f"processed in {time.time() - t0:.0f}s; {len(failed)} failed")
     if not any(results.values()):
         print("no data produced", file=sys.stderr)
@@ -599,10 +666,14 @@ def main(argv=None):
         for fh in got:
             if fh not in keep:
                 del results[m][fh]
+        if len(keep) < len(hrs):                      # shows as a yellow annotation on the run page in GitHub
+            print(f"::warning::{m} {c:%Y-%m-%d %HZ} is short: built f{keep[0]:02d}-f{keep[-1]:02d} of f{hrs[0]:02d}-f{hrs[-1]:02d}" if keep
+                  else f"::warning::{m} {c:%Y-%m-%d %HZ}: no hours could be built", flush=True)
         cycles[m] = (c, hrs)
     manifest, sizes = write_dataset(args.out, results, cycles, dom, now)
     total = sum(sizes.values())
     print(f"wrote {len(sizes)} files, {total / 1e6:.1f} MB to {args.out}/")
+    set_output("built", "true")
     return 0
 
 

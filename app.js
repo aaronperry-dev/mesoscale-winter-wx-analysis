@@ -575,17 +575,31 @@ function endFrame(model, ti) {
   const last = mi.frames.length - 1, lag = Math.round((S.times[ti] - Date.parse(mi.frames[last].valid)) / 3600e3);
   return lag > 0 ? { fe: last, lag } : null;               // before the model's first hour there is nothing to add
 }
+// The two models may be on different cycles (say HRRR 06Z and RRFS 12Z, as happens for a while after each synoptic time when one model publishes first).  Their frames
+// are blended by valid time, so a total has to cover the same valid hours in both or the blend would add a longer window of one model to a shorter one of the other.
+// This is the first forecast hour a total may include for `model` at valid time ti: with both models in play and both runs under way, the total starts at the later
+// cycle.  1 (no limit) in the single-model views, and before the later run has begun, when only the earlier model has data and shows its own total.
+function firstTotalHour(model, ti) {
+  if (S.mode !== 'blend' && S.mode !== 'diff') return 1;
+  const cyc = MODELS.map((m) => { const mi = S.man.models[m]; return mi && mi.frames.length ? Date.parse(mi.cycle) : NaN; });
+  if (cyc.some((c) => c !== c)) return 1;
+  const later = Math.max(cyc[0], cyc[1]), own = cyc[MODELS.indexOf(model)];
+  if (!(S.times[ti] >= later)) return 1;
+  return Math.max(1, Math.round((later - own) / 3600e3) + 1);
+}
 // Frames of the accumulation window ending at ti.  After a model's forecast ends its earlier hours still count: the run total is held at its final value,
-// and a fixed window keeps the hours it still overlaps (and goes blank for that model only once none are left).
+// and a fixed window keeps the hours it still overlaps (and goes blank for that model only once none are left).  `aligned` says the window was shortened
+// at the front so that both models cover the same valid hours (firstTotalHour).
 function windowFrames(model, ti, hrs) {
   const e = endFrame(model, ti);
   if (!e) return null;
   const { fe, lag } = e, run = hrs == null && S.accum === 'run', n = hrs != null ? hrs : run ? fe : +S.accum;
   if (!run && n - lag < 1) return null;
-  const start = run ? 1 : Math.max(1, fe - (n - lag) + 1);
+  const want = run ? 1 : Math.max(1, fe - (n - lag) + 1), start = Math.max(want, firstTotalHour(model, ti));
+  if (lag > 0 && start > fe) return null;                   // this model's forecast ended before the common start: nothing of it falls in the window
   const out = [];
   for (let f = start; f <= fe; f++) out.push(f);
-  return { frames: out, truncated: !run && lag === 0 && fe - n + 1 < 1 && fe >= 1 && n > fe, ended: lag > 0, fe };
+  return { frames: out, truncated: !run && lag === 0 && fe - n + 1 < 1 && fe >= 1 && n > fe, ended: lag > 0, aligned: start > want, fe };
 }
 // every file a sum over these frames needs, requested together
 const stacksOf = (model, parts, frames) => {
@@ -613,6 +627,7 @@ async function accumulate(model, parts, ti, hrs) {
   }
   out.truncated = win.truncated;
   out.ended = win.ended;
+  out.aligned = win.aligned;
   return out;
 }
 // ---- snow likelihood: several snow signals folded into one 0-100 index. The weights and thresholds are judgment calls, not fitted to observations.
@@ -694,11 +709,12 @@ async function modelField(spec, model, ti) {
     for (let i = 0; i < G.N; i++) o[i] = d[i] >= 0.01 ? n[i] / d[i] : NaN;
     o.truncated = n.truncated;
     o.ended = n.ended;
+    o.aligned = n.aligned;
     return o;
   }
   if (spec.kind === 'spread') {
     const mx = new Float32Array(G.N).fill(-Infinity), mn = new Float32Array(G.N).fill(Infinity), o = new Float32Array(G.N);
-    let trunc = false, ended = false;
+    let trunc = false, ended = false, aligned = false;
     const win = windowFrames(model, ti);
     if (!win) return null;
     await stacksOf(model, spec.methods.flat(), win.frames);
@@ -706,11 +722,13 @@ async function modelField(spec, model, ti) {
       const a = await accumulate(model, parts, ti);
       trunc = trunc || !!a.truncated;
       ended = ended || !!a.ended;
+      aligned = aligned || !!a.aligned;
       for (let i = 0; i < G.N; i++) { const v = a[i]; if (v > mx[i]) mx[i] = v; if (v < mn[i]) mn[i] = v; }
     }
     for (let i = 0; i < G.N; i++) o[i] = mx[i] < 0.1 ? NaN : spec.stat === 'max' ? mx[i] : spec.stat === 'min' ? mn[i] : mx[i] - mn[i];
     o.truncated = trunc;
     o.ended = ended;
+    o.aligned = aligned;
     return o;
   }
   if (spec.kind === 'snowlik') {
@@ -1391,6 +1409,10 @@ function coverageNote(res, spec) {
     for (const m of MODELS) { const f = res[m === 'hrrr' ? 'H' : 'R']; if (f && f.ended) en.push(MLABEL[m] + ' (f' + String(S.man.models[m].frames[S.man.models[m].frames.length - 1].fh).padStart(2, '0') + ')'); }
     if (en.length) notes.push(en.join(' and ') + (en.length > 1 ? ' forecasts end' : ' forecast ends') + ' before this time: ' + (spec.hrs || S.accum !== 'run' ? 'its total counts only the hours of the window it has' : 'its run total stays at the final value'));
     if (tr.length) notes.push(tr.join(' and ') + (tr.length > 1 ? ' have' : ' has') + (spec.hrs ? ` fewer than ${spec.hrs} h of forecast at this time` : ' fewer forecast hours than the window') + ': total covers the hours it has');
+    if (MODELS.some((m) => { const f = res[m === 'hrrr' ? 'H' : 'R']; return f && f.aligned; })) {
+      const later = MODELS.map((m) => S.man.models[m]).filter(Boolean).reduce((a, b) => (Date.parse(a.cycle) >= Date.parse(b.cycle) ? a : b));
+      notes.push(`Different runs (${MODELS.map(cycleLabel).join(', ')}): both totals count from the later run's start, ${zhour(Date.parse(later.cycle))} ${new Date(later.cycle).getUTCMonth() + 1}/${new Date(later.cycle).getUTCDate()}, so they cover the same hours`);
+    }
   }
   return notes.length ? `<div class="cov">${notes.join('<br>')}</div>` : '';
 }
@@ -3176,13 +3198,18 @@ function buildLineList() {
     box.appendChild(d);
   }
 }
+// "HRRR 06Z 12/2": a model and the cycle it is on
+function cycleLabel(m) {
+  const mi = S.man.models[m];
+  if (!mi) return MLABEL[m];
+  const c = new Date(mi.cycle);
+  return `${MLABEL[m]} ${String(c.getUTCHours()).padStart(2, '0')}Z ${c.getUTCMonth() + 1}/${c.getUTCDate()}`;
+}
 function updateRunInfo() {
   const man = S.man, parts = [];
   for (const m of MODELS) {
-    const mi = man.models[m];
-    if (!mi) continue;
-    const c = new Date(mi.cycle);
-    parts.push(`${MLABEL[m]} ${String(c.getUTCHours()).padStart(2, '0')}Z ${c.getUTCMonth() + 1}/${c.getUTCDate()}`);
+    if (!man.models[m]) continue;
+    parts.push(cycleLabel(m));
   }
   const age = Math.max(0, Math.round((Date.now() - Date.parse(man.generated)) / 60e3));
   const ageTxt = age < 90 ? `${age} min ago` : `${Math.round(age / 60)} h ago`;

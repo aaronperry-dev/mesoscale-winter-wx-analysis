@@ -1,8 +1,10 @@
 # RRFS+HRRR Winter Weather Blender Tool
 
-A static GitHub Pages site that blends NOAA's HRRR and RRFS 3 km forecasts on one map and shows the fields NWS forecasters use for winter weather: precipitation type, rain-snow line, wet-bulb, melting layers, snow growth zone, banding signals and snowfall. A scheduled GitHub Action rebuilds the data every hour. Nothing generated is committed to the repo.
+A static GitHub Pages site that blends NOAA's HRRR and RRFS 3 km forecasts on one map and shows the fields NWS forecasters use for winter weather: precipitation type, rain-snow line, wet-bulb, melting layers, snow growth zone, banding signals and snowfall. A scheduled GitHub Action checks for new model runs every 15 minutes while the 00, 06, 12 and 18Z runs are coming out (and hourly otherwise) and rebuilds the site when there is one. Nothing generated is committed to the repo.
 
 The domain is the whole Northeast: Erie and Pittsburgh to Downeast Maine, Cape May to the Canadian border (465 x 418 cells of 3 km; `DOMAIN` in `build.py`, with the map's pan limits in `app.js` and the basemap `BOX` in `basemap.py` kept wider than it).
+
+**When it updates.** Both models publish their long runs late: from S3 file times in December 2026, HRRR's f48 was out about 1.8 to 2.0 hours after the cycle time and RRFS's f84 about 2.9 to 3.4 hours after. The workflow polls at minutes 7, 22, 37 and 52 of hours 2 to 4 after each of 00, 06, 12 and 18Z (02-04, 08-10, 14-16, 20-22 UTC) and at :17 of every other hour. Each poll finds the newest complete long run of each model and compares it with the manifest of the site that is deployed. If they match, it stops after that check (step output `built=false`, no assemble, no upload, no deploy). If a model has a newer complete run, it builds and deploys. So after a cycle the page normally updates twice: HRRR's new run first (with RRFS still on the previous run, blended by valid time), then, a little over an hour later, RRFS's. A run that comes up short because an hour could not be downloaded is tried again on a later poll once the live data is 45 minutes old, and each failed hour is retried twice within a build before the run is cut there (a cut run shows as a warning on the Actions run). A push or **Run workflow** always builds.
 
 **Forecast range.** The 00, 06, 12 and 18Z cycles run to 48 h for HRRR and 84 h for RRFS (the deterministic RRFS; the 60 h figure often quoted is the REFS ensemble). Every other cycle stops at 18 h. The build shows, per model, the newest long cycle that has published its last hour (RRFS finishes about 3.5 h after the cycle time, HRRR about 2 h), so for a few hours after each synoptic time it is still on the previous long run. It falls back to a short cycle only if no long one is complete. After HRRR ends at f48 the map shows RRFS alone for instantaneous products. Totals (QPF, snowfall, snow-to-liquid ratios, the method spread) do not drop out: the run total stays at HRRR's final value in the blend, and a fixed window (1, 3, 6, 12, 24 h) keeps the hours of it that HRRR still covers, going to RRFS alone only when none are left. The legend says when that is happening.
 
@@ -11,7 +13,7 @@ The domain is the whole Northeast: Erie and Pittsburgh to Downeast Maine, Cape M
 1. Create a new empty public repo, for example `winterwx-blender`, and push these files to `main`.
 2. In the repo go to Settings > Pages and set Source to **GitHub Actions**.
 3. Go to Actions > "Update model data and deploy" > Run workflow. The first run takes roughly 5 to 15 minutes.
-4. The site appears at `https://<user>.github.io/<repo>/`. After that it refreshes hourly (cron at :17).
+4. The site appears at `https://<user>.github.io/<repo>/`. After that it updates itself: see *When it updates* below.
 
 ```bash
 cd winterwx-blender
@@ -22,15 +24,15 @@ git remote add origin git@github.com:<user>/winterwx-blender.git
 git push -u origin main
 ```
 
-**Only one build runs at a time.** The build job sits in its own concurrency group with cancel-in-progress on, so a push, the hourly schedule or a manual run cancels any build still running, and a stale run can never finish after (or deploy over) a newer one. The deploy job has a separate group and is never cancelled part way through. The cancelled run shows as "Cancelled" in the Actions tab; that is the intended behavior.
+**Only one build runs at a time.** The build job sits in its own concurrency group. A push or a manual run cancels any build still running, so a stale run can never finish after (or deploy over) a newer one. A scheduled poll never cancels anything: it waits its turn (a newer waiting poll replaces an older one), so polling every 15 minutes cannot keep a long build from finishing. The deploy job has a separate group and is never cancelled part way through. A cancelled run shows as "Cancelled" in the Actions tab; that is the intended behavior.
 
-If the first deploy fails with a Pages permission error, the Pages source setting in step 2 was not saved. Scheduled workflows are paused by GitHub after 60 days without repo activity; re-enable from the Actions tab if that happens.
+If the first deploy fails with a Pages permission error, the Pages source setting in step 2 was not saved. Scheduled workflows are paused by GitHub after 60 days without repo activity (nothing generated is committed here, so push a commit now and then); re-enable from the Actions tab if that happens.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
-| `build.py` | Finds the newest complete long HRRR and RRFS cycles, fetches only the needed GRIB messages by byte range, runs the diagnostics, writes `data/` |
+| `build.py` | Finds the newest complete long HRRR and RRFS cycles (each model on its own), fetches only the needed GRIB messages by byte range, runs the diagnostics, writes `data/`. `--skip-if-live URL` makes a poll do nothing when the deployed site already has those cycles |
 | `thermo.py` | Wet-bulb, profile assembly, revised Bourgouin, warm nose, DGZ, Kuchera, Cobb and KAKQ ratios, melting level, moist PV, cloud-top temperature, wind chill, frontogenesis, lapse rates |
 | `derive.py` | Turns decoded model fields into the map products |
 | `products.py` | Product catalog: units, encodings, color ramps, contour levels, one-line explanations |
@@ -43,14 +45,15 @@ If the first deploy fails with a Pages permission error, the Pages source settin
 | `leaflet.js`, `leaflet.css` | Leaflet 1.9.4, vendored |
 | `test_blender.py` | Offline tests (`python -m pytest -q`) |
 | `lightning_check.py` | By-hand check of the lightning index against GOES GLM flashes for an archived HRRR case (needs `netCDF4`; not used by the site or the build) |
-| `.github/workflows/update.yml` | Hourly build and Pages deploy |
+| `.github/workflows/update.yml` | Polls for new runs, builds when there is one, and deploys to Pages |
 | `.github/workflows/tests.yml` | Tests, run separately so a test failure never blocks fresh data |
 
 ## How the blend works
 
 HRRR and RRFS CONUS use the same 3 km Lambert grid, so blending is cell for cell with no regridding. The page works in two steps:
 
-- Model frames are matched by **valid time**. The newest complete cycle is used for each model, and the two may differ (RRFS is often an hour or more behind). Where only one model has a frame, the page shows that model and says so in the legend.
+- Model frames are matched by **valid time**. The newest complete cycle is used for each model, and the two may differ (for an hour or more after each synoptic time HRRR is on the new run and RRFS is still on the previous one). A 12Z RRFS frame at forecast hour 6 and a 06Z HRRR frame at forecast hour 12 are both valid at 18Z, so they blend; the toolbar shows each model's forecast hour. Where only one model has a frame, the page shows that model and says so in the legend.
+- **Totals across different cycles.** A run total or a 1 to 48 h total adds up hourly grids, so two models on different cycles would otherwise be summed over different periods. In the Blend and Difference views, once both runs are under way, each total is therefore counted from the later run's start, so both cover the same valid hours; the legend says so ("Different runs ... both totals count from the later run's start"). Before the later run begins, the earlier model shows its own total, and the single-model views always keep each model's whole run. The Winter hazards scan is the exception: it keeps rolling windows (12 h snow, 24 h freezing rain) inside each model's own run, so in the first hours of a newer run its 12 and 24 h flags undercount for that model.
 - The blend is a weighted mean (slider), or the higher or lower of the two. "RRFS minus HRRR" shows where they disagree, which is often more useful than the blend itself.
 - Precipitation type maps blend **votes**, not temperatures: each model's type is turned into 0 to 1 per category, weighted, then drawn as the winner, or a mixed color when the runner-up is close. They draw only where a model has at least the chosen precipitation rate.
 - Snowfall is built per hour from the liquid that fell as snow times a ratio (12:1, 13:1, Kuchera, Cobb, KAKQ, or the model's own ASNOW) and summed over the chosen window. There is deliberately no 10:1 option. Each method also has its own menu entry under *Snowfall by method*, along with the high end, low end and spread of the six.
