@@ -2,11 +2,10 @@ name: Update model data and deploy
 
 on:
   schedule:
-    # The long (00/06/12/18Z) runs publish their last hour late: HRRR f48 about 1.8-2.0 h after the cycle, RRFS f84 about 2.9-3.4 h (S3 Last-Modified, Dec 2026).
-    # So the hours 2-4 after each of those cycles are polled every 15 min (minutes 7/22/37/52, off the congested top of the hour). HRRR is normally picked up first
-    # (HRRR new cycle + RRFS previous cycle, blended by valid time), and RRFS follows within 15 min of finishing. Most polls end in seconds: see "Build model data".
-    - cron: "7,22,37,52 2-4,8-10,14-16,20-22 * * *"
-    - cron: "17 * * * *"      # safety net every hour, in case a cycle is late or a scheduled run was dropped
+    # Only around the 00/06/12/18Z cycles. Each cycle's hours come out from about 1 h after the cycle time (f00) to about 3.4 h (RRFS f84; HRRR f48 is out at about 2 h),
+    # so the build looks every 30 min from 1 to 4 h after the cycle (:05 and :35, off the congested top of the hour) and adds whatever hours are new. There is no
+    # polling outside those windows. Most polls find nothing new and end in seconds (see "Build model data").
+    - cron: "5,35 1-4,7-10,13-16,19-22 * * *"
   workflow_dispatch:           # always builds
   push:
     branches: [main]
@@ -55,13 +54,15 @@ jobs:
           echo "deployed site: $url"
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
-      # Picks the newest complete 00/06/12/18Z run of each model on its own (the two may differ) and builds them. On a scheduled poll, if the deployed
-      # site already has exactly those cycles, nothing is built and `built` is false, so the assemble, upload and deploy steps are skipped.
+      # Picks the newest 00/06/12/18Z run of each model on its own (the two may differ). A scheduled poll takes the deployed site as its starting point: it reuses the
+      # files that site already has, builds only the hours NOAA has published since, and keeps the last complete run of each model as the fallback for the hours the
+      # new run has not reached. If there is nothing new, nothing is built and `built` is false, so the assemble, upload and deploy steps are skipped. A push or a
+      # manual run builds everything from NOAA; so does a poll that cannot use the deployed site's data.
       - name: Build model data
         id: build
         env:
           SITE_URL: ${{ steps.site.outputs.url }}
-        run: python build.py --out site/data --procs 4 ${SITE_URL:+--skip-if-live "$SITE_URL"}
+        run: python build.py --out site/data --procs 4 ${SITE_URL:+--from-live "$SITE_URL"}
 
       - name: Assemble site
         if: steps.build.outputs.built == 'true'
