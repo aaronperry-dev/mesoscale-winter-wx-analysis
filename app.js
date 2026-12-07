@@ -3539,6 +3539,22 @@ function stnLayout(items, taken, showId) {
   }
   return out;
 }
+// The value for each town name is its own layer, under the names, and is placed around them. towns are {box} (a name's box on the screen) in priority order, taken the boxes that are
+// not to be covered (every name and marker, the airports already placed). A chip of cw x ch goes below its name, aligned with the start of the name, else below and aligned with its end,
+// else to the right of the name, else to the left; a town with no room has no value until you zoom in. Returns [{t, x0, y0}].
+function stnChipLayout(towns, taken, cw, ch) {
+  const used = [], out = [], hit = (r) => taken.some((q) => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]) || used.some((q) => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]);
+  for (const t of towns) {
+    const b = t.box, my = (b[1] + b[3]) / 2 - ch / 2;
+    for (const [x0, y0] of [[b[0] + 2, b[3]], [b[2] - 2 - cw, b[3]], [b[2], my], [b[0] - cw, my]]) {
+      const r = [x0, y0, x0 + cw, y0 + ch];
+      if (hit(r)) continue;
+      used.push(r); out.push({ t, x0, y0 });
+      break;
+    }
+  }
+  return out;
+}
 let stnCv = null, stnPts = null, stnPlaced = [];
 function stnStations() {          // the stations that fall inside the model grid, with the index of their cell; made once, the grid does not move
   if (stnPts || !BM.stations || !G.nx) return stnPts || [];
@@ -3549,13 +3565,6 @@ function stnStations() {          // the stations that fall inside the model gri
 const STN_W = 36, STN_IDW = 24;
 const stnZoomRank = (z) => (z <= 6 ? 0 : z <= 7 ? 1 : 2);          // zoomed far out only the airline airports, then the other big ones at zoom 7, every station from zoom 8
 let stnFirst = null, stnAsked = '';
-// Each town name also carries the model value at that place (a small chip after the name). The base map keeps room for it, the same size for every hour, so the names do not move as you
-// step through time; the room depends only on the product (how many digits it shows). Places outside the model grid carry no chip.
-function stnSlot() {
-  if (!S.stations || !S.cur || !S.labels) return 0;
-  const fm = stnFormat(productSpec(S.product), S.cur);
-  return Math.round((fm.cat ? 2 : fm.dec === 0 ? 2 : fm.dec === 1 ? 3.5 : 4) * 6.8) + 9;
-}
 function stnViewKey() { const c = map.getCenter(), z = map.getZoom(), sz = map.getSize(); return [z, c.lat.toFixed(5), c.lng.toFixed(5), sz.x, sz.y, !!S.stations].join('|'); }
 function stnItems(lo, hi) {          // the stations of ranks lo..hi that are on screen, with their screen position, in priority order (the list is sorted by rank)
   const sz = map.getSize(), out = [];
@@ -3583,14 +3592,17 @@ function drawStations() {
   if (!list.length) { stnCv.width = stnCv.height = 0; stnPlaced = []; note.hidden = true; return; }
   if (BM.pending && BM.pending()) return;          // the base map is about to redraw its names (and place pass 1); it calls this again when it has
   const spec = productSpec(S.product), fm = stnFormat(spec, res), dark = mapDark(), z = map.getZoom(), showId = z >= 8;
-  const key = stnViewKey(), slotKey = key + '|' + stnSlot();
-  if (S.labels && BM.ready() && BM.slotUsed !== stnSlot() && stnAsked !== slotKey) { stnAsked = slotKey; BM.redraw(); return; }          // the product changed how much room a value needs: the base map places its names again
+  const key = stnViewKey();
   if (!stnFirst || stnFirst.key !== key) {          // pass 1 was not done by the base map for this view (the first hour was still loading, or the town names are off)
     stnPass1(BM.labelBoxes || []);
     if (S.labels && BM.ready() && stnAsked !== key) { stnAsked = key; BM.redraw(); return; }          // once: the base map places its names again, around the big airports; it calls this when done
   }
   const first = stnFirst ? stnFirst.placed : [];
-  const rest = stnZoomRank(z) >= 2 ? stnLayout(stnItems(2, 2), (BM.labelBoxes || []).concat(stnBoxesOf(first)), showId) : [];          // small stations: only where there is room left
+  // The value for each town name (a small boxed number) is placed around the names, below each one; the chip is the same size for every hour, so the layout does not move as you step through time
+  const towns = (BM.towns || []).map((t) => ({ lat: t.lat, lon: t.lon, box: t.box, idx: cellAt(t.lat, t.lon) })).filter((t) => t.idx >= 0);
+  const cw = Math.round((fm.cat ? 2 : fm.dec === 0 ? 2 : fm.dec === 1 ? 3.5 : 4) * 6.8) + 6, ch = 14;
+  const chips = stnChipLayout(towns, (BM.labelBoxes || []).concat(stnBoxesOf(first)), cw, ch);
+  const rest = stnZoomRank(z) >= 2 ? stnLayout(stnItems(2, 2), (BM.labelBoxes || []).concat(stnBoxesOf(first), chips.map((c) => [c.x0, c.y0, c.x0 + cw, c.y0 + ch])), showId) : [];          // small stations: only where there is room left
   stnPlaced = first.concat(rest);
   const size = map.getSize(), px = Math.round(size.x * 0.15), py = Math.round(size.y * 0.15), dpr = Math.min(window.devicePixelRatio || 1, 2), W = size.x + 2 * px, H = size.y + 2 * py;
   stnCv.width = Math.round(W * dpr); stnCv.height = Math.round(H * dpr); stnCv.style.width = W + 'px'; stnCv.style.height = H + 'px';
@@ -3608,27 +3620,24 @@ function drawStations() {
     ctx.font = `600 12px ${fam}`; ctx.strokeText(t, q.vx + px, q.vy + py); ctx.fillStyle = zero ? mute : ink; ctx.fillText(t, q.vx + px, q.vy + py);
     if (showId) { ctx.font = `500 9px ${fam}`; ctx.strokeText(s.id, q.vx + px, q.vy + py - 10); ctx.fillStyle = mute; ctx.fillText(s.id, q.vx + px, q.vy + py - 10); }
   }
-  ctx.font = `600 11.5px ${fam}`; ctx.textAlign = 'left';
-  for (const t of (BM.towns || [])) {          // the value for each town name, in the room the base map kept after it
-    const idx = cellAt(t.lat, t.lon), v = idx < 0 ? null : stnText(res, fm, idx);
-    if (v == null) continue;
-    let fs = 11.5, tw = ctx.measureText(v).width;
-    if (tw + 6 > t.room) { fs = Math.max(9, Math.floor(11.5 * (t.room - 6) / tw * 2) / 2); ctx.font = `600 ${fs}px ${fam}`; tw = ctx.measureText(v).width; }          // a long value is set smaller to fit its room
-    const w = tw + 6, X = t.x + px, Y = t.y + py, zero = (!fm.cat && +v === 0) || v === '–';
-    if (w > t.room + 0.5) { ctx.font = `600 11.5px ${fam}`; continue; }
-    ctx.beginPath(); ctx.roundRect ? ctx.roundRect(X, Y - 7.5, w, 15, 4) : ctx.rect(X, Y - 7.5, w, 15);
-    ctx.fillStyle = dark ? 'rgba(14,19,24,.9)' : 'rgba(255,255,255,.93)'; ctx.fill(); ctx.lineWidth = 0.9; ctx.strokeStyle = dark ? 'rgba(244,246,248,.55)' : 'rgba(16,21,26,.5)'; ctx.stroke();
-    ctx.fillStyle = zero ? mute : ink; ctx.fillText(v, X + 3, Y + 0.5); ctx.font = `600 11.5px ${fam}`;
+  ctx.font = `600 11px ${fam}`; ctx.textAlign = 'left';
+  for (const c of chips) {
+    const v = stnText(res, fm, c.t.idx);
+    if (v == null) continue;          // no value in this product here: nothing is drawn, the room stays reserved
+    const X = c.x0 + px, Y = c.y0 + py, zero = (!fm.cat && +v === 0) || v === '–', tw = ctx.measureText(v).width, w = Math.min(cw, tw + 6);
+    ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(X, Y, w, ch, 4); else ctx.rect(X, Y, w, ch);
+    ctx.fillStyle = dark ? 'rgba(14,19,24,.92)' : 'rgba(255,255,255,.94)'; ctx.fill(); ctx.lineWidth = 0.9; ctx.strokeStyle = dark ? 'rgba(244,246,248,.55)' : 'rgba(16,21,26,.5)'; ctx.stroke();
+    ctx.fillStyle = zero ? mute : ink; ctx.fillText(v, X + (w - tw) / 2, Y + ch / 2 + 0.5);
   }
   note.hidden = false;
-  note.innerHTML = `<b>Station values</b>${fm.unit ? ' · ' + fm.unit : ''}<small>model value in the cell at each town (boxed) and airport${fm.diff ? ' · RRFS minus HRRR' : ''}</small>`;
+  note.innerHTML = `<b>Station values</b>${fm.unit ? ' · ' + fm.unit : ''}<small>model value in the cell at each town (boxed) and airport; under the place names${fm.diff ? ' · RRFS minus HRRR' : ''}</small>`;
 }
 
 // ================================================================================== startup
 function initMap(h) {
   map = L.map('map', { zoomControl: true, zoomSnap: 0.5, zoomDelta: 0.5, wheelPxPerZoomLevel: 90, zoomAnimation: false, fadeAnimation: false, markerZoomAnimation: false,
     minZoom: 5, maxZoom: 10, preferCanvas: true, attributionControl: true, worldCopyJump: false });
-  for (const [n, z] of [['base', 200], ['wx', 250], ['bnd', 300], ['hz', 310], ['stn', 320]]) { const p = map.createPane(n); p.style.zIndex = z; if (n !== 'base') p.style.pointerEvents = 'none'; }
+  for (const [n, z] of [['base', 200], ['wx', 250], ['bnd', 300], ['hz', 310], ['stn', 290]]) { const p = map.createPane(n); p.style.zIndex = z; if (n !== 'base') p.style.pointerEvents = 'none'; }
   map.attributionControl.setPrefix(false);
   BM.init(map);
   setScale(S.scale);
@@ -3638,7 +3647,7 @@ function initMap(h) {
   wx = createWxLayer();
   const redraw = () => { render(); saveHash(); hzUpdateSoon(250); };
   map.on('moveend', redraw);
-  BM.onStations = drawStations; BM.onDraw = drawStations; BM.reserve = stnPass1; BM.slot = stnSlot; BM.inGrid = (lat, lon) => cellAt(lat, lon) >= 0;          // after every base map redraw (it knows where the names are), and again when render() has a new hour
+  BM.onStations = drawStations; BM.onDraw = drawStations; BM.reserve = stnPass1;          // after every base map redraw (it knows where the names are), and again when render() has a new hour
   let rz = 0;
   map.on('resize', () => { clearTimeout(rz); rz = setTimeout(redraw, 140); });          // a rotating phone or a dragged window fires many resizes
   let rq = null, dragging = false;
@@ -3815,5 +3824,5 @@ function wire() {
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 // exposed for tests and for poking around in the console
-window.WX = { niceTicks, tickLabel, drawTimeAxis, lgTicks, gifExport, gifPalette, gifDrawLegend, gifCompose, gifGeom, drawCrystalLegend, GF, getMap: () => map, S, HZ, pollManifest, frameLabel, hzUpdate, hzWhere, hzCtx, hzGo, hzClearFocus, hzLayer: () => hzLayer, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache, stnStations, stnFormat, stnText, stnLayout, drawStations, stnSlot, productSpec, stnPlaced: () => stnPlaced };
+window.WX = { niceTicks, tickLabel, drawTimeAxis, lgTicks, gifExport, gifPalette, gifDrawLegend, gifCompose, gifGeom, drawCrystalLegend, GF, getMap: () => map, S, HZ, pollManifest, frameLabel, hzUpdate, hzWhere, hzCtx, hzGo, hzClearFocus, hzLayer: () => hzLayer, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache, stnStations, stnFormat, stnText, stnLayout, drawStations, stnChipLayout, productSpec, stnPlaced: () => stnPlaced };
 })();

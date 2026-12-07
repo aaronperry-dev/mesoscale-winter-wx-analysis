@@ -2457,7 +2457,7 @@ def test_station_values_are_a_layers_toggle_that_is_off_by_default_and_remembere
     js, html = _js(), (HERE / "index.html").read_text()
     assert 'id="chkStations"' in html and 'id="stnNote"' in html and "Station values" in html
     assert re.search(r"stations: false", js) and "localStorage.getItem('wxb-stations') === '1'" in js and "localStorage.setItem('wxb-stations'" in js
-    assert "['stn', 320]" in js and "drawStations();\n    refreshTip();" in js                         # its own pane above the others; drawn again after every render, so GIF frames carry it
+    assert "['stn', 290]" in js and "drawStations();\n    refreshTip();" in js                         # its own pane, under the one that holds the names; drawn again after every render, so GIF frames carry it
     assert "BM.stations = j.stations" in (HERE / "basemap.js").read_text()
 
 
@@ -2517,19 +2517,32 @@ def test_stations_and_town_names_are_placed_together_by_priority():
     assert "BM.labelBoxes = boxes.map(" in bm and "BM.reserve ? BM.reserve(taken)" in bm and "BM.pending = () => queued" in bm and "if (BM.onDraw) BM.onDraw();" in bm
     order = [bm.index(x) for x in ("for (const c of places) if (major(c)) town(c);", "BM.reserve ? BM.reserve(taken)", "for (const c of places) if (!major(c)) town(c);")]
     assert order == sorted(order)                                         # capitals and big cities first, then the big airports, then the other towns, then (in app.js) the small airports
-    assert "const STN_W = 36, STN_IDW = 24;" in app and "stnItems(0, Math.min(1, stnZoomRank(z)))" in app and "stnItems(2, 2), (BM.labelBoxes || []).concat(stnBoxesOf(first))" in app
+    assert "const STN_W = 36, STN_IDW = 24;" in app and "stnItems(0, Math.min(1, stnZoomRank(z)))" in app and "stnItems(2, 2), (BM.labelBoxes || []).concat(stnBoxesOf(first), chips.map(" in app
     assert "const stnZoomRank = (z) => (z <= 6 ? 0 : z <= 7 ? 1 : 2);" in app
 
 
-def test_town_names_carry_the_model_value_in_room_the_base_map_keeps_for_it():
+def test_town_values_are_their_own_layer_under_the_names_and_placed_around_them():
     app, bm = _js(), (HERE / "basemap.js").read_text()
-    assert "lat: p[1], lon: p[2]," in bm                                    # places keep their coordinates so the page can sample the grid there
-    assert "const slotW = BM.slot ? BM.slot() : 0;" in bm and "slotW && BM.inGrid(c.lat, c.lon) ? slotW : 0" in bm
-    assert "for (const tail of slot ? [slot, 0] : [0])" in bm               # the name is tried with room for its value first, and without it before it is dropped
-    assert "BM.towns.push({ lat: c.lat, lon: c.lon" in bm
-    assert "BM.slot = stnSlot; BM.inGrid = (lat, lon) => cellAt(lat, lon) >= 0;" in app
-    assert "for (const t of (BM.towns || []))" in app and "stnText(res, fm, idx)" in app
-    assert "BM.slotUsed !== stnSlot()" in app                              # a product with a different number of digits makes the base map place its names again
-    # the room depends on the product only, never on the numbers, so names do not shift between hours
-    body = app[app.index("function stnSlot()"):app.index("const STN_W")] if app.index("function stnSlot()") < app.index("const STN_W") else app[app.index("function stnSlot()"):app.index("function stnViewKey")]
-    assert "res.B" not in body and "S.cur.B" not in body
+    assert "['stn', 290]" in app and "['bnd', 300]" in app                  # the values' pane is below the pane that holds the boundaries and place names
+    assert "BM.towns.push({ lat: c.lat, lon: c.lon, box:" in bm and "lat: p[1], lon: p[2]," in bm
+    assert "tail" not in bm and "slotW" not in bm                           # the base map keeps no room for values: they are placed around the names, not in them
+    assert "stnChipLayout(towns, (BM.labelBoxes || []).concat(stnBoxesOf(first)), cw, ch)" in app and "for (const c of chips)" in app
+    body = app[app.index("function stnChipLayout"):app.index("let stnCv")] + app[app.index("const cw = Math.round"):app.index("const chips = ")]
+    assert "res.B" not in body and "stnText" not in body                   # the layout never looks at the numbers, so it stays put between hours
+
+
+def test_town_value_chips_go_below_the_name_then_the_other_free_spots_and_never_overlap():
+    out = _run_stn(r"""
+const hit = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+const nm = (x, y, w) => ({ box: [x, y, x + w, y + 14] });
+const one = stnChipLayout([nm(100, 100, 60)], [], 22, 14);                                   // free: just under the name, lined up with its start
+const underTaken = stnChipLayout([nm(100, 100, 60)], [[90, 112, 150, 130]], 22, 14);         // the spot under the name is taken: right of the name
+const boxedIn = stnChipLayout([nm(100, 100, 60)], [[90, 112, 170, 130], [161, 90, 200, 120], [60, 90, 99, 120]], 22, 14);
+const row = []; for (let i = 0; i < 40; i++) row.push(nm(100 + (i % 8) * 30, 100 + Math.floor(i / 8) * 12, 28));
+const crowd = stnChipLayout(row, row.map((r) => r.box), 22, 14); let overlaps = 0;
+for (let i = 0; i < crowd.length; i++) { const r = [crowd[i].x0, crowd[i].y0, crowd[i].x0 + 22, crowd[i].y0 + 14]; for (const b of row) if (hit(r, b.box)) overlaps++; for (let j = 0; j < i; j++) if (hit(r, [crowd[j].x0, crowd[j].y0, crowd[j].x0 + 22, crowd[j].y0 + 14])) overlaps++; }
+console.log(JSON.stringify({ one: one.map((c) => [c.x0, c.y0]), under: underTaken.map((c) => [c.x0, c.y0]), boxedIn: boxedIn.length, crowd: crowd.length, overlaps }));""")
+    assert out["one"] == [[102, 114]]                                   # under the name, 2 px in from its start
+    assert len(out["under"]) == 1 and out["under"][0] != [102, 114]  # taken below: moves to another free spot (right or left of the name)
+    assert out["boxedIn"] == 0                                           # no free spot: no value yet (it appears when you zoom in)
+    assert out["overlaps"] == 0
