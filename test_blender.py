@@ -2519,3 +2519,17 @@ def test_stations_and_town_names_are_placed_together_by_priority():
     assert order == sorted(order)                                         # capitals and big cities first, then the big airports, then the other towns, then (in app.js) the small airports
     assert "const STN_W = 36, STN_IDW = 24;" in app and "stnItems(0, Math.min(1, stnZoomRank(z)))" in app and "stnItems(2, 2), (BM.labelBoxes || []).concat(stnBoxesOf(first))" in app
     assert "const stnZoomRank = (z) => (z <= 6 ? 0 : z <= 7 ? 1 : 2);" in app
+
+
+def test_town_names_carry_the_model_value_in_room_the_base_map_keeps_for_it():
+    app, bm = _js(), (HERE / "basemap.js").read_text()
+    assert "lat: p[1], lon: p[2]," in bm                                    # places keep their coordinates so the page can sample the grid there
+    assert "const slotW = BM.slot ? BM.slot() : 0;" in bm and "slotW && BM.inGrid(c.lat, c.lon) ? slotW : 0" in bm
+    assert "for (const tail of slot ? [slot, 0] : [0])" in bm               # the name is tried with room for its value first, and without it before it is dropped
+    assert "BM.towns.push({ lat: c.lat, lon: c.lon" in bm
+    assert "BM.slot = stnSlot; BM.inGrid = (lat, lon) => cellAt(lat, lon) >= 0;" in app
+    assert "for (const t of (BM.towns || []))" in app and "stnText(res, fm, idx)" in app
+    assert "BM.slotUsed !== stnSlot()" in app                              # a product with a different number of digits makes the base map place its names again
+    # the room depends on the product only, never on the numbers, so names do not shift between hours
+    body = app[app.index("function stnSlot()"):app.index("const STN_W")] if app.index("function stnSlot()") < app.index("const STN_W") else app[app.index("function stnSlot()"):app.index("function stnViewKey")]
+    assert "res.B" not in body and "S.cur.B" not in body

@@ -54,7 +54,7 @@
     out.lakes = d.lakes.map((l) => Object.assign(toWorld(l[1]), { z: l[0] }));
     out.rivers = d.rivers.map((l) => Object.assign(toWorld(l[2]), { z: l[0], w: l[1] }));
     const pt = (lat, lon) => [(lon + 180) / 360, mercY(lat)];
-    out.places = d.places.map((p) => ({ name: p[0], p: pt(p[1], p[2]), z: p[3], rank: p[4] }));
+    out.places = d.places.map((p) => ({ name: p[0], p: pt(p[1], p[2]), lat: p[1], lon: p[2], z: p[3], rank: p[4] }));
     out.regions = d.regions.map((p) => ({ name: p[0], p: pt(p[1], p[2]), kind: p[3] }));
     out.water = d.water.map((p) => ({ name: p[0], p: pt(p[1], p[2]), z: p[3], size: p[4] }));
     out.countries = d.countries.map((p) => ({ name: p[0], p: pt(p[1], p[2]) }));
@@ -179,7 +179,10 @@
   }
 
   function drawLabels(g, T) {
-    const ctx = g.ctx, z = g.z, boxes = [], { Sx, ox, oy, W, H } = g;
+    const ctx = g.ctx, z = g.z, boxes = [], { Sx, ox, oy, W, H } = g, off = map.layerPointToContainerPoint(g.tl);
+    BM.towns = [];
+    const slotW = BM.slot ? BM.slot() : 0;          // the page's station values: room kept after each town's name for its value (0 when they are off)
+    BM.slotUsed = slotW;
     const P = (p) => [p[0] * Sx - ox, p[1] * Sx - oy];
     const free = (r) => { for (const b of boxes) if (r[0] < b[2] && r[2] > b[0] && r[1] < b[3] && r[3] > b[1]) return false; return true; };
     const inside = (r) => r[0] > 4 && r[1] > 4 && r[2] < W - 4 && r[3] < H - 4;
@@ -188,13 +191,14 @@
       o = o || {};
       ctx.font = font;
       if (o.spacing && 'letterSpacing' in ctx) ctx.letterSpacing = o.spacing + 'px';
-      const w = ctx.measureText(text).width, hpx = +(/([\d.]+)px/.exec(font) || [0, 12])[1];
-      const ax = o.align === 'left' ? x : o.align === 'right' ? x - w : x - w / 2, r = [ax - 3, y - hpx / 2 - 2, ax + w + 3, y + hpx / 2 + 2];
+      const w = ctx.measureText(text).width, hpx = +(/([\d.]+)px/.exec(font) || [0, 12])[1], tail = o.tail || 0;          // tail: room kept after the text for the page's value for that place
+      const ax = o.align === 'left' ? x : o.align === 'right' ? x - w - tail : x - (w + tail) / 2, r = [ax - 3, y - hpx / 2 - 2, ax + w + tail + 3, y + hpx / 2 + 2];
       const ok = inside(r) && free(r);
       if (ok) {
         ctx.textAlign = 'left'; ctx.lineWidth = o.haloW || 3.2; ctx.strokeStyle = T.halo; ctx.strokeText(text, ax, y);
         ctx.fillStyle = fill; ctx.fillText(text, ax, y);
         boxes.push(r);
+        put.last = { ax, y, w };
       }
       if (o.spacing && 'letterSpacing' in ctx) ctx.letterSpacing = '0px';
       return ok ? r : null;
@@ -215,8 +219,16 @@
       if (p[0] < -40 || p[0] > W + 40 || p[1] < -40 || p[1] > H + 40) return;
       if (stn.length && !clearOfStations([p[0] - 4, p[1] - 4, p[0] + 4, p[1] + 4])) return;          // the marker would sit on a station's number
       const font = `${cap || big ? 700 : c.z <= 7 ? 600 : 500} ${big ? 13 : c.z <= 7 ? 12 : 11}px ${FONT}`;
-      // the name goes to the right of its marker; once the page's station values are on and that spot is taken, to the left, then below
-      const r = put(c.name, p[0] + 6, p[1] - 1, font, T.text, { align: 'left', haloW: 2.2 }) || (stn.length ? (put(c.name, p[0] - 6, p[1] - 1, font, T.text, { align: 'right', haloW: 2.2 }) || put(c.name, p[0], p[1] + 12, font, T.text, { haloW: 2.2 })) : null);
+      // The name goes to the right of its marker; if that spot is taken (by the page's station values, or because the name also carries a value) to the left, then below.
+      // With a value slot the name is placed with room after it first; if it only fits without, it goes without a value rather than not at all.
+      const slot = slotW && BM.inGrid(c.lat, c.lon) ? slotW : 0, tries = [];
+      for (const tail of slot ? [slot, 0] : [0]) {
+        tries.push([c.name, p[0] + 6, p[1] - 1, { align: 'left', tail }]);
+        if (stn.length || slot) tries.push([c.name, p[0] - 6, p[1] - 1, { align: 'right', tail }], [c.name, p[0], p[1] + 12, { tail }]);
+      }
+      let r = null, tail = 0, at = null;
+      for (const t of tries) { r = put(t[0], t[1], t[2], font, T.text, Object.assign({ haloW: 2.2 }, t[3])); if (r) { tail = t[3].tail; at = put.last; break; } }
+      if (r && tail) BM.towns.push({ lat: c.lat, lon: c.lon, x: at.ax + at.w + 3 + off.x, y: at.y + off.y, room: tail - 3 });          // where the page draws this place's value
       if (r) {                                              // marker only when the name found room, so there are no orphan dots
         ctx.beginPath();
         if (cap) { ctx.rect(p[0] - 3, p[1] - 3, 6, 6); } else { ctx.arc(p[0], p[1], big ? 3 : 2.3, 0, 6.2832); }
@@ -236,7 +248,7 @@
   function drawTop() {
     if (!topCv) return;
     const T = THEME[opt.theme], g = fitCanvas(topCv, 0.25), ctx = g.ctx, z = g.z;
-    BM.labelBoxes = [];
+    BM.labelBoxes = []; BM.towns = [];
     if (!data) return;
     if (opt.grat) drawGraticule(g, T);
     const k = Math.max(0, z - 5);
