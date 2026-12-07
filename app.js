@@ -235,6 +235,9 @@ const VIRTUAL = [
     why: 'The lightning production index, drawn only where the model has snow at the surface: Revised Bourgouin P(snow) from 30% to 70% opens the gate. Everything about the ingredients and weights is in the lightning production index description. Most winter storms score under 10 and draw nothing; read it alongside the ingredient maps in the same group.' },
   { key: 'v_blizz', label: 'Blizzard criteria met (model)', group: 'wind', after: 'vis', kind: 'vfield', unit: '%', ramp: 'Purples', vmin: 0, vmax: 100, decimals: 0, clear_below: 1,
     why: 'Visibility at or below a quarter mile with gusts of 35 mph or more in the model. A real blizzard warning needs this to last three hours; this shows one instant.' },
+  // the highest gust each cell has had from the start of the run up to the valid time: it only ever rises as you step forward, so the map keeps the peak after the gust itself has passed
+  { key: 'v_gustmax', label: 'Max wind gust (run to date)', group: 'wind', after: 'gust', kind: 'runmax', src: 'gust', like: 'gust', unit: 'mph', decimals: 0,
+    why: 'The highest wind gust the model has produced at each point from the first forecast hour of the run through the valid time. Step forward and the map only ever grows: a gust that has passed is kept, so the last hour shows the peak of the whole run (it is the "run total" of gusts). Uses the hourly gust field of each model and the same NWS Portland/Gray gust classes as the Wind gust map; the line is at 35 mph. A gust that peaks between two forecast hours is not seen, so the true maximum can be a little higher than this.' },
 ];
 // totals over fixed periods ending at the valid time; the Window menu does not apply to these
 const PERIODS = [1, 3, 6, 12, 24, 48];
@@ -276,7 +279,7 @@ ENS_STATS.forEach(([stat, name, what], n) => VIRTUAL.push({ key: 'v_es_' + stat,
   why: `${what} snowfall over the Window period among the members: each model\'s snow liquid equivalent times 12:1, 13:1, Kuchera, Cobb, KAKQ and its own ASNOW ratio. The spread is ratio uncertainty only; QPF and precipitation type are the same in all six.` + ENS_NOTE + NOTE_SETTLE }));
 const NEW_GROUPS = [['qpfprob', 'Probability: QPF at or above', 'snoww'], ['snowprob', 'Probability: snowfall at or above', 'qpfprob'], ['ensstat', 'Minimum, mean and maximum: QPF and snowfall', 'snowprob']];          // added to the menu when an older manifest does not list them
 const CAT_KINDS = new Set(['type', 'cat', 'ptrefl', 'crystal']);
-const TOTAL_KINDS = new Set(['precip', 'ratio', 'spread', 'prob', 'ens']);          // maps built from a sum over the Window period: they carry on after a forecast ends, and the Window menu applies          // maps that are not a single number per cell
+const TOTAL_KINDS = new Set(['precip', 'ratio', 'spread', 'prob', 'ens', 'runmax']);          // maps built from a sum over the Window period: they carry on after a forecast ends, and the Window menu applies          // maps that are not a single number per cell
 
 // ================================================================================== snow crystal habits
 // <crystal-block>
@@ -642,7 +645,7 @@ function firstTotalHour(model, ti) {
 function windowFrames(model, ti, hrs) {
   const e = endFrame(model, ti);
   if (!e) return null;
-  const { fe, lag } = e, run = hrs == null && S.accum === 'run', n = hrs != null ? hrs : run ? fe : +S.accum;
+  const { fe, lag } = e, run = hrs === 'run' || (hrs == null && S.accum === 'run'), n = hrs != null && hrs !== 'run' ? hrs : run ? fe : +S.accum;          // hrs 'run': from the start of the run whatever the Window menu says
   if (!run && n - lag < 1) return null;
   const want = run ? 1 : Math.max(1, fe - (n - lag) + 1), start = Math.max(want, firstTotalHour(model, ti));
   if (lag > 0 && start > fe) return null;                   // this model's forecast ended before the common start: nothing of it falls in the window
@@ -673,6 +676,21 @@ async function accumulate(model, parts, ti, hrs) {
         for (let i = 0; i < G.N; i++) { const v = a[i]; if (v === v) out[i] += v * m; }
       }
     }
+  }
+  out.truncated = win.truncated;
+  out.ended = win.ended;
+  out.aligned = win.aligned;
+  return out;
+}
+// the highest value of a stored field over the run so far (hours 1 to the valid time), cell by cell; held at its final value once the model's forecast ends
+async function runMax(model, key, ti) {
+  const win = windowFrames(model, ti, 'run');
+  if (!win) return null;
+  await stacksOf(model, [{ key }], win.frames);
+  const out = new Float32Array(G.N).fill(NaN);
+  for (const f of win.frames) {
+    const a = await getFrame(model, key, f);
+    for (let i = 0; i < G.N; i++) { const v = a[i]; if (v === v && !(out[i] >= v)) out[i] = v; }
   }
   out.truncated = win.truncated;
   out.ended = win.ended;
@@ -787,6 +805,7 @@ async function modelField(spec, model, ti) {
   if (spec.kind === 'prob') return probField(spec, model, ti);
   if (spec.kind === 'ens') return ensField(spec, model, ti);
   if (spec.kind === 'precip') return accumulate(model, partsOf(spec), ti, spec.hrs);
+  if (spec.kind === 'runmax') return runMax(model, spec.src, ti);
   if (spec.kind === 'ratio') {
     const [n, d] = [await accumulate(model, spec.num, ti), await accumulate(model, spec.den, ti)], o = new Float32Array(G.N);
     if (!n || !d) return null;
@@ -1292,7 +1311,7 @@ function niceNum(x, key) {
   return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p;
 }
 function windowLabel() { return S.accum === 'run' ? 'run total' : S.accum + (S.accum === '1' ? ' h' : ' h total'); }
-function productTitle(spec) { return spec.label + (spec.hrs ? '' : TOTAL_KINDS.has(spec.kind) ? ` – ${windowLabel()}` : ''); }
+function productTitle(spec) { return spec.label + (spec.hrs || spec.kind === 'runmax' ? '' : TOTAL_KINDS.has(spec.kind) ? ` – ${windowLabel()}` : ''); }
 
 // The new map is composed first and swapped in at once, so changing the hour or the product never shows an empty map in between (the old one stays, greyed after a moment).
 let renderTimer = 0;
@@ -1498,7 +1517,7 @@ function coverageNote(res, spec) {
     for (const m of MODELS) if (res[m === 'hrrr' ? 'H' : 'R'] && res[m === 'hrrr' ? 'H' : 'R'].truncated) tr.push(MLABEL[m]);
     const en = [];
     for (const m of MODELS) { const f = res[m === 'hrrr' ? 'H' : 'R']; if (f && f.ended) en.push(frameLabel(m, S.man.models[m].frames.length - 1).replace(MLABEL[m] + ' ', MLABEL[m] + ' (') + ')'); }
-    if (en.length) notes.push(en.join(' and ') + (en.length > 1 ? ' forecasts end' : ' forecast ends') + ' before this time: ' + (spec.hrs || S.accum !== 'run' ? 'its total counts only the hours of the window it has' : 'its run total stays at the final value'));
+    if (en.length) notes.push(en.join(' and ') + (en.length > 1 ? ' forecasts end' : ' forecast ends') + ' before this time: ' + (spec.kind !== 'runmax' && (spec.hrs || S.accum !== 'run') ? 'its total counts only the hours of the window it has' : 'its run total stays at the final value'));
     if (tr.length) notes.push(tr.join(' and ') + (tr.length > 1 ? ' have' : ' has') + (spec.hrs ? ` fewer than ${spec.hrs} h of forecast at this time` : ' fewer forecast hours than the window') + ': total covers the hours it has');
     if (MODELS.some((m) => { const f = res[m === 'hrrr' ? 'H' : 'R']; return f && f.aligned; })) {
       const later = MODELS.map((m) => S.man.models[m]).filter(Boolean).reduce((a, b) => (Date.parse(a.cycle) >= Date.parse(b.cycle) ? a : b));
@@ -1512,6 +1531,7 @@ function crystalTable() {
 }
 function updateAbout(spec) {
   const kindNote = {
+    runmax: 'Computed for each model from its own hourly gusts, then blended like any other map (the weighted mean of the two highest gusts, or the higher or lower of them with the blend method). It does not use the Window menu: it always runs from the start of the forecast. If the two models are on different cycles, both start from the later run so they cover the same hours.',
     precip: spec.hrs ? `Sum of the hourly model output for the ${spec.hrs} hours ending at the valid time. The Window menu does not apply to this product.` : 'Totals are the sum of hourly model output over the period set in the Window menu.',
     snsq: 'Computed for each model at the valid time from its 0-2 km humidity, theta-e and wind, then blended. Not limited to precipitation, as in the NWS Burlington maps, and hidden below 0.1. It has no lift term in it: it says where the air is moist, unstable and fast, not where something is lifting it. The black lines (switch them under the legend) add that: the low-level convergence line, where the wind near the ground piles together, is the one to read first (on by default; contours at 4, 8 and 12); 700 hPa lift and the hourly maximum updraft show how much of it reaches up, and surface CAPE, the theta-e fall and the surface-700 hPa lapse rate show the instability. Sea-level pressure and its 3 h change (isallobars, off by default) show the pressure rise/fall couplet that NWS Burlington looks for along a squall line. The original index was calibrated on a coarser reanalysis, and high-resolution models give higher values. The frontogenesis lines are at the end of the list: the model\'s frontogenesis is a broader, mid-level signal, and on the test hours it did not line up with the high-SNSQ areas.',
     ltgidx: 'Computed for each model at the valid time, then blended. Drawn only where the model has precipitation at or above the minimum precip rate (Display menu). An uncalibrated screening index: it ranks where lightning is more or less plausible and is not a probability or a flash rate.',
@@ -1676,11 +1696,12 @@ async function pointSeries(spec, idx) {
       return r !== r ? 0 : r;
     }
     if (spec.kind === 'vfield') { const v = await cellValue(m, 'vis', fi, idx), g = await cellValue(m, 'gust', fi, idx); return v !== v || g !== g ? NaN : (v <= 0.25 && g >= 35 ? 100 : 0); }
+    if (spec.kind === 'runmax') return cellValue(m, spec.src, fi, idx);
     return cellValue(m, spec.key, fi, idx);
   };
   const series = { hrrr: [], rrfs: [], blend: [] };
   for (const m of MODELS) {
-    let cum = 0;
+    let cum = 0, peak = NaN;
     const hourly = [];                                   // [forecast hour, liquid or snow in that hour], for rolling totals
     for (let ti = 0; ti < S.times.length; ti++) {
       const fi = out[m][ti];
@@ -1689,6 +1710,9 @@ async function pointSeries(spec, idx) {
       if (spec.kind === 'precip') {
         if (spec.hrs) { if (fi >= 1) hourly.push([fi, v]); v = hourly.reduce((s, h) => (h[0] > fi - spec.hrs && h[0] <= fi ? s + h[1] : s), 0); }
         else { if (fi >= 1) cum += v; v = cum; }
+      } else if (spec.kind === 'runmax') {          // the highest value so far; nothing before the first forecast hour
+        if (fi >= 1 && v === v && !(peak >= v)) peak = v;
+        v = peak;
       }
       series[m].push(v);
     }
@@ -1966,10 +1990,10 @@ async function drawPoint() {
   if (!all.length) { ctx.fillStyle = fg; ctx.fillText('No data at this point', 10, 24); return; }
   let lo = Math.min(...all), hi = Math.max(...all);
   if (spec.center != null) { lo = Math.min(lo, spec.center); hi = Math.max(hi, spec.center); }
-  if (spec.kind === 'precip') lo = 0;
+  if (spec.kind === 'precip' || spec.kind === 'runmax') lo = 0;
   if (spec.kind === 'snowlik' || spec.kind === 'tsnow' || spec.kind === 'ltgidx') { lo = 0; hi = Math.max(hi, 100); }
   if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
-  const padv = (hi - lo) * 0.08; hi += padv; if (spec.kind !== 'precip') lo -= padv;
+  const padv = (hi - lo) * 0.08; hi += padv; if (spec.kind !== 'precip' && spec.kind !== 'runmax') lo -= padv;
   const unit = spec.unit && spec.unit !== 'type' ? spec.unit : '', L0 = unit ? 52 : 40, R0 = 8, T0 = 14, B0 = 46, w = W - L0 - R0, h = H - T0 - B0;
   const t0 = S.times[0], t1 = S.times[S.times.length - 1] || t0 + 1;
   const X = (t) => L0 + (t - t0) / (t1 - t0 || 1) * w, Y = (v) => T0 + (1 - (v - lo) / (hi - lo)) * h;
@@ -1989,7 +2013,7 @@ async function drawPoint() {
   if (S.mode === 'blend') line(series.blend, fg, 2.6);
   ctx.strokeStyle = fg; ctx.lineWidth = 1; ctx.globalAlpha = 0.8; ctx.beginPath(); ctx.moveTo(X(S.times[S.ti]), T0); ctx.lineTo(X(S.times[S.ti]), T0 + h); ctx.stroke(); ctx.globalAlpha = 1;
   ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillStyle = fg;
-  ctx.fillText(spec.label + (spec.kind === 'precip' ? (spec.hrs ? ` (rolling ${spec.hrs} h total)` : ' (cumulative)') : '') + (spec.unit ? ' ' + spec.unit : ''), L0 + 4, 1);
+  ctx.fillText(spec.label + (spec.kind === 'precip' ? (spec.hrs ? ` (rolling ${spec.hrs} h total)` : ' (cumulative)') : spec.kind === 'runmax' ? ' (highest so far)' : '') + (spec.unit ? ' ' + spec.unit : ''), L0 + 4, 1);
   const cur = (a) => { const v = a[S.ti]; return v === v ? fmtVal(spec, v) : '—'; };
   $('#pointInfo').innerHTML = `<span class="c-hrrr"><b>HRRR</b> ${cur(series.hrrr)}</span> &nbsp; <span class="c-rrfs"><b>RRFS</b> ${cur(series.rrfs)}</span>` + (S.mode === 'blend' ? ` &nbsp; <b>Blend</b> ${cur(series.blend)}` : '') + ' &nbsp; <small>hours are local time</small>';
 }
@@ -3295,7 +3319,7 @@ function syncControls() {
   const spec = productSpec(S.product); if (!spec) return;
   const k = spec.kind, thr = ['type', 'cat', 'ptrefl', 'crystal', 'snowlik', 'ltgidx', 'tsnow'].includes(k) || spec.mask_precip || spec.mask_snow;
   $('#ctlCry').hidden = !(k === 'crystal' || spec.mask_snow);
-  $('#ctlAccum').hidden = !((k === 'precip' && !spec.hrs) || (TOTAL_KINDS.has(k) && k !== 'precip'));
+  $('#ctlAccum').hidden = !((k === 'precip' && !spec.hrs) || (TOTAL_KINDS.has(k) && k !== 'precip' && k !== 'runmax'));
   $('#ctlRatio').hidden = !spec.chosen;
   $('#ctlW').hidden = S.mode !== 'blend';
   $('#rowMethod').hidden = S.mode !== 'blend' || k === 'ens';          // a minimum, mean or maximum product pools the two models its own way
@@ -3708,6 +3732,7 @@ async function boot() {
   S.pby = {};
   for (const p of man.products) S.pby[p.key] = p;
   for (const v of VIRTUAL) S.pby[v.key] = v;
+  for (const v of VIRTUAL) if (v.like && S.pby[v.like]) for (const k of ['ramp', 'breaks', 'vmin', 'vmax', 'contours']) if (v[k] == null) v[k] = S.pby[v.like][k];          // a product made from another one draws the same way
   for (const p of Object.values(S.pby)) if (p.label) p.label = titleCase(p.label);
   for (const g of man.groups) g.label = titleCase(g.label);
   if (!S.pby[S.product]) S.product = 't2m';

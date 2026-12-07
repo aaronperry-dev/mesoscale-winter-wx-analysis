@@ -1002,7 +1002,7 @@ def test_totals_keep_a_model_after_its_forecast_ends():
     assert "function endFrame(" in js and "lag > 0 ? { fe: last, lag }" in js
     assert "if (!run && n - lag < 1) return null;" in js                     # a fixed window with no hours left is blank for that model only
     assert "const want = run ? 1 :" in js and "Math.max(want, firstTotalHour(model, ti))" in js        # the run total stays whole unless the models are on different cycles
-    assert "const TOTAL_KINDS = new Set(['precip', 'ratio', 'spread', 'prob', 'ens']);" in js
+    assert "const TOTAL_KINDS = new Set(['precip', 'ratio', 'spread', 'prob', 'ens', 'runmax']);" in js
     assert "totals = TOTAL_KINDS.has(spec.kind)" in js and "if (fi === undefined && !TOTAL_KINDS.has(spec.kind)) return null;" in js
 
 
@@ -2288,7 +2288,7 @@ def test_min_mean_max_products_exist_for_qpf_and_snowfall_in_their_own_group():
     assert "key: 'v_eq_' + stat" in js and "key: 'v_es_' + stat" in js
     assert "const ENS_STATS = [['min', 'Minimum', 'Lowest'], ['mean', 'Mean', 'Average'], ['max', 'Maximum', 'Highest']];" in js
     assert "spec.kind === 'ens' ? spec.stat : S.method" in js                  # the two models are pooled by the statistic, not by the Blend method menu
-    assert "const TOTAL_KINDS = new Set(['precip', 'ratio', 'spread', 'prob', 'ens']);" in js
+    assert "const TOTAL_KINDS = new Set(['precip', 'ratio', 'spread', 'prob', 'ens', 'runmax']);" in js
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -2546,3 +2546,15 @@ console.log(JSON.stringify({ one: one.map((c) => [c.x0, c.y0]), under: underTake
     assert len(out["under"]) == 1 and out["under"][0] != [102, 114]  # taken below: moves to another free spot (right or left of the name)
     assert out["boxedIn"] == 0                                           # no free spot: no value yet (it appears when you zoom in)
     assert out["overlaps"] == 0
+
+
+def test_max_wind_gust_to_date_is_a_running_maximum_from_the_start_of_the_run():
+    app = _js()
+    assert "key: 'v_gustmax'" in app and "kind: 'runmax', src: 'gust', like: 'gust'" in app
+    assert "'runmax']);" in app                                               # counted with the totals: it carries on after a forecast ends and is aligned between runs
+    assert "windowFrames(model, ti, 'run')" in app and "hrs === 'run' ||" in app   # from the start of the run, whatever the Window menu says
+    assert "if (spec.kind === 'runmax') return runMax(model, spec.src, ti);" in app
+    assert "v === v && !(out[i] >= v)" in app                                 # NaN-safe running maximum
+    assert "k !== 'precip' && k !== 'runmax'" in app                           # no Window menu for it
+    assert "for (const k of ['ramp', 'breaks', 'vmin', 'vmax', 'contours']) if (v[k] == null) v[k] = S.pby[v.like][k]" in app   # drawn with the gust ramp and 35 mph line
+    assert "if (fi >= 1 && v === v && !(peak >= v)) peak = v;" in app         # the point chart is the staircase of the highest value so far
