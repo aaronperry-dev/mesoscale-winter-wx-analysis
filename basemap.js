@@ -189,7 +189,7 @@
       ctx.font = font;
       if (o.spacing && 'letterSpacing' in ctx) ctx.letterSpacing = o.spacing + 'px';
       const w = ctx.measureText(text).width, hpx = +(/([\d.]+)px/.exec(font) || [0, 12])[1];
-      const ax = o.align === 'left' ? x : x - w / 2, r = [ax - 3, y - hpx / 2 - 2, ax + w + 3, y + hpx / 2 + 2];
+      const ax = o.align === 'left' ? x : o.align === 'right' ? x - w : x - w / 2, r = [ax - 3, y - hpx / 2 - 2, ax + w + 3, y + hpx / 2 + 2];
       const ok = inside(r) && free(r);
       if (ok) {
         ctx.textAlign = 'left'; ctx.lineWidth = o.haloW || 3.2; ctx.strokeStyle = T.halo; ctx.strokeText(text, ax, y);
@@ -209,23 +209,34 @@
     }
     // the file lists places by zoom, then by size, so this keeps that order; only the ones near the window are measured, as there are thousands at the top zoom
     const places = data.places.filter((c) => c.z <= z + 0.01).sort((a, b) => (a.rank === 0 ? -1 : 0) - (b.rank === 0 ? -1 : 0) || a.z - b.z);
-    for (const c of places) {
+    const stn = [], clearOfStations = (r) => { for (const q of stn) if (r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]) return false; return true; };
+    const town = (c) => {
       const p = P(c.p), big = c.z <= 5, cap = c.rank === 0;
-      if (p[0] < -40 || p[0] > W + 40 || p[1] < -40 || p[1] > H + 40) continue;
+      if (p[0] < -40 || p[0] > W + 40 || p[1] < -40 || p[1] > H + 40) return;
+      if (stn.length && !clearOfStations([p[0] - 4, p[1] - 4, p[0] + 4, p[1] + 4])) return;          // the marker would sit on a station's number
       const font = `${cap || big ? 700 : c.z <= 7 ? 600 : 500} ${big ? 13 : c.z <= 7 ? 12 : 11}px ${FONT}`;
-      const r = put(c.name, p[0] + 6, p[1] - 1, font, T.text, { align: 'left', haloW: 2.2 });
+      // the name goes to the right of its marker; once the page's station values are on and that spot is taken, to the left, then below
+      const r = put(c.name, p[0] + 6, p[1] - 1, font, T.text, { align: 'left', haloW: 2.2 }) || (stn.length ? (put(c.name, p[0] - 6, p[1] - 1, font, T.text, { align: 'right', haloW: 2.2 }) || put(c.name, p[0], p[1] + 12, font, T.text, { haloW: 2.2 })) : null);
       if (r) {                                              // marker only when the name found room, so there are no orphan dots
         ctx.beginPath();
         if (cap) { ctx.rect(p[0] - 3, p[1] - 3, 6, 6); } else { ctx.arc(p[0], p[1], big ? 3 : 2.3, 0, 6.2832); }
         ctx.fillStyle = cap ? T.text : T.halo; ctx.fill(); ctx.lineWidth = 1.3; ctx.strokeStyle = T.text; ctx.stroke();
         boxes.push([p[0] - 4, p[1] - 4, p[0] + 4, p[1] + 4]);
       }
-    }
+    };
+    // 1. capitals and the big cities, 2. the page's station values (when on): the big airports are placed around the names so far, 3. every other town, around both
+    const major = (c) => c.rank === 0 || c.z <= 6;
+    for (const c of places) if (major(c)) town(c);
+    const o0 = map.layerPointToContainerPoint(g.tl), taken = boxes.map((r) => [r[0] + o0.x, r[1] + o0.y, r[2] + o0.x, r[3] + o0.y]);
+    for (const r of (BM.reserve ? BM.reserve(taken) : [])) { const c = [r[0] - o0.x, r[1] - o0.y, r[2] - o0.x, r[3] - o0.y]; boxes.push(c); stn.push(c); }
+    for (const c of places) if (!major(c)) town(c);
+    return boxes;
   }
 
   function drawTop() {
     if (!topCv) return;
     const T = THEME[opt.theme], g = fitCanvas(topCv, 0.25), ctx = g.ctx, z = g.z;
+    BM.labelBoxes = [];
     if (!data) return;
     if (opt.grat) drawGraticule(g, T);
     const k = Math.max(0, z - 5);
@@ -245,7 +256,10 @@
       strokeAll(ctx, data.border, g, { strokeStyle: T.intlCase, lineWidth: 4.4 + 0.4 * k, lineJoin: 'round', lineCap: 'round' });
       strokeAll(ctx, data.border, g, { strokeStyle: T.intl, lineWidth: 1.7 + 0.25 * k, lineJoin: 'round', lineCap: 'round' });
     }
-    if (opt.labels) drawLabels(g, T);
+    if (opt.labels) {
+      const boxes = drawLabels(g, T), o = map.layerPointToContainerPoint(g.tl);
+      BM.labelBoxes = boxes.map((r) => [r[0] + o.x, r[1] + o.y, r[2] + o.x, r[3] + o.y]);          // where names and markers are on the screen, so the page's station values can keep clear of them
+    }
   }
 
   // ------------------------------------------------------------------------------------------------ public
@@ -253,8 +267,9 @@
   BM.redraw = function () {
     if (!map || queued) return;
     queued = true;
-    requestAnimationFrame(() => { queued = false; drawBase(); drawTop(); BM.drawn = (BM.drawn || 0) + 1; });
+    requestAnimationFrame(() => { queued = false; drawBase(); drawTop(); BM.drawn = (BM.drawn || 0) + 1; if (BM.onDraw) BM.onDraw(); });
   };
+  BM.pending = () => queued;          // a redraw is queued: the label boxes are about to change
   BM.set = function (o) { Object.assign(opt, o); BM.redraw(); };
   BM.init = function (m) {
     map = m;
@@ -267,9 +282,11 @@
       const r = await fetch(url, { priority: 'low' });          // the weather data is what the first screen waits for; the coastlines can arrive a moment later
       if (!r.ok) throw new Error('basemap.json ' + r.status);
       const j = await r.json();
+      BM.stations = j.stations || [];          // [id, lat, lon, rank] for the page's Station values option
       BM.geo = { land: j.land, border: j.border };          // lon/lat, for the page's CONUS test of the winter hazard flags (prep() below makes its own copies)
       data = prep(j);
       BM.redraw();
+      if (BM.onStations) BM.onStations();
       if (BM.onGeo) BM.onGeo(BM.geo);
       return true;
     } catch (e) { console.warn(e); BM.geo = false; if (BM.onGeo) BM.onGeo(false); return false; }

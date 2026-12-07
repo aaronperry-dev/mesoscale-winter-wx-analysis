@@ -21,7 +21,7 @@ if (!window.BM) {
 const S = {
   man: null, product: 't2m', mode: 'blend', method: 'mean', w: 0.5, ti: 0, times: [], idx: { hrrr: null, rrfs: null },
   opacity: 0.85, smooth: true, accum: '6', ratio: 'kuchera', thr: 0.003,
-  base: 'light', theme: 'light', states: true, counties: false, labels: true, relief: false, grat: false, scale: true, shore: true, self: true, lines: {},
+  base: 'light', theme: 'light', stations: false, states: true, counties: false, labels: true, relief: false, grat: false, scale: true, shore: true, self: true, lines: {},
   playing: false, cur: null, view: null, point: null,
   sqLines: { sq_conv: true },          // snow squall map: the companion lines that are on (low-level convergence to begin with)
   cryP: 50, cryMix: false, cryOnly: 0, legendMin: !!(window.matchMedia && matchMedia('(max-width: 760px)').matches),          // snow crystal map: P(snow) needed, snow-sleet mix allowed, isolated class code (0 = all), legend collapsed
@@ -1334,6 +1334,7 @@ async function render() {
     syncControls();
     updateTimeLabel();
     updateAbout(spec);
+    drawStations();
     refreshTip();
     if (S.point) drawPoint();
   } catch (e) {
@@ -3011,6 +3012,14 @@ async function gifCompose(ctx, g, ti, pos, n) {
   }
   ctx.globalAlpha = 1;
   gifDrawHaz(ctx, g, th);          // after the map, before the legend and the title band
+  const sn = $('#stnNote');
+  if (S.stations && sn && !sn.hidden) {          // the station numbers carry their own unit (the legend may be metric): a small chip in the map's top right
+    const label = sn.childNodes[0].textContent + sn.childNodes[1].textContent, fs = 12 * s, bh = 22 * s;
+    ctx.font = `600 ${fs}px ${fam}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    const bw = ctx.measureText(label).width + 16 * s, bx = W - bw - 8 * s, by = hh + 8 * s;
+    ctx.globalAlpha = 0.93; ctx.fillStyle = th.bg; ctx.fillRect(bx, by, bw, bh); ctx.globalAlpha = 1; ctx.strokeStyle = th.line; ctx.lineWidth = 1; ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+    ctx.fillStyle = th.text; ctx.fillText(label, bx + 8 * s, by + bh / 2 + 0.5);
+  }
   ctx.restore();
   ctx.globalAlpha = 1;
   const lr = $('#legend').getBoundingClientRect(), ls = clamp(k, 0.8, 1.4);
@@ -3470,11 +3479,136 @@ async function pollManifest() {
   finally { pollTimer = setTimeout(pollManifest, anyBuilding() ? 2 * 60e3 : 5 * 60e3); }          // a run still coming in is looked at more often
 }
 
+// ================================================================================== station values
+// The model's value at each airport weather station, written on the map as numbers for whatever product is showing (Layers > Station values). The stations are the METAR airports in
+// basemap.json (see basemap.py); each takes the value of the 3 km cell it sits in, so it is the forecast at the airport, not an observation. The map's own unit and the hover card
+// stay as the product has them; the numbers here are in imperial units, so a metric product (850 hPa temperature in °C, sea-level pressure in hPa, thickness in m) is converted.
+// Units with no everyday imperial form (J/kg, K, PVU, dBZ, dam, percent) are left as they are.
+const STN_IMPERIAL = {
+  '°C': { unit: '°F', abs: (v) => v * 1.8 + 32, delta: (v) => v * 1.8, dec: 0 },
+  hPa: { unit: 'inHg', abs: (v) => v * 0.029530, dec: 2 },
+  m: { unit: 'ft', abs: (v) => v * 3.28084, dec: 0 },
+  'm/s': { unit: 'mph', abs: (v) => v * 2.23694, dec: 1 },
+  '°C/km': { unit: '°F/1000 ft', abs: (v) => v * 0.54864, dec: 1 },
+  'fl/km²/5min': { unit: 'fl/mi²/5min', abs: (v) => v * 2.58999, dec: 2 },
+};
+const STN_TYPES = ['RA', 'SN', 'PL', 'ZR'];          // in the order of the type maps' four probabilities: rain, snow, sleet, freezing rain
+const STN_TYPE_NOTE = 'RA rain · SN snow · PL sleet · ZR freezing rain';
+const stnInitials = (label) => { const w = label.split(/\s+/); return w.length > 1 ? w.map((x) => x[0]).join('').toUpperCase() : label.slice(0, 4); };
+// how the numbers of this product are written: the converting function, the decimals, the unit shown in the note; a difference map converts differences (no +32)
+function stnFormat(spec, res) {
+  const cat = res && (res.kind === 'type' || res.kind === 'ptrefl' || res.kind === 'crystal');
+  if (cat) return { cat: true, unit: res.kind === 'crystal' ? 'snow crystal habit (initials)' : STN_TYPE_NOTE };
+  const diff = S.mode === 'diff', c = STN_IMPERIAL[spec.unit];
+  const unit = c ? c.unit : (spec.unit && spec.unit !== 'type' ? spec.unit : '');
+  return { cat: false, diff, f: c ? (diff && c.delta ? c.delta : c.abs) : (v) => v, dec: c ? c.dec : (spec.decimals != null ? spec.decimals : 1), unit };
+}
+// the text for one station, or null where the product has no value there
+function stnText(res, fm, idx) {
+  if (res.kind === 'type' || res.kind === 'ptrefl') {
+    let best = 0.05 - 1e-9, bi = -1;
+    res.P.forEach((a, k) => { if (a[idx] > best) { best = a[idx]; bi = k; } });
+    return bi < 0 ? '–' : STN_TYPES[bi];
+  }
+  if (res.kind === 'crystal') { const c = res.C ? res.C[idx] : 0; return c ? stnInitials(CRYSTALS[c - 1].label) : '–'; }
+  const v = res.B ? res.B[idx] : NaN;
+  if (!(v === v)) return null;
+  const x = fm.f(v);
+  let s = x.toFixed(fm.dec);
+  if (/^-0(\.0+)?$/.test(s)) s = s.slice(1);                       // -0.0 is just 0.0
+  if (fm.diff && +s > 0) s = '+' + s;
+  return s;
+}
+// Where each station's label goes. items are in priority order, each {x, y, tw, iw}: the dot's screen position and the widths of its number and name. taken holds boxes that are
+// not to be covered (the base map's place names and markers). The dot has to sit clear of every box; the label then takes the first side of the dot where it fits (right, left, below
+// right, above right, below left, above left). A station with no room is left out and appears when you zoom in. Returns the stations that were placed, with where to draw each part.
+const STN_SIDES = [[7, 0, 'left'], [-7, 0, 'right'], [6, 13, 'left'], [6, -13, 'left'], [-6, 13, 'right'], [-6, -13, 'right']];
+function stnLayout(items, taken, showId) {
+  const used = [], out = [], hit = (r) => taken.some((q) => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]) || used.some((q) => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]);
+  for (const it of items) {
+    const dot = [it.x - 4, it.y - 4, it.x + 4, it.y + 4];
+    if (hit(dot)) continue;
+    const w = Math.max(it.tw, showId ? it.iw : 0);
+    for (const [dx, dy, al] of STN_SIDES) {
+      const vx = it.x + dx, vy = it.y + dy, x0 = al === 'left' ? vx : vx - w, r = [x0 - 2, vy - (showId ? 16 : 8), x0 + w + 2, vy + 8];
+      if (hit(r)) continue;
+      used.push(dot, r);
+      out.push({ it, vx, vy, al, box: r });
+      break;
+    }
+  }
+  return out;
+}
+let stnCv = null, stnPts = null, stnPlaced = [];
+function stnStations() {          // the stations that fall inside the model grid, with the index of their cell; made once, the grid does not move
+  if (stnPts || !BM.stations || !G.nx) return stnPts || [];
+  stnPts = BM.stations.map((s) => ({ id: s[0], lat: s[1], lon: s[2], rank: s[3], idx: cellAt(s[1], s[2]) })).filter((s) => s.idx >= 0);
+  return stnPts;
+}
+// The layout does not depend on the numbers (every station reserves the same box), so it stays put as you step through hours or change product.
+const STN_W = 36, STN_IDW = 24;
+const stnZoomRank = (z) => (z <= 6 ? 0 : z <= 7 ? 1 : 2);          // zoomed far out only the airline airports, then the other big ones at zoom 7, every station from zoom 8
+let stnFirst = null, stnAsked = '';
+function stnViewKey() { const c = map.getCenter(), z = map.getZoom(), sz = map.getSize(); return [z, c.lat.toFixed(5), c.lng.toFixed(5), sz.x, sz.y, !!S.stations].join('|'); }
+function stnItems(lo, hi) {          // the stations of ranks lo..hi that are on screen, with their screen position, in priority order (the list is sorted by rank)
+  const sz = map.getSize(), out = [];
+  for (const s of stnStations()) {
+    if (s.rank < lo || s.rank > hi) continue;
+    const p = map.latLngToContainerPoint([s.lat, s.lon]);
+    if (p.x < -40 || p.y < -24 || p.x > sz.x + 40 || p.y > sz.y + 24) continue;
+    out.push({ s, x: p.x, y: p.y, tw: STN_W, iw: STN_IDW });
+  }
+  return out;
+}
+const stnBoxesOf = (placed) => placed.flatMap((q) => [q.box, [q.it.x - 4, q.it.y - 4, q.it.x + 4, q.it.y + 4]]);
+// Pass 1: the airline airports and the other large and medium ones are placed before the place names, around the country, state and water names already down (taken), and the base map
+// then places its town names around them. The small stations come after the names (pass 2 in drawStations). Called by the base map in the middle of its own label placement.
+function stnPass1(taken) {
+  if (!map || !S.stations || !S.cur || !BM.stations) { stnFirst = null; return []; }
+  const z = map.getZoom(), placed = stnLayout(stnItems(0, Math.min(1, stnZoomRank(z))), taken, z >= 8);
+  stnFirst = { key: stnViewKey(), placed };
+  return stnBoxesOf(placed);
+}
+function drawStations() {
+  if (!map) return;
+  if (!stnCv) { stnCv = document.createElement('canvas'); stnCv.style.position = 'absolute'; stnCv.style.pointerEvents = 'none'; map.getPane('stn').appendChild(stnCv); }
+  const note = $('#stnNote'), res = S.cur, list = S.stations && res ? stnStations() : [];
+  if (!list.length) { stnCv.width = stnCv.height = 0; stnPlaced = []; note.hidden = true; return; }
+  if (BM.pending && BM.pending()) return;          // the base map is about to redraw its names (and place pass 1); it calls this again when it has
+  const spec = productSpec(S.product), fm = stnFormat(spec, res), dark = mapDark(), z = map.getZoom(), showId = z >= 8;
+  const key = stnViewKey();
+  if (!stnFirst || stnFirst.key !== key) {          // pass 1 was not done by the base map for this view (the first hour was still loading, or the town names are off)
+    stnPass1(BM.labelBoxes || []);
+    if (S.labels && BM.ready() && stnAsked !== key) { stnAsked = key; BM.redraw(); return; }          // once: the base map places its names again, around the big airports; it calls this when done
+  }
+  const first = stnFirst ? stnFirst.placed : [];
+  const rest = stnZoomRank(z) >= 2 ? stnLayout(stnItems(2, 2), (BM.labelBoxes || []).concat(stnBoxesOf(first)), showId) : [];          // small stations: only where there is room left
+  stnPlaced = first.concat(rest);
+  const size = map.getSize(), px = Math.round(size.x * 0.15), py = Math.round(size.y * 0.15), dpr = Math.min(window.devicePixelRatio || 1, 2), W = size.x + 2 * px, H = size.y + 2 * py;
+  stnCv.width = Math.round(W * dpr); stnCv.height = Math.round(H * dpr); stnCv.style.width = W + 'px'; stnCv.style.height = H + 'px';
+  L.DomUtil.setPosition(stnCv, map.containerPointToLayerPoint([-px, -py]));
+  const ctx = stnCv.getContext('2d'), fam = getComputedStyle(document.body).fontFamily;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H); ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  const ink = dark ? '#f4f6f8' : '#10151a', mute = dark ? '#a9b4bf' : '#5f6b76', halo = dark ? 'rgba(10,14,18,.85)' : 'rgba(255,255,255,.9)';
+  for (const q of stnPlaced) {
+    const { s, x, y } = q.it, t = stnText(res, fm, s.idx), X = x + px, Y = y + py;
+    if (t == null) continue;          // no value in this product: nothing is drawn, the room stays reserved so the others do not move
+    const zero = (!fm.cat && +t === 0) || t === '–';
+    ctx.lineWidth = 2.2; ctx.strokeStyle = halo; ctx.fillStyle = dark ? '#0b0f13' : '#fff';
+    ctx.beginPath(); ctx.arc(X, Y, 2.6, 0, 6.2832); ctx.fill(); ctx.lineWidth = 1.1; ctx.strokeStyle = ink; ctx.stroke();
+    ctx.lineWidth = 2.2; ctx.strokeStyle = halo; ctx.textAlign = q.al;
+    ctx.font = `600 12px ${fam}`; ctx.strokeText(t, q.vx + px, q.vy + py); ctx.fillStyle = zero ? mute : ink; ctx.fillText(t, q.vx + px, q.vy + py);
+    if (showId) { ctx.font = `500 9px ${fam}`; ctx.strokeText(s.id, q.vx + px, q.vy + py - 10); ctx.fillStyle = mute; ctx.fillText(s.id, q.vx + px, q.vy + py - 10); }
+  }
+  note.hidden = false;
+  note.innerHTML = `<b>Station values</b>${fm.unit ? ' · ' + fm.unit : ''}<small>model value in the cell at each airport${fm.diff ? ' · RRFS minus HRRR' : ''}</small>`;
+}
+
 // ================================================================================== startup
 function initMap(h) {
   map = L.map('map', { zoomControl: true, zoomSnap: 0.5, zoomDelta: 0.5, wheelPxPerZoomLevel: 90, zoomAnimation: false, fadeAnimation: false, markerZoomAnimation: false,
     minZoom: 5, maxZoom: 10, preferCanvas: true, attributionControl: true, worldCopyJump: false });
-  for (const [n, z] of [['base', 200], ['wx', 250], ['bnd', 300], ['hz', 310]]) { const p = map.createPane(n); p.style.zIndex = z; if (n !== 'base') p.style.pointerEvents = 'none'; }
+  for (const [n, z] of [['base', 200], ['wx', 250], ['bnd', 300], ['hz', 310], ['stn', 320]]) { const p = map.createPane(n); p.style.zIndex = z; if (n !== 'base') p.style.pointerEvents = 'none'; }
   map.attributionControl.setPrefix(false);
   BM.init(map);
   setScale(S.scale);
@@ -3484,6 +3618,7 @@ function initMap(h) {
   wx = createWxLayer();
   const redraw = () => { render(); saveHash(); hzUpdateSoon(250); };
   map.on('moveend', redraw);
+  BM.onStations = drawStations; BM.onDraw = drawStations; BM.reserve = stnPass1;          // after every base map redraw (it knows where the names are), and again when render() has a new hour
   let rz = 0;
   map.on('resize', () => { clearTimeout(rz); rz = setTimeout(redraw, 140); });          // a rotating phone or a dragged window fires many resizes
   let rq = null, dragging = false;
@@ -3514,6 +3649,7 @@ async function boot() {
   try { theme = h.dark ? 'dark' : (localStorage.getItem('wxb-theme') || 'light'); } catch (e) { /* ignore */ }
   document.body.classList.toggle('dark', theme === 'dark');
   S.theme = theme; $('#btnTheme').textContent = theme === 'dark' ? 'Light' : 'Dark';
+  try { S.stations = localStorage.getItem('wxb-stations') === '1'; } catch (e) { /* private mode */ }
   if (h.mode) S.mode = h.mode; if (h.w != null) S.w = h.w; if (h.accum) S.accum = h.accum; if (h.ratio) S.ratio = h.ratio; if (h.opacity) S.opacity = h.opacity;
   if (h.lines) h.lines.forEach((k) => { S.lines[k] = true; });
   if (h.sq) { S.sqLines = {}; h.sq.forEach((k) => { if (SQUALL_BY[k]) S.sqLines[k] = true; }); }
@@ -3551,7 +3687,7 @@ async function boot() {
   buildProductMenu(); buildLineList(); updateRunInfo();
   buildControls(); syncValues(); syncControls();
   wx.raster.style.opacity = S.opacity;
-  for (const [id, v] of [['chkStates', S.states], ['chkCounties', S.counties], ['chkLabels', S.labels], ['chkRelief', S.relief], ['chkGrat', S.grat], ['chkScale', S.scale], ['chkShore', S.shore]]) $('#' + id).checked = v;
+  for (const [id, v] of [['chkStates', S.states], ['chkCounties', S.counties], ['chkLabels', S.labels], ['chkRelief', S.relief], ['chkGrat', S.grat], ['chkScale', S.scale], ['chkShore', S.shore], ['chkStations', S.stations]]) $('#' + id).checked = v;
   S.ti = pickStartTime();
   if (h.t) { const want = Date.parse(h.t + ':00:00Z'); const k = S.times.findIndex((t) => t === want); if (k >= 0) S.ti = k; }
   if (matchMedia('(pointer: coarse)').matches) toast('Tap the map to see the value there and open a point forecast.');
@@ -3625,6 +3761,7 @@ function wire() {
   $('#chkShore').addEventListener('change', (e) => { S.shore = e.target.checked; BM.set({ shore: S.shore }); saveHash(); });
   $('#chkGrat').addEventListener('change', (e) => { S.grat = e.target.checked; BM.set({ grat: S.grat }); saveHash(); });
   $('#chkScale').addEventListener('change', (e) => { setScale(e.target.checked); saveHash(); });
+  $('#chkStations').addEventListener('change', (e) => { S.stations = e.target.checked; try { localStorage.setItem('wxb-stations', S.stations ? '1' : '0'); } catch (err) { /* private mode */ } stnFirst = null; BM.redraw(); drawStations(); });          // the base map places its names again, around the stations or without them
   $('#btnPrev').addEventListener('click', () => setTime(S.ti - 1, true));
   $('#btnNext').addEventListener('click', () => setTime(S.ti + 1, true));
   $('#btnPlay').addEventListener('click', () => (S.playing ? stopPlay() : startPlay()));
@@ -3658,5 +3795,5 @@ function wire() {
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 // exposed for tests and for poking around in the console
-window.WX = { niceTicks, tickLabel, drawTimeAxis, lgTicks, gifExport, gifPalette, gifDrawLegend, gifCompose, gifGeom, drawCrystalLegend, GF, getMap: () => map, S, HZ, pollManifest, frameLabel, hzUpdate, hzWhere, hzCtx, hzGo, hzClearFocus, hzLayer: () => hzLayer, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache };
+window.WX = { niceTicks, tickLabel, drawTimeAxis, lgTicks, gifExport, gifPalette, gifDrawLegend, gifCompose, gifGeom, drawCrystalLegend, GF, getMap: () => map, S, HZ, pollManifest, frameLabel, hzUpdate, hzWhere, hzCtx, hzGo, hzClearFocus, hzLayer: () => hzLayer, compose, ll2ij, lamInv, lamFwd, G, render, setTime, setMode, setProduct, getStack, LIM, stackCache, stackBytes, frameCache, stnStations, stnFormat, stnText, stnLayout, drawStations, productSpec, stnPlaced: () => stnPlaced };
 })();

@@ -2,7 +2,7 @@
 
 Sources: Natural Earth 1:10m, public domain (land, lakes, rivers, coastline, state/province lines, national boundary lines, populated places, admin-1 and
 admin-2 polygons; the US county lines in it come from the Census Bureau), GeoNames (CC BY 4.0, geonames.org) for the smaller towns, from its list of
-places with 1,000 or more people, and the Census Bureau's places and New England towns (public domain, via github.com/bdurand/us_geo) for the smallest.  Run:  python basemap.py   (needs network, numpy);  python basemap.py basemap.json --places-only  redoes only the place names.
+places with 1,000 or more people, and the Census Bureau's places and New England towns (public domain, via github.com/bdurand/us_geo) for the smallest.  Run:  python basemap.py   (needs network, numpy);  python basemap.py basemap.json --places-only  redoes only the place names;  --stations-only  redoes only the weather stations (OurAirports, public domain).
 
 The file is committed to the repo and only rebuilt when you change the area.  Layout of basemap.json (all coordinates [lon, lat], rounded to 3 decimals):
   land      list of rings (filled, draws under everything)
@@ -10,6 +10,7 @@ The file is committed to the repo and only rebuilt when you change the area.  La
   rivers    [[zmin, weight, line], ...]
   coast     lines
   states    state and province lines;  border  national boundary lines;  counties  county rings (US only)
+  stations  [[id, lat, lon, rank], ...]          METAR airports for the Station values option; rank 0 airline, 1 other large/medium, 2 small
   places    [[name, lat, lon, zmin, rank], ...]  rank 0 = state/provincial capital, 1 = other; ordered by zmin, then by size, so the big ones are placed first
   regions   [[name, lat, lon, kind], ...]        state and province names, kind 'S' or 'P'
 """
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 
 import numpy as np
@@ -31,6 +33,8 @@ US_GEO = "https://raw.githubusercontent.com/bdurand/us_geo/main/data/2020_dist/"
 CENSUS_PLACES = US_GEO + "places.csv"
 CENSUS_TOWNS = US_GEO + "county_subdivisions.csv"
 TOWN_STATES = {"23": "ME", "33": "NH", "50": "VT", "25": "MA", "09": "CT", "44": "RI"}     # New England: the town, not a village inside it, is the unit people name
+OURAIRPORTS = "https://raw.githubusercontent.com/davidmegginson/ourairports-data/main/"        # OurAirports (public domain): airports.csv and airport-frequencies.csv
+STATION_BOX = (-83.0, -60.0, 36.0, 50.5)                         # lon0, lon1, lat0, lat1: the map's pan limits (app.js setMaxBounds); a station outside has no model cell
 OUT = "basemap.json"
 
 # water body names Natural Earth does not label at this scale: name, lat, lon, lowest zoom, size (0 large .. 2 small)
@@ -271,6 +275,49 @@ def select_places(cands):
     return [[order[i]["name"], round(order[i]["lat"], 3), round(order[i]["lon"], 3), z, rank] for z, rank, i in kept]
 
 
+def pick_stations(airports_csv, freqs_csv):
+    """Surface weather stations for the map's Station values option: the airports that report METARs, as [id, lat, lon, rank].
+
+    A station is a US (K...) or Canadian (C...) four-letter airport that is large or medium, or small with an AWOS, ASOS or ATIS frequency on file (the small fields that really have
+    a weather station).  id drops the first letter (PWM, BGR, YUL).  rank 0 = scheduled airline service, 1 = other large/medium, 2 = small; the page shows lower ranks first."""
+    import csv
+    wx = set()
+    for r in csv.DictReader(freqs_csv.splitlines()):
+        d = (r["description"] or "").upper()
+        if r["type"] in ("AWOS", "ASOS", "ATIS") or "AWOS" in d or "ASOS" in d or "ATIS" in d:
+            wx.add(r["airport_ident"])
+    out, seen = [], set()
+    for r in csv.DictReader(airports_csv.splitlines()):
+        if r["type"] not in ("large_airport", "medium_airport", "small_airport"):
+            continue
+        code = next((c for c in (r["icao_code"], r["ident"], r["gps_code"]) if re.fullmatch(r"[KC][A-Z]{3}", c or "")), None)
+        if not code or code in seen:
+            continue
+        try:
+            lat, lon = float(r["latitude_deg"]), float(r["longitude_deg"])
+        except ValueError:
+            continue
+        if not (STATION_BOX[0] <= lon <= STATION_BOX[1] and STATION_BOX[2] <= lat <= STATION_BOX[3]):
+            continue
+        if r["type"] == "small_airport" and r["ident"] not in wx and code not in wx:
+            continue
+        seen.add(code)
+        out.append([code[1:], round(lat, 3), round(lon, 3), 0 if r["scheduled_service"] == "yes" else 2 if r["type"] == "small_airport" else 1])
+    out.sort(key=lambda s: (s[3], s[0]))
+    return out
+
+
+def build_stations():
+    print("stations ...", flush=True)
+    a = requests.get(OURAIRPORTS + "airports.csv", timeout=300)
+    a.raise_for_status()
+    f = requests.get(OURAIRPORTS + "airport-frequencies.csv", timeout=300)
+    f.raise_for_status()
+    st = pick_stations(a.content.decode("utf8"), f.content.decode("utf8"))
+    print(f"  {len(st)} stations", flush=True)
+    return st
+
+
 def build_places():
     print("places ...", flush=True)
     ne = []
@@ -388,6 +435,7 @@ def main(path=OUT):
 
     print("places, regions ...", flush=True)
     out["places"] = build_places()
+    out["stations"] = build_stations()
     regions = []
     for f in get(NE + "ne_10m_admin_1_states_provinces.geojson")["features"]:
         p = f["properties"]
@@ -417,5 +465,13 @@ if __name__ == "__main__":
         with open(fn, "w") as fh:
             json.dump(data, fh, separators=(",", ":"))
         print(f"wrote {fn}: {len(data['places'])} places, {os.path.getsize(fn) / 1e3:.0f} kB")
+    elif "--stations-only" in sys.argv:
+        fn = args[0] if args else OUT
+        with open(fn) as fh:
+            data = json.load(fh)
+        data["stations"] = build_stations()
+        with open(fn, "w") as fh:
+            json.dump(data, fh, separators=(",", ":"))
+        print(f"wrote {fn}: {len(data['stations'])} stations, {os.path.getsize(fn) / 1e3:.0f} kB")
     else:
         main(*args[:1])

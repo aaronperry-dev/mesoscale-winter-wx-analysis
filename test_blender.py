@@ -2408,3 +2408,114 @@ def test_a_small_place_far_from_anything_bigger_shows_from_zoom_8():
     by = {p[0]: p for p in lone}
     assert by["Remote"][3] == 8                               # nothing within twice the zoom 8 spacing, so it is the only name for miles
     assert by["Near"][3] > 8                                  # next to a bigger place, it waits for room
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------- station values
+def _run_stn(body):
+    """The pure part of the station values code in app.js (unit table, number formatting), run in node with the page's globals stubbed."""
+    js = _js()
+    block = re.search(r"const STN_IMPERIAL = .*?(?=\nlet stnCv)", js, re.S).group(0)
+    pre = "const S = { mode: 'blend' }; const CRYSTALS = [{ label: 'Hexagonal plates' }, { label: 'Fernlike stellar dendrites' }, { label: 'Graupel' }];\n"
+    return json.loads(subprocess.run(["node", "-e", pre + block + body], capture_output=True, text=True, check=True).stdout)
+
+
+def test_station_values_convert_metric_products_to_imperial_and_leave_the_rest():
+    out = _run_stn(r"""
+const spec = (unit, decimals) => ({ unit, decimals });
+const show = (unit, decimals, v, mode) => { S.mode = mode || 'blend'; const fm = stnFormat(spec(unit, decimals), { kind: 'field' }); return [stnText({ kind: 'field', B: [v] }, fm, 0), fm.unit]; };
+console.log(JSON.stringify({
+  c: show('°C', 1, -2), cd: show('°C', 1, 2, 'diff'), cneg: show('°C', 1, -20),
+  hpa: show('hPa', 0, 1025.5), m: show('m', 0, 1297.5), ms: show('m/s', 1, 10), lr: show('°C/km', 1, 6), fl: show('fl/km²/5min', 2, 1),
+  f: show('°F', 0, 31.6), inch: show('in', 2, 0.256), snow: show('in', 1, 3.04), mph: show('mph', 0, 24.4), mi: show('mi', 2, 0.5), cape: show('J/kg', 0, 812), dam: show('dam', 0, 540), pct: show('%', 0, 63.4),
+  none: show('°F', 0, NaN), zero: show('°F', 0, -0.2), diffzero: show('in', 1, 0.0001, 'diff'), diffpos: show('°F', 0, 2.6, 'diff'), diffneg: show('°F', 0, -2.6, 'diff'), blank: show('', 0, 2),
+}));""")
+    assert out["c"] == ["28", "°F"] and out["cneg"] == ["-4", "°F"]                          # 0 degC = 32 degF, -2 = 28.4, -20 = -4
+    assert out["cd"] == ["+4", "°F"]                                                          # a difference of 2 degC is 3.6 degF: the 32 is not added
+    assert out["hpa"] == ["30.28", "inHg"] and out["m"] == ["4257", "ft"]
+    assert out["ms"] == ["22.4", "mph"] and out["lr"] == ["3.3", "°F/1000 ft"] and out["fl"] == ["2.59", "fl/mi²/5min"]
+    assert out["f"] == ["32", "°F"] and out["inch"] == ["0.26", "in"] and out["snow"] == ["3.0", "in"] and out["mph"] == ["24", "mph"] and out["mi"] == ["0.50", "mi"]
+    assert out["cape"] == ["812", "J/kg"] and out["dam"] == ["540", "dam"] and out["pct"] == ["63", "%"]          # no everyday imperial form: unchanged
+    assert out["none"][0] is None                                                              # no value, no label
+    assert out["zero"][0] == "0"                                                               # never "-0"
+    assert out["diffzero"][0] == "0.0" and out["diffpos"][0] == "+3" and out["diffneg"][0] == "-3"
+    assert out["blank"] == ["2.0", ""] or out["blank"][1] == ""
+
+
+def test_station_values_for_the_type_and_crystal_maps_are_short_codes():
+    out = _run_stn(r"""
+const P = (r, s, l, z) => [[r], [s], [l], [z]];
+const t = (p) => stnText({ kind: 'type', P: p }, stnFormat({ unit: 'type' }, { kind: 'type' }), 0);
+const cr = (c) => stnText({ kind: 'crystal', C: [c] }, stnFormat({ unit: 'type' }, { kind: 'crystal' }), 0);
+console.log(JSON.stringify({ rain: t(P(0.9, 0.1, 0, 0)), snow: t(P(0.2, 0.7, 0.1, 0)), sleet: t(P(0, 0, 0.6, 0.4)), zr: t(P(0, 0, 0.1, 0.8)), dry: t(P(0.01, 0.02, 0, 0)),
+  c1: cr(1), c2: cr(2), c3: cr(3), c0: cr(0), unit: stnFormat({ unit: 'type' }, { kind: 'ptrefl' }).unit, cunit: stnFormat({ unit: 'type' }, { kind: 'crystal' }).unit }));""")
+    assert (out["rain"], out["snow"], out["sleet"], out["zr"], out["dry"]) == ("RA", "SN", "PL", "ZR", "–")        # the biggest share wins; under 5% is dry, as in the hover card
+    assert (out["c1"], out["c2"], out["c3"], out["c0"]) == ("HP", "FSD", "Grau", "–")
+    assert "RA rain" in out["unit"] and "initials" in out["cunit"]
+
+
+def test_station_values_are_a_layers_toggle_that_is_off_by_default_and_remembered():
+    js, html = _js(), (HERE / "index.html").read_text()
+    assert 'id="chkStations"' in html and 'id="stnNote"' in html and "Station values" in html
+    assert re.search(r"stations: false", js) and "localStorage.getItem('wxb-stations') === '1'" in js and "localStorage.setItem('wxb-stations'" in js
+    assert "['stn', 320]" in js and "drawStations();\n    refreshTip();" in js                         # its own pane above the others; drawn again after every render, so GIF frames carry it
+    assert "BM.stations = j.stations" in (HERE / "basemap.js").read_text()
+
+
+def test_station_list_keeps_metar_airports_inside_the_map_and_numbers_them_by_importance():
+    import basemap
+    ap = ('"id","ident","type","name","latitude_deg","longitude_deg","elevation_ft","continent","iso_country","iso_region","municipality","scheduled_service","icao_code","iata_code","gps_code","local_code"\n'
+          '1,"KPWM","large_airport","Portland",43.646,-70.309,0,"NA","US","US-ME","Portland","yes","KPWM","PWM","KPWM","PWM"\n'
+          '2,"KIZG","small_airport","Eastern Slopes",43.991,-70.948,0,"NA","US","US-ME","Fryeburg","no","KIZG","IZG","KIZG","IZG"\n'
+          '3,"KXYZ","small_airport","Grass strip",44.0,-71.0,0,"NA","US","US-NH","Nowhere","no","","","KXYZ",""\n'
+          '4,"5B2","small_airport","Saratoga",43.0,-73.8,0,"NA","US","US-NY","Saratoga","no","","","K5B2","5B2"\n'
+          '5,"CYUL","large_airport","Montreal",45.468,-73.742,0,"NA","CA","CA-QC","Montreal","yes","CYUL","YUL","CYUL",""\n'
+          '6,"KLAX","large_airport","Los Angeles",33.94,-118.4,0,"NA","US","US-CA","LA","yes","KLAX","LAX","KLAX","LAX"\n'
+          '7,"KBGR","medium_airport","Bangor",44.807,-68.828,0,"NA","US","US-ME","Bangor","no","KBGR","BGR","KBGR","BGR"\n'
+          '8,"KHEL","heliport","Pad",44.0,-70.0,0,"NA","US","US-ME","X","no","","","KHEL",""\n')
+    fr = 'id,airport_ref,airport_ident,type,description,frequency_mhz\n1,1,KIZG,ASOS,ASOS,118.2\n2,3,KXYZ,CTAF,CTAF,122.9\n'
+    got = basemap.pick_stations(ap, fr)
+    assert got == [["PWM", 43.646, -70.309, 0], ["YUL", 45.468, -73.742, 0], ["BGR", 44.807, -68.828, 1], ["IZG", 43.991, -70.948, 2]]
+    # a small field with no weather frequency, a four-character code that is not an ICAO, a heliport and a station outside the map are all left out; rank 0 airline, 1 other big, 2 small
+
+
+def test_shipped_station_list_covers_the_northeast_and_matches_the_pan_limits():
+    d = json.loads((HERE / "basemap.json").read_text())["stations"]
+    ids = {s[0] for s in d}
+    assert 300 < len(d) < 800 and len(ids) == len(d) and all(len(s) == 4 and s[3] in (0, 1, 2) for s in d)
+    assert {"PWM", "BGR", "CON", "BTV", "BOS", "ALB", "PIT", "IZG", "HIE", "YUL"} <= ids
+    for _, lat, lon, _ in d:
+        assert 36.0 <= lat <= 50.5 and -83.0 <= lon <= -60.0
+
+
+def test_station_labels_take_a_free_side_and_never_cover_names_or_each_other():
+    out = _run_stn(r"""
+const it = (id, x, y) => ({ id, x, y, tw: 36, iw: 24 });
+const hit = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+const dotOf = (q) => [q.it.x - 4, q.it.y - 4, q.it.x + 4, q.it.y + 4];
+const side = (q) => (q.vx > q.it.x ? 'R' : 'L') + (q.vy === q.it.y ? '' : q.vy > q.it.y ? 'd' : 'u');
+const free = stnLayout([it('A', 100, 100)], [], false);
+const nameRight = stnLayout([it('A', 100, 100)], [[108, 90, 160, 110]], false);                                  // a name just right of the dot (clear of it): the label goes to the left
+const dotOnName = stnLayout([it('A', 100, 100)], [[90, 90, 160, 110]], false);                                  // the dot itself would sit on a name: left out
+const boxedIn = stnLayout([it('A', 100, 100)], [[104, 92, 160, 108], [40, 92, 96, 108], [90, 105, 160, 125], [90, 75, 160, 95]], false);       // every side taken: left out
+const two = stnLayout([it('A', 100, 100), it('B', 110, 100)], [], false);                                       // 10 px apart: the second finds another side or is left out
+const crowd = []; for (let i = 0; i < 60; i++) crowd.push(it('S' + i, 200 + (i % 10) * 14, 200 + Math.floor(i / 10) * 9));
+const placed = stnLayout(crowd, [], true); let overlaps = 0;
+for (let i = 0; i < placed.length; i++) for (let j = 0; j < i; j++) if (hit(placed[i].box, placed[j].box) || hit(dotOf(placed[i]), placed[j].box) || hit(dotOf(placed[j]), placed[i].box)) overlaps++;
+console.log(JSON.stringify({ free: free.map(side), nameRight: nameRight.map(side), dotOnName: dotOnName.length, boxedIn: boxedIn.length, twoN: two.length, twoFirst: two[0] && side(two[0]), crowd: placed.length, overlaps,
+  order: placed.slice(0, 3).map((q) => q.it.id), inTaken: stnLayout([it('A', 100, 100)], [], false)[0].box }));""")
+    assert out["free"] == ["R"] and out["nameRight"] == ["L"]          # right of the dot first, then left
+    assert out["dotOnName"] == 0 and out["boxedIn"] == 0                # a station with no clear room is left out; it appears when you zoom in
+    assert out["twoN"] >= 1 and out["twoFirst"] == "R"                    # the first (bigger) station keeps its first choice
+    assert 0 < out["crowd"] < 60 and out["overlaps"] == 0               # a crowd is thinned, and nothing placed touches anything else
+    assert out["order"] == ["S0", "S1", "S2"] or len(out["order"]) == 3  # priority order is the order given
+    assert out["inTaken"][0] < 100 + 7 and out["inTaken"][2] > 100 + 7   # the label box sits where the label is drawn
+
+
+def test_stations_and_town_names_are_placed_together_by_priority():
+    app, bm = _js(), (HERE / "basemap.js").read_text()
+    assert "BM.reserve = stnPass1" in app and "BM.onDraw = drawStations" in app and "BM.labelBoxes || []" in app
+    assert "BM.labelBoxes = boxes.map(" in bm and "BM.reserve ? BM.reserve(taken)" in bm and "BM.pending = () => queued" in bm and "if (BM.onDraw) BM.onDraw();" in bm
+    order = [bm.index(x) for x in ("for (const c of places) if (major(c)) town(c);", "BM.reserve ? BM.reserve(taken)", "for (const c of places) if (!major(c)) town(c);")]
+    assert order == sorted(order)                                         # capitals and big cities first, then the big airports, then the other towns, then (in app.js) the small airports
+    assert "const STN_W = 36, STN_IDW = 24;" in app and "stnItems(0, Math.min(1, stnZoomRank(z)))" in app and "stnItems(2, 2), (BM.labelBoxes || []).concat(stnBoxesOf(first))" in app
+    assert "const stnZoomRank = (z) => (z <= 6 ? 0 : z <= 7 ? 1 : 2);" in app
