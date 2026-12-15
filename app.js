@@ -25,6 +25,8 @@ const S = {
   playing: false, cur: null, view: null, point: null,
   sqLines: { sq_conv: true },          // snow squall map: the companion lines that are on (low-level convergence to begin with)
   cryP: 50, cryMix: false, cryOnly: 0, legendMin: !!(window.matchMedia && matchMedia('(max-width: 760px)').matches),          // snow crystal map: P(snow) needed, snow-sleet mix allowed, isolated class code (0 = all), legend collapsed
+  legendHide: false,          // the whole legend minimized to a small "Legend" tab (kept between visits)
+  stnMin: !!(window.matchMedia && matchMedia('(max-width: 760px)').matches),          // the station-values key shrunk to a one-line chip (a phone starts that way; the choice is kept between visits)
 };
 
 // ================================================================================== color ramps (ColorBrewer)
@@ -1410,6 +1412,30 @@ function lgTicks(vmin, vmax, W) {
   end(vmin); end(vmax);
   return out.vs.map((v, i) => ({ v, t: out.labs[i] })).sort((x, y) => x.v - y.v);
 }
+// ---- minimize the legend and the station-values key. The legend shrinks to a small "Legend" tab and the key to a one-line chip; each stays on the map to bring the full thing back, and the choice is kept between visits.
+// A GIF export always carries its legend, so the legend is shown for as long as one is being made (and the minimize button is left off the redrawn legend, so the title lays out as it will in the picture).
+const lgHideBtn = () => GF.busy ? '' : '<button type="button" class="lmin lhide noexport" aria-label="Minimize legend" title="Minimize legend">&minus;</button>';
+function syncLegendVis() {
+  const gone = S.legendHide && !GF.busy;
+  $('#legend').classList.toggle('gone', gone);
+  $('#lgTab').hidden = !gone;
+  const c = $('#chkLegend'); if (c) c.checked = !S.legendHide;
+}
+function setLegendHide(v) {
+  S.legendHide = !!v;
+  try { localStorage.setItem('wxb-legend-hide', S.legendHide ? '1' : '0'); } catch (e) { /* private mode */ }
+  syncLegendVis();
+}
+function syncStnNote() {
+  const n = $('#stnNote'), b = n.querySelector('.nbtn');
+  n.classList.toggle('min', S.stnMin);
+  if (b) { b.innerHTML = S.stnMin ? '+' : '&minus;'; b.setAttribute('aria-expanded', String(!S.stnMin)); b.setAttribute('aria-label', S.stnMin ? 'Show the station values key' : 'Minimize the station values key'); }
+}
+function setStnMin(v) {
+  S.stnMin = !!v;
+  try { localStorage.setItem('wxb-stnnote-min', S.stnMin ? '1' : '0'); } catch (e) { /* private mode */ }
+  syncStnNote();
+}
 function drawLegend(spec, sv, res) {
   const box = $('#legend');
   box.classList.toggle('interactive', S.product === 'v_snsq');
@@ -1417,15 +1443,16 @@ function drawLegend(spec, sv, res) {
   // on a phone the legend is the title and the color bar; the notes, the data warning, the overlay key and the squall chips sit behind the little button (a dot on it means there is a warning)
   const cov = coverageNote(res, spec), more = legendNote(spec) + cov + legendExtras(spec), min = S.legendMin && !GF.busy;
   box.classList.toggle('min', min); box.classList.toggle('phoneint', !!more);          // taps are taken only on a phone, where the button is
-  const title = `<div class="lt"><span>${productTitle(spec)} <span class="lu">${spec.unit && spec.unit !== 'type' ? '(' + spec.unit + ')' : ''}</span></span>` +
-    (more ? `<button class="lmin pm noexport${cov ? ' warn' : ''}" id="lgMin" aria-label="${S.legendMin ? 'Show notes' : 'Hide notes'}" aria-expanded="${!S.legendMin}">${S.legendMin ? '&#9652;' : '&#9662;'}</button>` : '') + '</div>';
+  const title = `<div class="lt"><span>${productTitle(spec)} <span class="lu">${spec.unit && spec.unit !== 'type' ? '(' + spec.unit + ')' : ''}</span></span><span class="lbtns noexport">` +
+    (more ? `<button class="lmin pm noexport${cov ? ' warn' : ''}" id="lgMin" aria-label="${S.legendMin ? 'Show notes' : 'Hide notes'}" aria-expanded="${!S.legendMin}">${S.legendMin ? '&#9652;' : '&#9662;'}</button>` : '') + lgHideBtn() + '</span></div>';
   let body = '';
   if (res.kind === 'type') {
     const items = [['rain', 'Rain'], ['snow', 'Snow'], ['sleet', 'Sleet'], ['zr', 'Freezing rain'], ['rain+snow', 'Rain/snow'], ['snow+sleet', 'Snow/sleet'], ['rain+sleet', 'Rain/sleet'], ['sleet+zr', 'Sleet/frz rain'], ['rain+zr', 'Rain/frz rain'], ['snow+zr', 'Snow/frz rain']];
     body = '<div class="sw">' + items.map((it) => `<span><i style="background:${TYPE_COLORS[it[0]]}"></i>${it[1]}</span>`).join('') + '</div>';
   } else if (res.kind === 'ptrefl') {
     const dz = []; for (let v = 10; v <= 70; v += 2) dz.push(v);            // 31 cells, 10 to 70 dBZ
-    const rw = Math.max(150, Math.min(240, lgAvail() - 62)), tst = rw * 5 / 60 >= 17 ? 5 : 10;          // bar width; a label every 5 dBZ when that leaves room, else every 10
+    const ph = matchMedia('(max-width: 760px)').matches;          // a phone gets shorter bars and a narrower label column, so the four-row key takes less of the map
+    const rw = Math.max(ph ? 120 : 150, Math.min(ph ? 140 : 240, lgAvail() - (ph ? 52 : 62))), tst = rw * 5 / 60 >= 17 ? 5 : 10;          // bar width; a label every 5 dBZ when that leaves room, else every 10
     const tk = Array.from({ length: 60 / tst + 1 }, (_, i) => 10 + i * tst).map((v) => `<span style="left:${((v - 10) / 2 + 0.5) / dz.length * 100}%">${v}</span>`).join('');
     body = `<div class="rl" style="--rw:${rw}px">` + [['rain', 'Rain'], ['snow', 'Snow'], ['sleet', 'Sleet'], ['zr', 'Frz rain']].map((t) => `<div class="rr"><b>${t[1]}</b><span class="rbar">` + dz.map((v) => `<i style="background:${REFL_BY_TYPE[t[0]][v - REFL_MIN]}"></i>`).join('') + '</span></div>').join('') +
       `<div class="rr"><b></b><span class="rtk">${tk}</span></div></div>`;
@@ -1474,7 +1501,7 @@ function drawCrystalLegend(spec, res) {
       return `<button class="cr${present(k) ? '' : ' absent'}${only === k ? ' sel' : ''}" data-c="${k}" title="${c.label}: ${c.where.replace(/"/g, '&quot;')}" aria-pressed="${only === k}">${iconSvg(c.key, c.color, 24)}<span class="cn">${c.label}</span><span class="cp">${share(k)}</span></button>`;
     }).join('') + '</div>';
   }
-  const head = `<div class="lt"><span>${spec.label}</span><button class="lmin noexport" id="lgMin" aria-label="${min ? 'Expand legend' : 'Collapse legend'}" aria-expanded="${!min}">${min ? '&#9652;' : '&#9662;'}</button></div>`;
+  const head = `<div class="lt"><span>${spec.label}</span><span class="lbtns noexport"><button class="lmin noexport" id="lgMin" aria-label="${min ? 'Expand legend' : 'Collapse legend'}" aria-expanded="${!min}">${min ? '&#9652;' : '&#9662;'}</button>${lgHideBtn()}</span></div>`;
   const hint = min ? '' : `<div class="lnote">${n ? 'Share of snow cells. Click a class to show only it.' : 'No snow at this time.'}</div>`;
   box.innerHTML = head + body + hint + coverageNote(res, spec) + legendExtras(spec);
   box.classList.add('interactive');
@@ -3121,7 +3148,7 @@ async function gifExport(opts) {
   const o = Object.assign({ from: 0, to: S.times.length - 1, step: 1, delay: 50, hold: 150, width: 960, ratio: 4 / 3, quality: 'opt', haz: '' }, opts || {});
   const list = gifFrameList(o);
   if (list.length < 2) throw new Error('Pick at least two hours.');
-  GF.busy = true; GF.cancel = false;
+  GF.busy = true; GF.cancel = false; syncLegendVis();
   const keepTi = S.ti;
   stopPlay(); closePops();
   $('#gifBusy').hidden = false; $('#gifCancel').disabled = false; $('#gifBusyTitle').textContent = 'Making your GIF';
@@ -3161,7 +3188,7 @@ async function gifExport(opts) {
   } catch (e) { err = e; }
   finally {
     gifSvgCache.clear();
-    GF.busy = false; GF.haz = '';
+    GF.busy = false; GF.haz = ''; syncLegendVis();
     $('#gifBusy').hidden = true;
     S.ti = keepTi;
     try { await render(); } catch (e) { /* the page shows its own error */ }
@@ -3654,7 +3681,10 @@ function drawStations() {
     ctx.fillStyle = zero ? mute : ink; ctx.fillText(v, X + (w - tw) / 2, Y + ch / 2 + 0.5);
   }
   note.hidden = false;
-  note.innerHTML = `<b>Station values</b>${fm.unit ? ' · ' + fm.unit : ''}<small>model value in the cell at each town (boxed) and airport; under the place names${fm.diff ? ' · RRFS minus HRRR' : ''}</small>`;
+  // The GIF export reads the first two child nodes (the title and the unit), so they stay first; the button goes last. The unit has its own span so that the minimized chip can drop a long one (the p-type key).
+  note.classList.toggle('longunit', (fm.unit || '').length > 10);
+  note.innerHTML = `<b>Station values</b><span class="su">${fm.unit ? ' · ' + fm.unit : ''}</span><small>model value in the cell at each town (boxed) and airport; under the place names${fm.diff ? ' · RRFS minus HRRR' : ''}</small><button type="button" class="nbtn noexport"></button>`;
+  syncStnNote();
 }
 
 // ================================================================================== startup
@@ -3703,6 +3733,11 @@ async function boot() {
   document.body.classList.toggle('dark', theme === 'dark');
   S.theme = theme; $('#btnTheme').textContent = theme === 'dark' ? 'Light' : 'Dark';
   try { S.stations = localStorage.getItem('wxb-stations') === '1'; } catch (e) { /* private mode */ }
+  try {
+    S.legendHide = localStorage.getItem('wxb-legend-hide') === '1';
+    const sm = localStorage.getItem('wxb-stnnote-min'); if (sm === '1' || sm === '0') S.stnMin = sm === '1';          // no saved choice: a phone starts minimized, a bigger screen expanded
+  } catch (e) { /* private mode */ }
+  syncLegendVis();
   if (h.mode) S.mode = h.mode; if (h.w != null) S.w = h.w; if (h.accum) S.accum = h.accum; if (h.ratio) S.ratio = h.ratio; if (h.opacity) S.opacity = h.opacity;
   if (h.lines) h.lines.forEach((k) => { S.lines[k] = true; });
   if (h.sq) { S.sqLines = {}; h.sq.forEach((k) => { if (SQUALL_BY[k]) S.sqLines[k] = true; }); }
@@ -3793,7 +3828,11 @@ function wire() {
   $('#btnHelp').addEventListener('click', () => { closePops(); if ($('#dlgHelp').showModal) $('#dlgHelp').showModal(); });
   $('#helpClose').addEventListener('click', () => $('#dlgHelp').close());
   $('#dlgHelp').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+  $('#lgTab').addEventListener('click', () => setLegendHide(false));
+  $('#chkLegend').addEventListener('change', (e) => setLegendHide(!e.target.checked));
+  $('#stnNote').addEventListener('click', (e) => { if (e.currentTarget.classList.contains('min') || e.target.closest('.nbtn')) setStnMin(!S.stnMin); });          // minimized: the whole chip is the button
   $('#legend').addEventListener('click', (e) => {
+    if (e.target.closest('.lhide')) { setLegendHide(true); return; }
     const chip = e.target.closest('.lgchip');
     if (chip) { const k = chip.dataset.k; S.sqLines[k] = !S.sqLines[k]; render(); saveHash(); return; }
     if (e.target.closest('#lgMin')) {
