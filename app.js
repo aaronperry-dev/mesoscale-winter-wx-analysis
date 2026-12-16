@@ -45,8 +45,8 @@ const REFL_RAIN = [
 ];
 const REFL_FROZEN30 = {
   snow: [
-  '#c9ffff', '#bbf5ff', '#adebff', '#a1e1ff', '#93d7ff', '#85cdff', '#78c1ff', '#6ab7ff', '#5cadff', '#50a3ff',
-  '#4299ff', '#348fff', '#2885ff', '#1a7aff', '#1a7aff', '#005ef5', '#005ef5', '#0058eb', '#0050e1', '#024bd5',
+  '#6ecdff', '#69c7ff', '#63c2ff', '#5ebcff', '#59b6ff', '#54b1ff', '#4eabff', '#49a6ff', '#44a0ff', '#3f9aff',
+  '#3995ff', '#348fff', '#2885ff', '#1a7aff', '#1a7aff', '#005ef5', '#005ef5', '#0058eb', '#0050e1', '#024bd5',
   '#0042cb', '#003cc0', '#0036b7', '#002eab', '#0028a1', '#002297', '#001a8d', '#001481', '#000d76', '#00076c',
 ],
   sleet: [
