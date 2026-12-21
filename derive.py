@@ -282,5 +282,5 @@ def derive(inp: dict, dx: float = 3000.0) -> dict:
     # rule-of-thumb banding checklist: how many of four ingredients are present (each is a rough threshold, not a calibrated probability)
     with np.errstate(invalid="ignore"):
         out["band_n"] = ((out["fgen"] >= 5.0).astype(np.float32) + (out["dgz_sat"] >= 3000.0) + (out["dgz_om"] <= -10.0) + (out["mpv75"] <= 0.25))
-    out["asnow_cum"] = np.nan_to_num(_get(inp, "asnow", t2)) * M_TO_IN
+    out["asnow_cum"] = _get(inp, "asnow", t2) * M_TO_IN                  # NaN where missing: a zero here would read as "nothing has fallen yet" (see build.hourly_snow)
     return {k: np.asarray(v, np.float32) for k, v in out.items()}

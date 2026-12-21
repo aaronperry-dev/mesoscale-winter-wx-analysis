@@ -1990,6 +1990,43 @@ def test_hourly_snow_differences_the_accumulation_across_the_start_of_an_increme
     assert float(np.unique(f0[0]["asnow"])[0]) == float(np.unique(build.quantize(np.zeros((2, 2), np.float32), snow))[0])
 
 
+def _acc_label(fh):
+    """How NOAA's index labels the accumulation since the start of the run (HRRR and RRFS files of 2026-12-20)."""
+    return f"0-{fh // 24} day acc fcst" if fh % 24 == 0 else f"0-{fh} hour acc fcst"
+
+
+def test_the_run_accumulation_is_found_at_every_hour_including_whole_days():
+    for fh in range(1, 85):
+        idx = "\n".join([f"1:0:d=2026122018:ASNOW:surface:{_acc_label(fh)}:", f"2:100:d=2026122018:APCP:surface:{_acc_label(fh)}:",
+                         f"3:200:d=2026122018:APCP:surface:{fh - 1}-{fh} hour acc fcst:", f"4:300:d=2026122018:TMP:2 m above ground:{fh} hour fcst:"])
+        rows = build.parse_idx(idx)
+        assert build.pick(rows, "ASNOW", "surface", "accN", fh)["start"] == 0, fh
+        assert build.pick(rows, "APCP", "surface", "acc1", fh)["start"] == (100 if fh == 1 else 200), fh          # the hour, never the run total (the same thing at f01)
+        assert build.pick(rows, "TMP", "2 m above ground", "inst", fh)["start"] == 300
+        assert build.pick(rows, "ASNOW", "surface", "accN", fh + 1) is None
+    assert build.fcst_hours("0-3 day acc fcst") == "0-72 hour acc fcst" and build.fcst_hours("1 day fcst") == "24 hour fcst" and build.fcst_hours("anl") == "anl"
+
+
+def _hourly_in(cum, first_prev=None):
+    snow = products.BY_KEY["asnow"]
+    fr = {fh: {"asnow_cum": np.full((2, 2), v, np.float32)} for fh, v in cum.items()}
+    build.hourly_snow(fr, first_prev)
+    return {fh: (np.nan if f["asnow"][0, 0] == 255 else f["asnow"][0, 0] * snow.scale) for fh, f in fr.items()}
+
+
+def test_an_hour_without_accumulated_snowfall_does_not_put_the_run_total_in_the_next_one():
+    h = _hourly_in({fh: np.nan if fh in (0, 24) else 0.1 * fh for fh in range(31)})
+    assert np.isnan(h[24]) and h[25] == pytest.approx(0.2)                                           # both hours' snow, not the 2.5 in of the run so far
+    assert np.nansum(list(h.values())) == pytest.approx(3.0)
+
+
+def test_hourly_snowfall_adds_back_up_to_the_model_total():
+    h = _hourly_in({fh: 0.01 * fh for fh in range(49)})                                              # 0.01 in/h is under half a stored step: rounded hour by hour it would vanish
+    assert sum(h.values()) == pytest.approx(0.48, abs=0.013)
+    h = _hourly_in({1: 1.0, 2: 0.95, 3: 1.0, 4: 1.1}, np.zeros((2, 2), np.float32))                  # a dip in the accumulation is not counted twice
+    assert sum(h.values()) == pytest.approx(1.1)
+
+
 class _Resp:
     def __init__(self, status, body=b""):
         self.status_code, self.content = status, body

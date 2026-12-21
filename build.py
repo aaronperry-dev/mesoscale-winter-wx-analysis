@@ -17,6 +17,7 @@ import json
 import math
 import multiprocessing
 import os
+import re
 import sys
 import time
 import zlib
@@ -36,7 +37,8 @@ MARGIN = 30                                                      # extra cells r
 SHORT_FHR = 18                                                   # every cycle runs to 18 h
 LONG_FHR = dict(hrrr=48, rrfs=84)                                # 00/06/12/18Z cycles go on: HRRR to 48 h, deterministic RRFS to 84 h (the 60 h figure is the REFS ensemble)
 CHUNK = 24                                                       # frames per data file: the page downloads only the days it is showing
-FORMAT_VERSION = 3                                               # 3: files belong to a run ({run}.{key}.{chunk}.bin) and a model's timeline can be stitched from several runs (see compose_frames)
+FORMAT_VERSION = 4                                               # 4: same files as 3, but model snowfall (asnow) written before the day-label fix (see fcst_hours) is wrong and must not be reused
+                                                                 # 3: files belong to a run ({run}.{key}.{chunk}.bin) and a model's timeline can be stitched from several runs (see compose_frames)
 ZLEVEL = 6                                                       # zlib level of every data file. Level 9 took ten times as long as 6 for files only 5 percent smaller (measured on real frames)
 MIN_LIVE_HOURS = 3                                               # a new run goes on the page once it has this many hours, and grows from there as hours are published
 MAX_RUNS = 3                                                     # runs one model's timeline may be stitched from (the newest, the run still being finished before it, the last complete one)
@@ -201,11 +203,24 @@ def level_ok(want, have):
     return have.startswith(want[:-1]) if want.endswith("*") else have == want
 
 
+_FTYPE = re.compile(r"^(?:(\d+)-)?(\d+) (hour|day) (.*)$")
+
+
+def fcst_hours(ftype):
+    """An idx time label with days written as hours.  Whenever both ends of a period are whole days NOAA's index says so in days: the snowfall since the start of the run
+    is '0-23 hour acc fcst' at f23, '0-1 day acc fcst' at f24 and '0-25 hour acc fcst' at f25.  Unread, f24 (f48, f72) had no accumulation, and the next hour was
+    then given the snow of the whole run."""
+    m = _FTYPE.match(ftype)
+    if not m or m[3] != "day":
+        return ftype
+    return (f"{int(m[1]) * 24}-" if m[1] else "") + f"{int(m[2]) * 24} hour {m[4]}"
+
+
 def pick(rows, var, level, kind, fh):
     for r in rows:
         if r["var"] not in var.split("|") or not level_ok(level, r["level"]):
             continue
-        ft = r["ftype"]
+        ft = fcst_hours(r["ftype"])
         if kind == "inst" and (ft == f"{fh} hour fcst" or ft == "anl"):
             return r
         if kind == "acc1" and fh >= 1 and ft == f"{fh - 1}-{fh} hour acc fcst":
@@ -310,9 +325,13 @@ def process_hour(model: str, cycle: datetime, fh: int, win):
     """Download, decode and derive one forecast hour.  Returns (model, fh, products dict or None, message)."""
     t_start = time.time()
     try:
-        out = derive_from_raw(model, fetch_raw(model, cycle, fh, win), win)
+        raw = fetch_raw(model, cycle, fh, win)
+        out = derive_from_raw(model, raw, win)
     except Exception as e:                           # noqa: BLE001 - one bad hour must not stop the run
         return model, fh, None, f"{type(e).__name__}: {e}"
+    gone = [k for k in ("apcp1", "asnow") if fh >= 1 and ("s", k) not in raw]          # the totals are sums of these, so never let one go missing in silence
+    if gone:
+        print(f"::warning::{model} f{fh:02d}: no {' or '.join(gone)} in NOAA's file; totals that include this hour may be low", flush=True)
     return model, fh, out, f"{time.time() - t_start:.1f}s"
 
 
@@ -808,7 +827,7 @@ def fetch_prev_cum(model, cycle, fh, win, dom):
         row = pick(parse_idx(http("GET", url + ".idx").text), "ASNOW", "surface", "accN", fh)
         if row is None:
             return None
-        a = np.nan_to_num(decode(fetch_msg(url, row), win)) * dv.M_TO_IN
+        a = decode(fetch_msg(url, row), win) * dv.M_TO_IN
         return _trim({"a": a}, dom, win)["a"]
     except Exception:                                # noqa: BLE001
         return None
@@ -816,18 +835,22 @@ def fetch_prev_cum(model, cycle, fh, win, dom):
 
 def hourly_snow(frames: dict, first_prev):
     """Replace each frame's accumulated snowfall by the hour's (quantized), differencing against the previous hour; the first hour of a run is zero and a first hour
-    whose predecessor could not be read is missing, not the whole accumulation."""
+    whose predecessor could not be read is missing, not the whole accumulation.
+    An hour without the field is missing too, and the difference is then taken against the last hour that had it, so a gap can neither add snow nor lose any.
+    The accumulation is rounded to the stored step before differencing, not the hourly amounts after it, so the hours always add back up to the model's own total."""
     asnow, prev = BY_KEY["asnow"], first_prev
+    step = lambda cum: np.rint(cum / asnow.scale)
+    base = None if prev is None else step(prev)
     for fh in sorted(frames):
-        cur = frames[fh].pop("asnow_cum")
+        cur = step(frames[fh].pop("asnow_cum"))
         if fh == 0:
-            d = np.zeros_like(cur)
-        elif prev is None:
-            d = np.full_like(cur, np.nan)
+            d = base = np.zeros_like(cur)
+        elif base is None:
+            d, base = np.full_like(cur, np.nan), (cur if np.isfinite(cur).any() else None)
         else:
-            d = np.maximum(cur - prev, 0.0)
-        frames[fh]["asnow"] = quantize(d, asnow)
-        prev = cur
+            d = np.maximum(cur - base, 0.0)
+            base = np.fmax(base, cur)                # the higher of the two, ignoring missing: an accumulation never goes down
+        frames[fh]["asnow"] = quantize(d * asnow.scale, asnow)
 
 
 def run_build(plans, live_man, args, now):
