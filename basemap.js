@@ -64,18 +64,22 @@
   // ------------------------------------------------------------------------------------------------ canvases
   function fitCanvas(c, pad) {
     const size = map.getSize(), px = Math.round(size.x * pad), py = Math.round(size.y * pad);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // While a GIF is made (BM.exp = { dens, sty }) the canvas has dens pixels per screen pixel, and names, markers and lines are drawn sty times their screen size. That is done by working in
+    // "style pixels" of sty screen pixels each: every position is divided by sty and the drawing is scaled back up, so nothing below needs to know about it.
+    const dpr = BM.exp ? BM.exp.dens : Math.min(window.devicePixelRatio || 1, 2), q = BM.exp ? BM.exp.sty : 1;
     const cssW = size.x + 2 * px, cssH = size.y + 2 * py;
     const tl = map.containerPointToLayerPoint([-px, -py]);
     c.width = Math.round(cssW * dpr); c.height = Math.round(cssH * dpr);
     c.style.width = cssW + 'px'; c.style.height = cssH + 'px';
     L.DomUtil.setPosition(c, tl);
     const ctx = c.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, cssW, cssH);
+    ctx.setTransform(dpr * q, 0, 0, dpr * q, 0, 0);
+    ctx.clearRect(0, 0, cssW / q, cssH / q);
     const z = map.getZoom(), Sx = 256 * Math.pow(2, z), org = map.getPixelOrigin();
-    return { ctx, W: cssW, H: cssH, dpr, tl, Sx, ox: org.x + tl.x, oy: org.y + tl.y, z };
+    return { ctx, W: cssW / q, H: cssH / q, dpr, q, tl, Sx: Sx / q, ox: (org.x + tl.x) / q, oy: (org.y + tl.y) / q, z };
   }
+
+  const offOf = (g) => { const c = map.layerPointToContainerPoint(g.tl); return { x: c.x / g.q, y: c.y / g.q }; };          // where the canvas starts in the map view, in style pixels
 
   function trace(ctx, f, g, close) {
     // one polyline or ring; skips it when its box is off screen, and drops points closer than half a pixel to the last one
@@ -171,7 +175,7 @@
     ctx.stroke(); ctx.setLineDash([]);
     ctx.font = `600 10px ${FONT}`; ctx.fillStyle = T.gratText; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = T.halo;
     // the label strip stays inside the visible window, not the padded canvas
-    const vx0 = -g.tl.x + map.containerPointToLayerPoint([0, 0]).x, vy0 = -g.tl.y + map.containerPointToLayerPoint([0, 0]).y, sz = map.getSize();
+    const o = offOf(g), vx0 = -o.x, vy0 = -o.y, sz = { y: map.getSize().y / g.q };
     for (let lat = Math.ceil(a[0] / step) * step; lat <= b[0]; lat += step) { const t = `${Math.abs(lat).toFixed(step < 1 ? 1 : 0)}°${lat >= 0 ? 'N' : 'S'}`; ctx.textAlign = 'left'; ctx.strokeText(t, vx0 + 4, Y(lat)); ctx.fillText(t, vx0 + 4, Y(lat)); }
     ctx.textBaseline = 'top'; ctx.textAlign = 'center';
     for (let lon = Math.ceil(a[1] / step) * step; lon <= b[1]; lon += step) { const t = `${Math.abs(lon).toFixed(step < 1 ? 1 : 0)}°${lon >= 0 ? 'E' : 'W'}`; ctx.strokeText(t, X(lon), vy0 + sz.y - 14); ctx.fillText(t, X(lon), vy0 + sz.y - 14); }
@@ -179,8 +183,9 @@
   }
 
   function drawLabels(g, T) {
-    const ctx = g.ctx, z = g.z, boxes = [], { Sx, ox, oy, W, H } = g, off = map.layerPointToContainerPoint(g.tl);
+    const ctx = g.ctx, z = g.z, boxes = [], { Sx, ox, oy, W, H } = g, off = offOf(g);
     BM.towns = [];
+    if (BM.exp) for (const r of BM.exp.avoid || []) boxes.push([r[0] / g.q - off.x, r[1] / g.q - off.y, r[2] / g.q - off.x, r[3] / g.q - off.y]);          // a GIF: nothing under its legend, and no name cut off by its edges
     const P = (p) => [p[0] * Sx - ox, p[1] * Sx - oy];
     const free = (r) => { for (const b of boxes) if (r[0] < b[2] && r[2] > b[0] && r[1] < b[3] && r[3] > b[1]) return false; return true; };
     const inside = (r) => r[0] > 4 && r[1] > 4 && r[2] < W - 4 && r[3] < H - 4;
@@ -229,7 +234,7 @@
     // 1. capitals and the big cities, 2. the page's station values (when on): the big airports are placed around the names so far, 3. every other town, around both
     const major = (c) => c.rank === 0 || c.z <= 6;
     for (const c of places) if (major(c)) town(c);
-    const o0 = map.layerPointToContainerPoint(g.tl), taken = boxes.map((r) => [r[0] + o0.x, r[1] + o0.y, r[2] + o0.x, r[3] + o0.y]);
+    const o0 = offOf(g), taken = boxes.map((r) => [r[0] + o0.x, r[1] + o0.y, r[2] + o0.x, r[3] + o0.y]);
     for (const r of (BM.reserve ? BM.reserve(taken) : [])) { const c = [r[0] - o0.x, r[1] - o0.y, r[2] - o0.x, r[3] - o0.y]; boxes.push(c); stn.push(c); }
     for (const c of places) if (!major(c)) town(c);
     return boxes;
@@ -259,7 +264,7 @@
       strokeAll(ctx, data.border, g, { strokeStyle: T.intl, lineWidth: 1.7 + 0.25 * k, lineJoin: 'round', lineCap: 'round' });
     }
     if (opt.labels) {
-      const boxes = drawLabels(g, T), o = map.layerPointToContainerPoint(g.tl);
+      const boxes = drawLabels(g, T), o = offOf(g);
       BM.labelBoxes = boxes.map((r) => [r[0] + o.x, r[1] + o.y, r[2] + o.x, r[3] + o.y]);          // where names and markers are on the screen, so the page's station values can keep clear of them
     }
   }

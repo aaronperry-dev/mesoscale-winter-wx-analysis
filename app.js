@@ -21,9 +21,9 @@ if (!window.BM) {
 const S = {
   man: null, product: 't2m', mode: 'blend', method: 'mean', w: 0.5, ti: 0, times: [], idx: { hrrr: null, rrfs: null },
   opacity: 0.85, smooth: true, accum: '6', ratio: 'kuchera', thr: 0.003,
-  base: 'light', theme: 'light', stations: false, states: true, counties: false, labels: true, relief: false, grat: false, scale: true, shore: true, self: true, lines: {},
+  base: 'light', theme: 'light', stations: false, states: true, counties: false, labels: true, relief: false, grat: false, scale: true, shore: true, self: false, lines: {},          // self: the product's own contour lines, off until ticked in Layers
   playing: false, cur: null, view: null, point: null,
-  sqLines: { sq_conv: true },          // snow squall map: the companion lines that are on (low-level convergence to begin with)
+  sqLines: {},          // snow squall map: the companion lines that are on (none to begin with)
   cryP: 50, cryMix: false, cryOnly: 0, legendMin: !!(window.matchMedia && matchMedia('(max-width: 760px)').matches),          // snow crystal map: P(snow) needed, snow-sleet mix allowed, isolated class code (0 = all), legend collapsed
   legendHide: false,          // the whole legend minimized to a small "Legend" tab (kept between visits)
   stnMin: !!(window.matchMedia && matchMedia('(max-width: 760px)').matches),          // the station-values key shrunk to a one-line chip (a phone starts that way; the choice is kept between visits)
@@ -976,6 +976,7 @@ function createWxLayer() {
     let res = 1;
     const maxPx = LOWMEM ? 0.9e6 : 1.5e6;                  // fewer canvas pixels to fill on a phone
     if (cssW * cssH > maxPx) res = Math.sqrt(maxPx / (cssW * cssH));
+    if (BM.exp) res = Math.min(BM.exp.dens, Math.sqrt(4e6 / (cssW * cssH)));          // a GIF: as many pixels as the picture has (4 megapixels at most)
     res = Math.max(res, 0.4);
     const W = Math.ceil(cssW * res), H = Math.ceil(cssH * res);
     const tl = map.containerPointToLayerPoint([-px, -py]);
@@ -995,7 +996,7 @@ function createWxLayer() {
       const wy = org.y + tl.y + (cy + 0.5) / res, lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * wy / Sx)));
       rowRho[cy] = G.R * G.F / Math.pow(Math.tan(Math.PI / 4 + lat / 2), G.n);
     }
-    L2.geom = { W, H, res, tl, Sx, org, colSin, colCos, rowRho, nodes: null };
+    L2.geom = { W, H, res, sty: res * (BM.exp ? BM.exp.sty : 1), tl, Sx, org, colSin, colCos, rowRho, nodes: null };
   };
 
   // screen position (canvas pixels) of every grid node, made once per geometry and only when lines are drawn
@@ -1167,25 +1168,25 @@ function createWxLayer() {
         }
       }
       if (!segs.length) continue;
-      const lw = (style.width || 2) * g.res;
-      ctx.strokeStyle = style.halo || 'rgba(255,255,255,.7)'; ctx.lineWidth = lw + 2 * g.res; ctx.beginPath();
+      const lw = (style.width || 2) * g.sty;
+      ctx.strokeStyle = style.halo || 'rgba(255,255,255,.7)'; ctx.lineWidth = lw + 2 * g.sty; ctx.beginPath();
       for (let s = 0; s < segs.length; s += 4) { ctx.moveTo(segs[s], segs[s + 1]); ctx.lineTo(segs[s + 2], segs[s + 3]); }
       ctx.stroke();
       ctx.strokeStyle = style.color; ctx.lineWidth = lw; ctx.beginPath();
       for (let s = 0; s < segs.length; s += 4) { ctx.moveTo(segs[s], segs[s + 1]); ctx.lineTo(segs[s + 2], segs[s + 3]); }
-      if (style.dash && style.dash.length) ctx.setLineDash(style.dash.map((d) => d * g.res));          // the dash pattern runs along each little segment, so it reads as a texture rather than exact dashes
+      if (style.dash && style.dash.length) ctx.setLineDash(style.dash.map((d) => d * g.sty));          // the dash pattern runs along each little segment, so it reads as a texture rather than exact dashes
       ctx.stroke(); ctx.setLineDash([]);
       // labels: a few well-spaced segment midpoints
       if (style.labels !== false && lv[1]) {
-        const taken = [], minD = 230 * g.res, W = g.W, H = g.H;
-        ctx.font = `bold ${Math.round(11 * g.res)}px "DejaVu Sans", Arial, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        const taken = [], minD = 230 * g.sty, W = g.W, H = g.H;
+        ctx.font = `bold ${Math.round(11 * g.sty)}px "DejaVu Sans", Arial, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         let placed = 0;
         for (let s = 0; s < segs.length && placed < 12; s += 4) {
           const mx = (segs[s] + segs[s + 2]) / 2, my = (segs[s + 1] + segs[s + 3]) / 2;
-          if (mx < 20 * g.res || my < 20 * g.res || mx > W - 20 * g.res || my > H - 20 * g.res) continue;
+          if (mx < 20 * g.sty || my < 20 * g.sty || mx > W - 20 * g.sty || my > H - 20 * g.sty) continue;
           if (taken.some((t) => Math.hypot(t[0] - mx, t[1] - my) < minD)) continue;
           taken.push([mx, my]); placed++;
-          ctx.lineWidth = 3 * g.res; ctx.strokeStyle = style.halo || 'rgba(255,255,255,.85)'; ctx.strokeText(lv[1], mx, my);
+          ctx.lineWidth = 3 * g.sty; ctx.strokeStyle = style.halo || 'rgba(255,255,255,.85)'; ctx.strokeText(lv[1], mx, my);
           ctx.fillStyle = style.color; ctx.fillText(lv[1], mx, my);
         }
       }
@@ -2826,21 +2827,21 @@ function gifWriter(w, h, pal, loops) {
 // <gif-ui>
 // ---- animated GIF export. Each hour is rendered by the page itself (render()), then the map layers on screen, the legend, a title band and a credit band are drawn into one canvas and handed to the encoder above.
 const GIF_CREDIT = 'aaronperry-dev.github.io (Aaron Perry)';
-const GIF_SIZES = { s: 640, m: 960, l: 1280, f: 99999 };          // output width in px; never more than the map is wide on screen (a bigger picture would only be blurrier)
+const GIF_SIZES = { s: 640, m: 960, l: 1280, f: 99999 };          // output width in px; whatever the screen: every layer is drawn again at the picture's own resolution, up to GIF_MAXK times the size it has on screen
 const GIF_QUAL = { max: 0, opt: 2, small: 5 };          // how far (in RGB steps) a pixel may drift from what is already on screen before it is rewritten
 const GF = { busy: false, cancel: false, url: null, name: '', sizeOpt: 'm' };
 const GIF_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], GIF_DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const gifZ = (t) => { const d = new Date(t); return { z: String(d.getUTCHours()).padStart(2, '0') + 'Z', md: GIF_MON[d.getUTCMonth()] + ' ' + d.getUTCDate(), dow: GIF_DOW[d.getUTCDay()], y: d.getUTCFullYear() }; };
-function gifModeText() { return S.mode === 'hrrr' ? 'HRRR' : S.mode === 'rrfs' ? 'RRFS' : S.mode === 'diff' ? 'RRFS − HRRR difference' : `HRRR/RRFS blend (${wText(Math.round(S.w * 100))})`; }
+function gifModeText() { const r = Math.round(S.w * 100); return S.mode === 'hrrr' ? 'HRRR' : S.mode === 'rrfs' ? 'RRFS' : S.mode === 'diff' ? 'RRFS − HRRR difference' : `HRRR/RRFS blend (${100 - r}/${r})`; }
 function gifInitText() {
   const parts = [];
   for (const m of MODELS) {
     const mi = S.man.models[m];
     if (!mi || (S.mode === 'hrrr' && m !== 'hrrr') || (S.mode === 'rrfs' && m !== 'rrfs')) continue;
     const z = gifZ(Date.parse(mi.cycle));
-    parts.push(`${MLABEL[m]} ${z.z} ${z.md}`);
+    parts.push([MLABEL[m], `${z.z} ${z.md}`]);
   }
-  return 'Init: ' + parts.join(' · ');
+  return 'Init: ' + (parts.length > 1 && parts.every((p) => p[1] === parts[0][1]) ? parts[0][1] : parts.map((p) => p.join(' ')).join(', '));          // both on the same cycle: said once
 }
 function gifFrameText(ti) {
   const spec = productSpec(S.product), t = S.times[ti], z = gifZ(t), d = new Date(t);
@@ -2849,14 +2850,14 @@ function gifFrameText(ti) {
     const mi = S.man.models[m], i = mi ? frameAt(m, ti) : undefined;
     if (i !== undefined && !(S.mode === 'hrrr' && m !== 'hrrr') && !(S.mode === 'rrfs' && m !== 'rrfs')) fh.push(frameLabel(m, i));
   }
-  const loc = d.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', timeZoneName: 'short' });
+  const loc = d.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', timeZoneName: 'short' }).replace(', ', ' ');
   return {
     title: productTitle(spec) + (spec.unit && spec.unit !== 'type' ? ' (' + spec.unit + ')' : ''),
     mode: gifModeText(), init: gifInitText(),
     valid: `Valid: ${z.z} ${z.dow} ${z.md}, ${z.y}`, local: `${loc}${fh.length ? ' · ' + fh.join(' · ') : ''}`,
   };
 }
-const gifCss = (name, fb) => (getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fb);
+const gifCss = (name, fb) => (getComputedStyle(document.body).getPropertyValue(name).trim() || fb);
 function gifRR(ctx, x, y, w, h, r) {
   r = Math.max(0, Math.min(r, w / 2, h / 2));
   ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
@@ -2868,6 +2869,17 @@ function gifFit(ctx, text, font, px, maxW, lo) {
   ctx.font = font(p);
   return p;
 }
+// The sizes of the title band's text, in px of a 960 px wide picture, fitted once to the widest text of the whole loop, so nothing changes size or moves from frame to frame.
+const GIF_PAD = 22, GIF_GAP = 26;
+function gifHead(list) {
+  const fam = getComputedStyle(document.body).fontFamily, ctx = document.createElement('canvas').getContext('2d'), room = 960 - 2 * GIF_PAD;
+  const w = (t, wt) => { ctx.font = `${wt} 100px ${fam}`; return ctx.measureText(t).width / 100; };          // width of the text at 1 px
+  const tx = list.map(gifFrameText), max = (f) => Math.max(...tx.map(f)), title = max((t) => w(t.title, 700)), valid = max((t) => w(t.valid, 600)), info = max((t) => w(t.mode + ' · ' + t.init, 500)), loc = max((t) => w(t.local, 500));
+  const top = Math.min(32, (room - GIF_GAP - valid * 24) / title), low = Math.min(17.5, (room - GIF_GAP) / (info + loc));
+  if (top >= 27 && low >= 15.5) return { tall: false, title: top, valid: 24, sub: low };
+  return { tall: true, title: Math.min(34, room / title), valid: Math.min(23, (room - GIF_GAP) / (valid + loc * 0.76)), sub: Math.min(17.5, room / info, (room - GIF_GAP - valid * 23) / loc) };
+}
+const gifPlan = (o) => { const list = gifFrameList(o), head = gifHead(list.length ? list : [S.ti]); return Object.assign(gifGeom(o.width, o.ratio, head.tall), { head }); };
 const gifSvgCache = new Map();
 async function gifSvgImg(el, w, h) {
   let s = new XMLSerializer().serializeToString(el);
@@ -2969,10 +2981,13 @@ function gifMapLayers() {
 // The picture is header band + map + credit band. With a ratio (4:3, 5:4, 16:9...) the WHOLE picture has that shape, and the map part shows the biggest centered piece of the map view that has the shape the map part needs
 // (the dashed frame on the map shows it), so the view is never stretched or padded. Without a ratio the picture follows the map as it is on screen.
 const GIF_SHAPES = { '4:3': 4 / 3, '5:4': 5 / 4, '16:9': 16 / 9, '1:1': 1, '3:4': 3 / 4, '4:5': 4 / 5, screen: null };
-function gifGeom(wpx, ratio) {
+const GIF_MAXK = 3.2;
+// Every size in the picture is a share of its width: u is 1 in a 960 px wide picture. The title band has two lines (title and model on the left, valid time on the right), or three (tall) when the title needs the width.
+function gifGeom(wpx, ratio, tall) {
   const mr = $('#map').getBoundingClientRect(), mapW = Math.round(mr.width), mapH = Math.round(mr.height);
-  const dims = (W) => { const s = clamp(W / 1000, 0.8, 1.35); return { s, wide: W >= 560, hh: Math.round((W >= 560 ? 68 : 84) * s), ft: Math.round(26 * s) }; };
-  let W = Math.max(240, Math.min(wpx, mapW)), d = dims(W), crop, H, mh;
+  const dims = (W) => { const u = W / 960; return { u, hh: Math.round((tall ? 120 : 86) * u), ft: Math.round(36 * u) }; };
+  const dens = typeof devicePixelRatio === 'number' ? clamp(devicePixelRatio, 1, 3) : 1, cap = (w) => w * (wpx >= 9999 ? dens : GIF_MAXK);          // the largest size is the map's own device pixels
+  let W = Math.max(240, Math.floor(Math.min(wpx, cap(mapW)))), d = dims(W), crop, H, mh;
   if (!ratio) {
     mh = Math.round(mapH * W / mapW); H = d.hh + mh + d.ft; crop = { x: 0, y: 0, w: mapW, h: mapH };
   } else {
@@ -2983,13 +2998,13 @@ function gifGeom(wpx, ratio) {
       crop = { x: (mapW - cw) / 2, y: (mapH - ch) / 2, w: cw, h: ch };
       let nn = 1; while (nn < 16 && Math.abs(nn / ratio - Math.round(nn / ratio)) > 1e-9) nn++;
       const gcd = (x, y) => (y ? gcd(y, x % y) : x), step = nn * 8 / gcd(nn, 8);          // a width that is a multiple of the ratio's numerator (and of 8), so the height is a whole number of pixels
-      const Wn = Math.max(step * 8, Math.floor(Math.min(wpx, cw) / step) * step);          // and never more output pixels than the crop has
+      const Wn = Math.max(step * 8, Math.floor(Math.min(wpx, cap(cw)) / step) * step);
       if (Wn === W) break;
       W = Wn;
     }
     d = dims(W); H = Math.round(W / ratio); mh = Math.max(40, H - d.hh - d.ft);
   }
-  return { W, H, k: W / crop.w, s: d.s, wide: d.wide, hh: d.hh, ft: d.ft, mh, mapW, mapH, mr, crop };
+  return { W, H, k: W / crop.w, u: d.u, s: d.u * 1.25, tall: !!tall, hh: d.hh, ft: d.ft, mh, mapW, mapH, mr, crop };
 }
 // Winter hazard areas on a frame: the blocks that reach a level at this frame's hour, filled and outlined in the level's color as on the page, the most extreme one labelled, a caption on the
 // map's top left naming the hazard, what is measured and how many blocks. Drawn from the scan's data (not copied from the screen), so it follows each frame's own hour.
@@ -3044,12 +3059,25 @@ function gifDrawHaz(ctx, g, th) {
   }
   ctx.restore();
 }
+// The legend: text a little smaller than the subtitle, at most 30% of the picture's width and 36% of the map's height (but never too small to read), in the bottom left corner. w and h are its size in the picture.
+function gifLegendSize(g) {
+  const r = $('#legend').getBoundingClientRect(), on = r.width > 0 && r.height > 0;
+  const ls = on ? Math.max(0.85 * g.u, Math.min(1.2 * g.u, 0.3 * g.W / r.width, 0.36 * g.mh / r.height)) : g.u;
+  return { ls, lm: Math.round(12 * g.u), w: r.width * ls, h: r.height * ls };
+}
+// The parts of the map view, in screen px, where no name or station value may go: outside the picture, under the legend and under the station key.
+function gifAvoid(g) {
+  const c = g.crop, m = 6 * g.u / g.k, far = 1e5, L = gifLegendSize(g), out = [[-far, -far, c.x + m, far], [c.x + c.w - m, -far, far, far], [-far, -far, far, c.y + m], [-far, c.y + c.h - m, far, far]];
+  if (L.w > 0) out.push([c.x, c.y + c.h - (L.h + 2 * L.lm) / g.k, c.x + (L.w + 2 * L.lm) / g.k, c.y + c.h]);
+  if (S.stations) out.push([c.x + c.w - 180 * g.u / g.k, c.y, c.x + c.w, c.y + 46 * g.u / g.k]);
+  return out;
+}
 async function gifCompose(ctx, g, ti, pos, n) {
   const th = { bg: gifCss('--surface', '#fff'), text: gifCss('--text', '#111'), muted: gifCss('--muted', '#667'), line: gifCss('--border', '#ccd'), accent: gifCss('--accent', '#26d'), map: gifCss('--map-bg', '#cdd5da') };
-  const { W, H, k, s, hh, ft, mh } = g, tx = gifFrameText(ti), fam = getComputedStyle(document.body).fontFamily;
-  const F = (w, p) => (q) => `${w} ${q}px ${fam}`;
+  const { W, H, k, u, s, hh, ft, mh } = g, tx = gifFrameText(ti), fam = getComputedStyle(document.body).fontFamily;
+  const F = (w) => (q) => `${w} ${q}px ${fam}`;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
   ctx.fillStyle = th.map; ctx.fillRect(0, 0, W, H);
   // map
   ctx.save();
@@ -3059,7 +3087,9 @@ async function gifCompose(ctx, g, ti, pos, n) {
   for (const L of gifMapLayers()) {
     const r = L.el.getBoundingClientRect();
     ctx.globalAlpha = L.op;
-    ctx.drawImage(L.el, (r.left - now.left - g.crop.x) * k, hh + (r.top - now.top - g.crop.y) * k, r.width * k, r.height * k);
+    const x = (r.left - now.left - g.crop.x) * k, y = hh + (r.top - now.top - g.crop.y) * k, w = r.width * k, h = r.height * k;
+    if (L.el.tagName === 'CANVAS' && Math.abs(L.el.width - w) < 1.5 && Math.abs(L.el.height - h) < 1.5) ctx.drawImage(L.el, Math.round(x), Math.round(y));          // drawn for this picture: copied pixel for pixel, never resampled
+    else ctx.drawImage(L.el, x, y, w, h);
   }
   ctx.globalAlpha = 1;
   gifDrawHaz(ctx, g, th);          // after the map, before the legend and the title band
@@ -3067,48 +3097,44 @@ async function gifCompose(ctx, g, ti, pos, n) {
   if (S.stations && sn && !sn.hidden) {          // the station numbers carry their own unit (the legend may be metric): a small chip in the map's top right
     const label = sn.childNodes[0].textContent + sn.childNodes[1].textContent, fs = 12 * s, bh = 22 * s;
     ctx.font = `600 ${fs}px ${fam}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
-    const bw = ctx.measureText(label).width + 16 * s, bx = W - bw - 8 * s, by = hh + 8 * s;
-    ctx.globalAlpha = 0.93; ctx.fillStyle = th.bg; ctx.fillRect(bx, by, bw, bh); ctx.globalAlpha = 1; ctx.strokeStyle = th.line; ctx.lineWidth = 1; ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+    const bw = ctx.measureText(label).width + 16 * s, bx = W - bw - Math.round(12 * u), by = hh + Math.round(12 * u);
+    ctx.globalAlpha = 0.93; ctx.fillStyle = th.bg; gifRR(ctx, bx, by, bw, bh, 7 * u); ctx.fill(); ctx.globalAlpha = 1; ctx.strokeStyle = th.line; ctx.lineWidth = 1; ctx.stroke();
     ctx.fillStyle = th.text; ctx.fillText(label, bx + 8 * s, by + bh / 2 + 0.5);
   }
   ctx.restore();
   ctx.globalAlpha = 1;
-  const lr = $('#legend').getBoundingClientRect(), ls = clamp(k, 0.8, 1.4);
-  const lx = (lr.left - now.left) * k, lb = (now.bottom - lr.bottom) * k;          // the legend keeps its margins from the left and bottom edges of the picture's map part
-  await gifDrawLegend(ctx, lx, hh + mh - lb, ls, W - 2 * lx);
+  const { ls, lm } = gifLegendSize(g);
+  await gifDrawLegend(ctx, lm, hh + mh - lm, ls, W - 2 * lm);
   // title band
   ctx.globalAlpha = 1; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
   ctx.fillStyle = th.bg; ctx.fillRect(0, 0, W, hh);
   ctx.fillStyle = th.line; ctx.fillRect(0, hh - 1, W, 1);
-  const pad = Math.round(12 * s);
-  if (g.wide) {
-    const gap = 16 * s;
-    ctx.textAlign = 'right';
-    ctx.fillStyle = th.text; gifFit(ctx, tx.valid, F('700'), 19 * s, W * 0.5, 11); const vw = ctx.measureText(tx.valid).width; ctx.fillText(tx.valid, W - pad, hh * 0.27);
-    ctx.fillStyle = th.muted; gifFit(ctx, tx.local, F('500'), 13 * s, W * 0.5, 9); const lw = ctx.measureText(tx.local).width; ctx.fillText(tx.local, W - pad, hh * 0.56);
-    ctx.textAlign = 'left';
-    ctx.fillStyle = th.text; gifFit(ctx, tx.title, F('700'), 19 * s, W - 2 * pad - vw - gap, 11); ctx.fillText(tx.title, pad, hh * 0.27);
-    ctx.fillStyle = th.muted; gifFit(ctx, tx.mode, F('500'), 13 * s, W - 2 * pad - lw - gap, 9); ctx.fillText(tx.mode, pad, hh * 0.56);
-    gifFit(ctx, tx.init, F('500'), 13 * s, W - 2 * pad, 9); ctx.fillText(tx.init, pad, hh * 0.82);
+  const pad = Math.round(GIF_PAD * u), hd = g.head;
+  ctx.textBaseline = 'alphabetic';
+  const put = (text, weight, px, color, right, base) => { ctx.font = `${weight} ${(px * u).toFixed(2)}px ${fam}`; ctx.fillStyle = color; ctx.textAlign = right ? 'right' : 'left'; ctx.fillText(text, right ? W - pad : pad, Math.round(base * u)); };
+  const info = tx.mode + ' \u00b7 ' + tx.init;
+  if (hd.tall) {
+    put(tx.title, 700, hd.title, th.text, false, 42);
+    put(tx.valid, 600, hd.valid, th.text, false, 75); put(tx.local, 500, hd.sub, th.muted, true, 75);
+    put(info, 500, hd.sub, th.muted, false, 103);
   } else {
-    ctx.fillStyle = th.text; gifFit(ctx, tx.title, F('700'), 16 * s, W - 2 * pad, 10); ctx.fillText(tx.title, pad, hh * 0.19);
-    ctx.fillStyle = th.muted; const mi = tx.mode + ' \u00b7 ' + tx.init; gifFit(ctx, mi, F('500'), 12 * s, W - 2 * pad, 8); ctx.fillText(mi, pad, hh * 0.41);
-    ctx.fillStyle = th.text; gifFit(ctx, tx.valid, F('700'), 16 * s, W - 2 * pad, 10); ctx.fillText(tx.valid, pad, hh * 0.63);
-    ctx.fillStyle = th.muted; gifFit(ctx, tx.local, F('500'), 12 * s, W - 2 * pad, 8); ctx.fillText(tx.local, pad, hh * 0.84);
+    put(tx.title, 700, hd.title, th.text, false, 42); put(tx.valid, 600, hd.valid, th.text, true, 42);
+    put(info, 500, hd.sub, th.muted, false, 69); put(tx.local, 500, hd.sub, th.muted, true, 69);
   }
+  ctx.textBaseline = 'middle';
   // credit band with a progress strip along its bottom edge
   const fy = hh + mh;
   ctx.textAlign = 'left';
   ctx.fillStyle = th.bg; ctx.fillRect(0, fy, W, ft);
   ctx.fillStyle = th.line; ctx.fillRect(0, fy, W, 1);
-  const bar = Math.max(2, Math.round(3 * s)), ty = fy + (ft - bar) / 2 + 0.5;
+  const bar = Math.max(2, Math.round(4 * u)), ty = fy + (ft - bar) / 2 + 0.5;
   const attr = 'Data: NOAA HRRR, RRFS · ' + (BASES[S.base].vector ? 'Map: Natural Earth, US Census Bureau, GeoNames' : String(BASES[S.base].attr || '').replace(/&copy;/g, '©'));
-  ctx.fillStyle = th.text; gifFit(ctx, GIF_CREDIT, F('700'), 12.5 * s, W - 2 * pad, 8);
+  ctx.fillStyle = th.text; gifFit(ctx, GIF_CREDIT, F(600), 15 * u, W - 2 * pad, 8 * u);
   const cw = ctx.measureText(GIF_CREDIT).width;
   ctx.fillText(GIF_CREDIT, pad, ty);
   ctx.fillStyle = th.muted; ctx.textAlign = 'right';
-  const room = W - 2 * pad - cw - 14 * s;
-  if (room > 80 * s) { gifFit(ctx, attr, F('500'), 11 * s, room, 8); if (ctx.measureText(attr).width <= room) ctx.fillText(attr, W - pad, ty); }
+  const room = W - 2 * pad - cw - GIF_GAP * u;
+  if (room > 80 * u) { gifFit(ctx, attr, F(500), 13 * u, room, 10 * u); if (ctx.measureText(attr).width <= room) ctx.fillText(attr, W - pad, ty); }
   ctx.fillStyle = th.line; ctx.fillRect(0, fy + ft - bar, W, bar);
   ctx.fillStyle = th.accent; ctx.fillRect(0, fy + ft - bar, Math.max(2, W * (pos + 1) / n), bar);
   ctx.textAlign = 'left';
@@ -3154,9 +3180,14 @@ async function gifExport(opts) {
   $('#gifBusy').hidden = false; $('#gifCancel').disabled = false; $('#gifBusyTitle').textContent = 'Making your GIF';
   let res = null, err = null;
   try {
-    const g = gifGeom(o.width, o.ratio);
+    const g = gifPlan(o);
     const cv = document.createElement('canvas'); cv.width = g.W; cv.height = g.H;
     const ctx = cv.getContext('2d', { willReadFrequently: true });
+    // From here every layer is drawn at the picture's own resolution, with names, markers and lines at the size that suits the picture instead of the screen (a 12 px name becomes about 16 px in 960).
+    BM.exp = { dens: g.k, sty: clamp(1.35 * g.u / g.k, 0.4, 1.8) };
+    await gifShow(list[0]);          // the legend as the export draws it, whose size says which part of the map it covers
+    BM.exp.avoid = gifAvoid(g);
+    BM.redraw();
     await gifWaitBase();
     GF.haz = o.haz && HZ.ok && HZ_GROUPS.some((x) => x.key === o.haz) ? o.haz : '';
     if (GF.haz) await gifWaitHaz();
@@ -3190,7 +3221,7 @@ async function gifExport(opts) {
     gifSvgCache.clear();
     GF.busy = false; GF.haz = ''; syncLegendVis();
     $('#gifBusy').hidden = true;
-    S.ti = keepTi;
+    S.ti = keepTi; BM.exp = null; BM.redraw();
     try { await render(); } catch (e) { /* the page shows its own error */ }
   }
   if (err) throw err;
@@ -3201,7 +3232,7 @@ function gifOptions() {
   return { from: +$('#selGifFrom').value, to: +$('#selGifTo').value, step: +$('#selGifStep').value, delay: +$('#selGifSpeed').value, width: GIF_SIZES[$('#selGifSize').value], ratio: GIF_SHAPES[$('#selGifShape').value], quality: $('#selGifQual').value, haz: $('#selGifHaz').value };
 }
 function gifSummary() {
-  const o = gifOptions(), n = gifFrameList(o).length, g = gifGeom(o.width, o.ratio);
+  const o = gifOptions(), n = gifFrameList(o).length, g = gifPlan(o);
   const slow = n > 72 || n * g.W * g.H > 120e6;
   $('#gifSummary').innerHTML = `<b>${n} frame${n === 1 ? '' : 's'}</b> &middot; ${g.W}&times;${g.H} px${o.ratio ? ' &middot; ' + $('#selGifShape').value : ''}` +
     (slow ? '<br><span class="gifwarn">That is a lot of picture. Try a larger step or a smaller size to keep the file easy to share.</span>' : '');
@@ -3213,7 +3244,7 @@ function gifSummary() {
 function gifFrameUpdate() {
   const f = $('#gifFrame');
   if (openPop !== 'gif') { f.hidden = true; return; }
-  const o = gifOptions(), g = gifGeom(o.width, o.ratio), wr = $('#mapwrap').getBoundingClientRect();
+  const o = gifOptions(), g = gifPlan(o), wr = $('#mapwrap').getBoundingClientRect();
   if (!o.ratio || (g.crop.w >= g.mapW - 1 && g.crop.h >= g.mapH - 1)) { f.hidden = true; return; }
   f.style.left = (g.mr.left - wr.left + g.crop.x) + 'px'; f.style.top = (g.mr.top - wr.top + g.crop.y) + 'px'; f.style.width = g.crop.w + 'px'; f.style.height = g.crop.h + 'px'; f.hidden = false;
 }
@@ -3630,13 +3661,14 @@ const STN_W = 36, STN_IDW = 24;
 const STN_VIS_W = 50;          // visibility is wider ('1 3/4 mi'), so it has its own box and the names are placed again when it is chosen
 const stnW = () => (stnIsVis(productSpec(S.product)) ? STN_VIS_W : STN_W);
 const stnZoomRank = (z) => (z <= 6 ? 0 : z <= 7 ? 1 : 2);          // zoomed far out only the airline airports, then the other big ones at zoom 7, every station from zoom 8
+const stnSty = () => (BM.exp ? BM.exp.sty : 1);          // screen pixels in a style pixel: 1 but while a GIF is made (see fitCanvas in basemap.js)
 let stnFirst = null, stnAsked = '';
-function stnViewKey() { const c = map.getCenter(), z = map.getZoom(), sz = map.getSize(); return [z, c.lat.toFixed(5), c.lng.toFixed(5), sz.x, sz.y, !!S.stations, stnW()].join('|'); }
+function stnViewKey() { const c = map.getCenter(), z = map.getZoom(), sz = map.getSize(); return [z, c.lat.toFixed(5), c.lng.toFixed(5), sz.x, sz.y, !!S.stations, stnW(), stnSty()].join('|'); }
 function stnItems(lo, hi) {          // the stations of ranks lo..hi that are on screen, with their screen position, in priority order (the list is sorted by rank)
-  const sz = map.getSize(), out = [];
+  const q = stnSty(), sz = map.getSize().divideBy(q), out = [];
   for (const s of stnStations()) {
     if (s.rank < lo || s.rank > hi) continue;
-    const p = map.latLngToContainerPoint([s.lat, s.lon]);
+    const p = map.latLngToContainerPoint([s.lat, s.lon]).divideBy(q);
     if (p.x < -40 || p.y < -24 || p.x > sz.x + 40 || p.y > sz.y + 24) continue;
     out.push({ s, x: p.x, y: p.y, tw: stnW(), iw: STN_IDW });
   }
@@ -3670,11 +3702,11 @@ function drawStations() {
   const chips = stnChipLayout(towns, (BM.labelBoxes || []).concat(stnBoxesOf(first)), cw, ch);
   const rest = stnZoomRank(z) >= 2 ? stnLayout(stnItems(2, 2), (BM.labelBoxes || []).concat(stnBoxesOf(first), chips.map((c) => [c.x0, c.y0, c.x0 + cw, c.y0 + ch])), showId) : [];          // small stations: only where there is room left
   stnPlaced = first.concat(rest);
-  const size = map.getSize(), px = Math.round(size.x * 0.15), py = Math.round(size.y * 0.15), dpr = Math.min(window.devicePixelRatio || 1, 2), W = size.x + 2 * px, H = size.y + 2 * py;
+  const q = stnSty(), size = map.getSize(), cx = Math.round(size.x * 0.15), cy = Math.round(size.y * 0.15), px = cx / q, py = cy / q, dpr = BM.exp ? BM.exp.dens : Math.min(window.devicePixelRatio || 1, 2), W = size.x + 2 * cx, H = size.y + 2 * cy;
   stnCv.width = Math.round(W * dpr); stnCv.height = Math.round(H * dpr); stnCv.style.width = W + 'px'; stnCv.style.height = H + 'px';
-  L.DomUtil.setPosition(stnCv, map.containerPointToLayerPoint([-px, -py]));
+  L.DomUtil.setPosition(stnCv, map.containerPointToLayerPoint([-cx, -cy]));
   const ctx = stnCv.getContext('2d'), fam = getComputedStyle(document.body).fontFamily;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H); ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  ctx.setTransform(dpr * q, 0, 0, dpr * q, 0, 0); ctx.clearRect(0, 0, W / q, H / q); ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
   const ink = dark ? '#f4f6f8' : '#10151a', mute = dark ? '#a9b4bf' : '#5f6b76', halo = dark ? 'rgba(10,14,18,.85)' : 'rgba(255,255,255,.9)';
   for (const q of stnPlaced) {
     const { s, x, y } = q.it, t = stnText(res, fm, s.idx), X = x + px, Y = y + py;
@@ -3791,7 +3823,7 @@ async function boot() {
   buildProductMenu(); buildLineList(); updateRunInfo();
   buildControls(); syncValues(); syncControls();
   wx.raster.style.opacity = S.opacity;
-  for (const [id, v] of [['chkStates', S.states], ['chkCounties', S.counties], ['chkLabels', S.labels], ['chkRelief', S.relief], ['chkGrat', S.grat], ['chkScale', S.scale], ['chkShore', S.shore], ['chkStations', S.stations]]) $('#' + id).checked = v;
+  for (const [id, v] of [['chkStates', S.states], ['chkCounties', S.counties], ['chkLabels', S.labels], ['chkRelief', S.relief], ['chkGrat', S.grat], ['chkScale', S.scale], ['chkShore', S.shore], ['chkStations', S.stations], ['chkSelf', S.self]]) $('#' + id).checked = v;
   S.ti = pickStartTime();
   if (h.t) { const want = Date.parse(h.t + ':00:00Z'); const k = S.times.findIndex((t) => t === want); if (k >= 0) S.ti = k; }
   if (matchMedia('(pointer: coarse)').matches) toast('Tap the map to see the value there and open a point forecast.');
