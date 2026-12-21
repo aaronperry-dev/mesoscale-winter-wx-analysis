@@ -3543,6 +3543,17 @@ const STN_IMPERIAL = {
   '°C/km': { unit: '°F/1000 ft', abs: (v) => v * 0.54864, dec: 1 },
   'fl/km²/5min': { unit: 'fl/mi²/5min', abs: (v) => v * 2.58999, dec: 2 },
 };
+// Visibility is written the way an automated station (ASOS/AWOS) reports it in a METAR: only these statute-mile values exist, the nearest one is used, a value halfway between two
+// takes the lower (FMH-1), anything under a quarter mile is "less than 1/4" (M1/4SM in the raw report) and 10 is the top. The hover card keeps the model's decimal value.
+const METAR_VIS = [[0.25, '1/4'], [0.5, '1/2'], [0.75, '3/4'], [1, '1'], [1.25, '1 1/4'], [1.5, '1 1/2'], [1.75, '1 3/4'], [2, '2'], [2.5, '2 1/2'], [3, '3'], [4, '4'], [5, '5'], [6, '6'], [7, '7'], [8, '8'], [9, '9'], [10, '10']];
+function metarVis(v) {
+  const e = 1e-4;          // blended values are 32-bit: 0.25 may arrive as 0.24999999
+  if (v < 0.25 - e) return '<1/4 mi';
+  let k = 0;
+  while (k < METAR_VIS.length - 1 && v > (METAR_VIS[k][0] + METAR_VIS[k + 1][0]) / 2 + e) k++;
+  return METAR_VIS[k][1].replace(' ', '\u2002') + ' mi';          // a wider space, so that 1 1/4 cannot be read as 11/4 in small type
+}
+const stnIsVis = (spec) => !!spec && spec.key === 'vis' && S.mode !== 'diff';          // a difference between the models is not a reportable visibility: it stays a signed decimal
 const STN_TYPES = ['RA', 'SN', 'PL', 'ZR'];          // in the order of the type maps' four probabilities: rain, snow, sleet, freezing rain
 const STN_TYPE_NOTE = 'RA rain · SN snow · PL sleet · ZR freezing rain';
 const stnInitials = (label) => { const w = label.split(/\s+/); return w.length > 1 ? w.map((x) => x[0]).join('').toUpperCase() : label.slice(0, 4); };
@@ -3550,6 +3561,7 @@ const stnInitials = (label) => { const w = label.split(/\s+/); return w.length >
 function stnFormat(spec, res) {
   const cat = res && (res.kind === 'type' || res.kind === 'ptrefl' || res.kind === 'crystal');
   if (cat) return { cat: true, unit: res.kind === 'crystal' ? 'snow crystal habit (initials)' : STN_TYPE_NOTE };
+  if (stnIsVis(spec)) return { cat: false, diff: false, vis: true, unit: 'mi' };
   const diff = S.mode === 'diff', c = STN_IMPERIAL[spec.unit];
   const unit = c ? c.unit : (spec.unit && spec.unit !== 'type' ? spec.unit : '');
   return { cat: false, diff, f: c ? (diff && c.delta ? c.delta : c.abs) : (v) => v, dec: c ? c.dec : (spec.decimals != null ? spec.decimals : 1), unit };
@@ -3564,6 +3576,7 @@ function stnText(res, fm, idx) {
   if (res.kind === 'crystal') { const c = res.C ? res.C[idx] : 0; return c ? stnInitials(CRYSTALS[c - 1].label) : '–'; }
   const v = res.B ? res.B[idx] : NaN;
   if (!(v === v)) return null;
+  if (fm.vis) return metarVis(v);
   const x = fm.f(v);
   let s = x.toFixed(fm.dec);
   if (/^-0(\.0+)?$/.test(s)) s = s.slice(1);                       // -0.0 is just 0.0
@@ -3614,16 +3627,18 @@ function stnStations() {          // the stations that fall inside the model gri
 }
 // The layout does not depend on the numbers (every station reserves the same box), so it stays put as you step through hours or change product.
 const STN_W = 36, STN_IDW = 24;
+const STN_VIS_W = 50;          // visibility is wider ('1 3/4 mi'), so it has its own box and the names are placed again when it is chosen
+const stnW = () => (stnIsVis(productSpec(S.product)) ? STN_VIS_W : STN_W);
 const stnZoomRank = (z) => (z <= 6 ? 0 : z <= 7 ? 1 : 2);          // zoomed far out only the airline airports, then the other big ones at zoom 7, every station from zoom 8
 let stnFirst = null, stnAsked = '';
-function stnViewKey() { const c = map.getCenter(), z = map.getZoom(), sz = map.getSize(); return [z, c.lat.toFixed(5), c.lng.toFixed(5), sz.x, sz.y, !!S.stations].join('|'); }
+function stnViewKey() { const c = map.getCenter(), z = map.getZoom(), sz = map.getSize(); return [z, c.lat.toFixed(5), c.lng.toFixed(5), sz.x, sz.y, !!S.stations, stnW()].join('|'); }
 function stnItems(lo, hi) {          // the stations of ranks lo..hi that are on screen, with their screen position, in priority order (the list is sorted by rank)
   const sz = map.getSize(), out = [];
   for (const s of stnStations()) {
     if (s.rank < lo || s.rank > hi) continue;
     const p = map.latLngToContainerPoint([s.lat, s.lon]);
     if (p.x < -40 || p.y < -24 || p.x > sz.x + 40 || p.y > sz.y + 24) continue;
-    out.push({ s, x: p.x, y: p.y, tw: STN_W, iw: STN_IDW });
+    out.push({ s, x: p.x, y: p.y, tw: stnW(), iw: STN_IDW });
   }
   return out;
 }
@@ -3651,7 +3666,7 @@ function drawStations() {
   const first = stnFirst ? stnFirst.placed : [];
   // The value for each town name (a small boxed number) is placed around the names, below each one; the chip is the same size for every hour, so the layout does not move as you step through time
   const towns = (BM.towns || []).map((t) => ({ lat: t.lat, lon: t.lon, box: t.box, idx: cellAt(t.lat, t.lon) })).filter((t) => t.idx >= 0);
-  const cw = Math.round((fm.cat ? 2 : fm.dec === 0 ? 2 : fm.dec === 1 ? 3.5 : 4) * 6.8) + 6, ch = 14;
+  const cw = Math.round((fm.vis ? 6.5 : fm.cat ? 2 : fm.dec === 0 ? 2 : fm.dec === 1 ? 3.5 : 4) * 6.8) + 6, ch = 14;
   const chips = stnChipLayout(towns, (BM.labelBoxes || []).concat(stnBoxesOf(first)), cw, ch);
   const rest = stnZoomRank(z) >= 2 ? stnLayout(stnItems(2, 2), (BM.labelBoxes || []).concat(stnBoxesOf(first), chips.map((c) => [c.x0, c.y0, c.x0 + cw, c.y0 + ch])), showId) : [];          // small stations: only where there is room left
   stnPlaced = first.concat(rest);
@@ -3683,7 +3698,7 @@ function drawStations() {
   note.hidden = false;
   // The GIF export reads the first two child nodes (the title and the unit), so they stay first; the button goes last. The unit has its own span so that the minimized chip can drop a long one (the p-type key).
   note.classList.toggle('longunit', (fm.unit || '').length > 10);
-  note.innerHTML = `<b>Station values</b><span class="su">${fm.unit ? ' · ' + fm.unit : ''}</span><small>model value in the cell at each town (boxed) and airport; under the place names${fm.diff ? ' · RRFS minus HRRR' : ''}</small><button type="button" class="nbtn noexport"></button>`;
+  note.innerHTML = `<b>Station values</b><span class="su">${fm.unit ? ' · ' + fm.unit : ''}</span><small>model value in the cell at each town (boxed) and airport; under the place names${fm.vis ? ' · rounded to METAR reporting values' : ''}${fm.diff ? ' · RRFS minus HRRR' : ''}</small><button type="button" class="nbtn noexport"></button>`;
   syncStnNote();
 }
 
